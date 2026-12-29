@@ -1,0 +1,223 @@
+"""Trading controls API: kill switch, risk limits, autonomy, approvals, audit.
+
+Reads are open to the app; every change needs an admin key in the
+`X-Admin-Key` header, matched against TRADING_ADMIN_KEYS (comma-separated).
+With no keys configured, changes are refused (fail closed).
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, Field
+
+from agent.trading import controls, gate, oms
+from agent.trading.db import connect
+from agent.trading.executor import Executor, list_pending
+from agent.trading.quant import engine_version, gateway
+
+router = APIRouter(prefix="/trading", tags=["trading"])
+
+
+def require_admin(x_admin_key: Optional[str] = Header(default=None)) -> str:
+    keys = [k.strip() for k in os.getenv("TRADING_ADMIN_KEYS", "").split(",") if k.strip()]
+    if not keys:
+        raise HTTPException(503, "trading admin keys are not configured (TRADING_ADMIN_KEYS)")
+    if not x_admin_key or not any(hmac.compare_digest(x_admin_key, k) for k in keys):
+        raise HTTPException(401, "admin key required")
+    return "admin:" + hmac.new(b"graphalpha", x_admin_key.encode(), "sha256").hexdigest()[:8]
+
+
+def _jsonable(row: Dict[str, Any]) -> Dict[str, Any]:
+    out = {}
+    for k, v in row.items():
+        if hasattr(v, "isoformat"):
+            v = v.isoformat()
+        elif v.__class__.__name__ == "Decimal":
+            v = float(v)
+        out[k] = v
+    return out
+
+
+@router.get("/controls")
+def get_controls() -> Dict[str, Any]:
+    with connect() as conn:
+        ks = controls.get_kill_switch(conn)
+        overrides = controls.get_limit_overrides(conn)
+        limits = controls.load_limits(conn).to_dict()
+        agents = [_jsonable(r) for r in controls.list_autonomy(conn)]
+    return {
+        "kill_switch": {"on": ks.on, "reason": ks.reason, "changed_by": ks.changed_by,
+                        "changed_at": ks.changed_at.isoformat() if ks.changed_at else None},
+        "risk_limits": limits,
+        "risk_limit_overrides": overrides,
+        "autonomy": agents,
+        "autonomy_levels": controls.AUTONOMY_LEVELS,
+        "engine": {"name": "quant_engine (Rust)", "version": engine_version()},
+    }
+
+
+class KillSwitchReq(BaseModel):
+    on: bool
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+@router.post("/kill-switch")
+def kill_switch(req: KillSwitchReq, who: str = Depends(require_admin)):
+    with connect() as conn:
+        try:
+            ks = controls.set_kill_switch(conn, req.on, req.reason, who)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    return {"on": ks.on, "reason": ks.reason, "changed_by": ks.changed_by}
+
+
+class LimitsReq(BaseModel):
+    overrides: Dict[str, Any]
+
+
+@router.put("/risk-limits")
+def put_limits(req: LimitsReq, who: str = Depends(require_admin)):
+    with connect() as conn:
+        try:
+            limits = controls.save_limits(conn, req.overrides, who)
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, str(e))
+    return {"risk_limits": limits.to_dict(), "changed_by": who}
+
+
+class AutonomyReq(BaseModel):
+    level: int = Field(..., ge=0, le=3)
+    max_auto_notional: Optional[float] = Field(None, gt=0)
+    enabled: bool = True
+
+
+@router.put("/agents/{agent_name}")
+def put_autonomy(agent_name: str, req: AutonomyReq, who: str = Depends(require_admin)):
+    with connect() as conn:
+        try:
+            a = controls.set_autonomy(conn, agent_name, req.level, who, req.max_auto_notional, req.enabled)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    return a.__dict__
+
+
+@router.get("/orders")
+def orders(state: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+    with connect() as conn:
+        rows = oms.list_orders(conn, [state] if state else None, min(max(limit, 1), 500))
+    return [_jsonable(r) for r in rows]
+
+
+@router.get("/orders/{client_order_id:path}")
+def order(client_order_id: str):
+    with connect() as conn:
+        h = oms.order_history(conn, client_order_id)
+    if h["order"] is None:
+        raise HTTPException(404, "no such order")
+    return {k: (_jsonable(v) if isinstance(v, dict) else [_jsonable(x) for x in v]) for k, v in h.items()}
+
+
+@router.get("/approvals")
+def approvals():
+    with connect() as conn:
+        return [_jsonable(r) for r in list_pending(conn)]
+
+
+class DecisionReq(BaseModel):
+    note: Optional[str] = Field(None, max_length=500)
+
+
+@router.post("/approvals/{client_order_id:path}/approve")
+async def approve(client_order_id: str, req: DecisionReq, who: str = Depends(require_admin)):
+    try:
+        r = await Executor().approve(client_order_id, who, req.note)
+    except oms.InvalidTransition as e:
+        raise HTTPException(409, str(e))
+    return r.to_dict()
+
+
+@router.post("/approvals/{client_order_id:path}/decline")
+def decline(client_order_id: str, req: DecisionReq, who: str = Depends(require_admin)):
+    try:
+        r = Executor().decline(client_order_id, who, req.note)
+    except oms.InvalidTransition as e:
+        raise HTTPException(409, str(e))
+    return r.to_dict()
+
+
+@router.post("/reconcile")
+async def reconcile_now(who: str = Depends(require_admin)):
+    from agent.execution_agent import ExecutionAgent  # noqa: WPS433 (agent package import)
+
+    r = await ExecutionAgent().reconcile()
+    if r is None:
+        return {"skipped": "reconciliation runs only against a real broker (Alpaca paper or live)"}
+    return r
+
+
+@router.get("/decisions/{decision_id}/replay")
+def replay(decision_id: int):
+    """Re-run a stored risk decision; `identical` proves the gate is deterministic."""
+    with connect() as conn:
+        try:
+            return gate.replay(conn, decision_id)
+        except KeyError:
+            raise HTTPException(404, "no such decision")
+
+
+@router.get("/limits/defaults")
+def default_limits():
+    return gateway.default_limits()
+
+
+# ── Agency: strategy status, promotion and calibration ───────────────────────
+
+
+class PromotionReq(BaseModel):
+    requested: str = Field(..., pattern="^(shadow|paper|live)$")
+    thresholds: Optional[Dict[str, Any]] = None
+
+
+@router.get("/strategies")
+def strategies() -> List[Dict[str, Any]]:
+    """Every scored signal source: status, measured skill, track record and deflated Sharpe."""
+    from agent.agency import promotion
+
+    with connect() as conn:
+        return promotion.summary(conn)
+
+
+@router.post("/strategies/{strategy}/promote")
+def promote(strategy: str, req: PromotionReq, who: str = Depends(require_admin)):
+    """Promote or demote a strategy. Promotion must pass the Rust gate (PSR/DSR, purged
+    folds, track record length); demotion is always allowed. Every decision is stored."""
+    from agent.agency import promotion
+
+    if strategy == "ensemble":
+        raise HTTPException(400, "the ensemble is not a strategy")
+    with connect() as conn:
+        return promotion.decide_and_apply(conn, strategy, req.requested, who, req.thresholds)
+
+
+@router.get("/strategies/promotions/{decision_id}/replay")
+def replay_promotion(decision_id: int):
+    from agent.agency import promotion
+
+    with connect() as conn:
+        try:
+            return promotion.replay(conn, decision_id)
+        except KeyError:
+            raise HTTPException(404, "no such promotion decision")
+
+
+@router.get("/calibration")
+def calibration():
+    """How well the sizing probabilities match outcomes: Brier, Murphy decomposition, reliability."""
+    from agent.agency import store
+
+    with connect() as conn:
+        return {"report": store.calibration_report(conn), "buckets": store.calibration_buckets(conn)}

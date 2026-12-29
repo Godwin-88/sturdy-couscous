@@ -16,6 +16,10 @@ from loguru import logger
 _start_time = time.time()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "agent"))
 from metrics import summary
+try:  # sizing and pre-trade checks are the live ones (Rust engine)
+    from .risk_sim import BacktestGate, PortfolioState, SECTOR_MAP, size_signal
+except ImportError:
+    from risk_sim import BacktestGate, PortfolioState, SECTOR_MAP, size_signal
 
 TICKERS       = os.getenv("BT_TICKERS", "SPY,QQQ,XLF,XLE,GLD").split(",")
 REBAL_FREQ    = 5
@@ -236,7 +240,8 @@ def run_period(prices, start_idx, end_idx, capital, use_graph,
     total_steps = max((end_idx - start_idx) // rebal_freq, 1)
     total_fees = 0.0
     total_slippage = 0.0
-    
+    gate = BacktestGate()
+
     logger.info(f"Running period: {start_idx} to {end_idx}, capital={capital}, steps={total_steps}")
     
     for step, i in enumerate(range(start_idx, end_idx, rebal_freq)):
@@ -251,6 +256,9 @@ def run_period(prices, start_idx, end_idx, capital, use_graph,
         
         nav_series.append(round(nav, 2))
         date_series.append(str(today.date()))
+        gate.mark(today.to_pydatetime(), nav)
+        hist_prices = {t: prices[t].iloc[: i + 1].dropna() for t in TICKERS if t in prices.columns}
+        closes = {t: float(today_p.get(t, 0) or 0) for t in TICKERS}
         
         regime     = classify_regime(prices, i)
         strategies = get_active_strategies(regime, use_graph)
@@ -274,22 +282,44 @@ def run_period(prices, start_idx, end_idx, capital, use_graph,
                         score = float(np.clip((price_series.iloc[-1] - price_series.iloc[-21]) / (price_series.iloc[-21] + 1e-10) * 2, -1, 1))
                         ticker_sigs[tk] = [("GenericMomentum", score)]
         
-        target_w: dict = {}
+        # Live sizing: half-Kelly x position cap, sector cap and incremental VaR
+        # (RiskAgent), all from the Rust engine. Long-only: a strong negative
+        # signal exits; a rejected entry keeps the current position.
+        book = {t: {"ticker": t, "direction": "buy", "notional": holdings[t] * closes[t],
+                    "sector": SECTOR_MAP.get(t, "other")}
+                for t in TICKERS if holdings[t] * closes[t] > 0}
+        state = PortfolioState(nav=nav, cash=cash, positions=book,
+                               drawdown_from_peak=1 - nav / gate.peak if gate.peak else 0.0)
+        target_n: dict = {}
         for tk, sigs in ticker_sigs.items():
             avg = sum(s for _, s in sigs) / len(sigs)
-            if avg > BT_TRADE_THRESHOLD:  target_w[tk] = min(0.30, avg * 0.30)
-            elif avg < -BT_TRADE_THRESHOLD: target_w[tk] = 0.0
-        
+            if avg > BT_TRADE_THRESHOLD:
+                others = {k: v for k, v in book.items() if k != tk}
+                o = size_signal({"ticker": tk, "direction": "buy", "score": avg},
+                                PortfolioState(nav=nav, cash=cash, positions=others,
+                                               drawdown_from_peak=state.drawdown_from_peak),
+                                hist_prices)
+                target_n[tk] = o.notional_usd if o.rejection_reason is None else holdings[tk] * closes[tk]
+            elif avg < -BT_TRADE_THRESHOLD:
+                target_n[tk] = 0.0
+
         # Execute trades
         for tk in TICKERS:
             price = float(today_p.get(tk, 0))
             if price <= 0: continue
             
-            tgt   = nav * target_w.get(tk, 0.0)
+            tgt   = target_n.get(tk, 0.0)
             cur   = holdings[tk] * price
             delta = tgt - cur
-            
+
             if abs(delta) < max(10.0, nav * 0.002): continue
+
+            # The live pre-trade gate (Rust): limits, VaR budget, breakers.
+            decision = gate.check(ticker=tk, side="buy" if delta > 0 else "sell",
+                                  quantity=abs(delta) / price, ts=today.to_pydatetime(),
+                                  equity=nav, holdings=holdings, closes=closes, prices=hist_prices)
+            if not decision.approved:
+                continue
             
             fill    = price * (1 + slip_pct * np.sign(delta))
             slip_cost = abs(fill - price) * abs(delta / fill)
@@ -409,6 +439,8 @@ def run_period(prices, start_idx, end_idx, capital, use_graph,
         "profit_factor": round(gross_p/gross_l, 3) if gross_l > 0 else 0.0,
         "total_fees": round(total_fees, 2),
         "total_slippage": round(total_slippage, 2),
+        "sizing": "live: Rust half-Kelly x position cap, sector cap, incremental VaR",
+        "risk_gate": gate.summary(),
     }
 
 def walk_forward_backtest(prices, start, end, capital, use_graph,
@@ -444,6 +476,8 @@ def walk_forward_backtest(prices, start, end, capital, use_graph,
     
     agg_trades, agg_nav, agg_bm, agg_dd = [], [], [], []
     agg_sp, agg_sn, agg_sw = {}, {}, {}
+    agg_rej: dict = {}
+    agg_checked = 0
     wf_rows, running_cap = [], capital
     
     for wi, win in enumerate(windows):
@@ -457,6 +491,9 @@ def walk_forward_backtest(prices, start, end, capital, use_graph,
         
         running_cap = period["final_nav"]
         agg_trades += period["trade_log"]
+        for k, v in period["risk_gate"]["rejections_by_check"].items():
+            agg_rej[k] = agg_rej.get(k, 0) + v
+        agg_checked += period["risk_gate"]["orders_checked"]
         agg_nav    += period["equity_curve"]
         agg_bm     += period["benchmark_curve"]
         agg_dd     += period["drawdown_series"]
@@ -540,6 +577,8 @@ def walk_forward_backtest(prices, start, end, capital, use_graph,
         "regime_performance": regime_performance,
         "total_fees": round(sum(t.get("fee", 0) for t in agg_trades), 2),
         "total_slippage": round(sum(t.get("slippage", 0) for t in agg_trades), 2),
+        "sizing": "live: Rust half-Kelly x position cap, sector cap, incremental VaR",
+        "risk_gate": {"orders_checked": agg_checked, "rejections_by_check": agg_rej},
     }
 
 def generate_suggestions(result, regime, r):

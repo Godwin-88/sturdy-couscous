@@ -189,8 +189,8 @@ export default function OrderTicketModal({
               <select value={venue} onChange={(e) => setVenue(e.target.value)}
                 className="w-full bg-slate-800 border border-slate-600 text-xs text-slate-300 rounded px-2 py-1.5">
                 <option value="alpaca">Alpaca Paper</option>
-                <option value="kraken">Kraken (legacy)</option>
-                <option value="ibkr">IBKR (legacy)</option>
+                <option value="kraken" disabled>Kraken (not connected)</option>
+                <option value="ibkr" disabled>IBKR (not connected)</option>
               </select>
             </label>
           </div>

@@ -28,7 +28,7 @@ export default function AlpacaPanel({ onNavigate }: { onNavigate?: (tab: string)
 
   const goPlaceOrder = () => {
     if (onNavigate) { onNavigate("signals"); return; }
-    navigate("/signals");
+    navigate("/orders");
   };
 
   return (

@@ -4,7 +4,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DB_SERVICES="neo4j postgres redis risk-engine"
+DB_SERVICES="neo4j postgres redis"
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -18,7 +18,7 @@ die()  { echo -e "${RED}[err]${RESET}  $*" >&2; exit 1; }
 if [[ "${1:-}" == "--stop" ]]; then
   log "Stopping any Docker containers that might own ports 8000/5173..."
   docker stop graphalpha-api graphalpha-frontend graphalpha-agent 2>/dev/null || true
-  log "Stopping Docker databases and risk-engine..."
+  log "Stopping Docker databases..."
   docker compose -f "$REPO/docker-compose.yml" stop $DB_SERVICES 2>/dev/null || true
   log "Killing host processes on ports 8000 and 5173..."
   lsof -ti:8000 | xargs -r kill -9 2>/dev/null || true
@@ -52,7 +52,7 @@ source <(grep -v '^\s*#' "$REPO/.env" | grep -v '^\s*$' \
 set +o allexport
 
 # ── 1. Start database containers ─────────────────────────────────────────────
-  log "Starting database containers + risk-engine: ${BOLD}$DB_SERVICES${RESET}"
+  log "Starting database containers: ${BOLD}$DB_SERVICES${RESET}"
   docker compose -f "$REPO/docker-compose.yml" up -d $DB_SERVICES
 
 # ── 2. Wait for databases to be healthy ──────────────────────────────────────
@@ -70,10 +70,6 @@ wait_healthy graphalpha-neo4j
 wait_healthy graphalpha-postgres
 wait_healthy graphalpha-redis
 
-# risk-engine has no health check — give it a moment to subscribe to Redis
-log "Waiting for risk-engine to initialise..."
-sleep 3
-ok "risk-engine started (no health check — check logs with: docker logs graphalpha-risk-engine)"
 
 # ── 3. Set up API virtualenv and install dependencies ────────────────────────
 VENV="$REPO/api/.venv"
@@ -179,7 +175,6 @@ echo -e "  API docs   : ${GREEN}http://localhost:8000/docs${RESET}"
 echo -e "  Neo4j      : ${GREEN}bolt://localhost:7687${RESET}  Browser: ${GREEN}http://localhost:7474${RESET}"
 echo -e "  PostgreSQL : ${GREEN}localhost:5432${RESET}"
 echo -e "  Redis      : ${GREEN}localhost:6379${RESET}"
-echo -e "  Risk-Engine: ${GREEN}Docker container (graphalpha-risk-engine)${RESET}"
 echo ""
 echo -e "  Stop all   : ${YELLOW}./dev.sh --stop${RESET}"
 echo -e "  API log    : ${YELLOW}tail -f api/dev-api.log${RESET}"

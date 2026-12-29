@@ -157,6 +157,9 @@ async def confirm(req: ConfirmRequest):
     except Exception as e:
         logger.exception(f"crypto confirm order failed {req.pair}: {e}")
         raise HTTPException(status_code=502, detail=str(e))
+    if result.status == "error":  # gate rejection or broker error: nothing to audit as a fill
+        raise HTTPException(status_code=getattr(result, "http_status", 502) or 502,
+                            detail=str((result.raw or {}).get("error", "crypto order failed")))
     import psycopg2
     conn = psycopg2.connect(host=os.getenv("POSTGRES_HOST", "postgres"),
                             dbname=os.getenv("POSTGRES_DB", "graphalpha"),
@@ -180,12 +183,13 @@ async def confirm(req: ConfirmRequest):
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             """, (order_id, "crypto_signal", req.pair.upper(), req.side,
                   req.qty, float(result.filled_avg_price or 0) or req.limit_price or 0,
-                  0.0, "paper", "alpaca", datetime.utcnow()))
+                  0.0, "simulated" if result.status == "simulated" else "paper", "alpaca", datetime.utcnow()))
         conn.commit()
     finally:
         conn.close()
     return {
-        "order_id": order_id, "status": result.status, "mode": "paper",
+        "order_id": order_id, "status": result.status,
+        "mode": "simulated" if result.status == "simulated" else "paper",
         "venue": "alpaca", "pair": req.pair.upper(), "side": req.side, "qty": req.qty,
         "filled_avg_price": result.filled_avg_price,
         "created_at": datetime.utcnow().isoformat(),

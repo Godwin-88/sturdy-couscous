@@ -15,6 +15,7 @@ import clsx from "clsx";
 import { setScreenContext } from "../lib/screenContext";
 import { usePolling } from "../hooks/usePolling";
 import { fetchDefi, type DefiApiData, type DeFiCandidate } from "../lib/defiApi";
+import { useSubview } from "@/hooks/useDrillDown";
 
 const fmtPct = (x?: number) => (x === undefined ? "—" : `${(x * 100).toFixed(1)}%`);
 const fmtUsd = (x?: number) => (x === undefined ? "—" : `$${x.toFixed(0)}`);
@@ -32,7 +33,7 @@ const SECTOR_LABEL: Record<string, string> = {
 
 export default function DefiWorkspace() {
   const { data, error, loading, refresh } = usePolling<DefiApiData>(fetchDefi, 30_000, []);
-  const [tab, setTab] = useState<TabId>("candidates");
+  const [tab, setTab] = useSubview<TabId>("defi", ["candidates", "sectors", "governor", "evidence"], "candidates");
 
   const candidates = data?.candidates?.candidates ?? [];
   const governor = data?.governor?.governor ?? {};

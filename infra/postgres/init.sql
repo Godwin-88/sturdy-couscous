@@ -366,3 +366,7 @@ CREATE TABLE IF NOT EXISTS user_risk_prefs (
     value    TEXT NOT NULL,
     UNIQUE (owner_id, key)
 );
+
+-- ── Trading core (gate, orders, controls) ───────────────────────────────
+\ir migrations/002_trading_core.sql
+\ir migrations/003_agency.sql

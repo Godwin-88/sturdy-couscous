@@ -21,6 +21,7 @@ import { Landmark, ShieldCheck, Layers } from "lucide-react";
 import FundConsole from "./FundConsole";
 import LendingTab from "./LendingTab";
 import EvidenceTab from "./EvidenceTab";
+import { useSubview } from "@/hooks/useDrillDown";
 
 type TabId = "fund" | "lending" | "evidence";
 
@@ -31,7 +32,7 @@ const TABS: { id: TabId; label: string; icon: ReactNode }[] = [
 ];
 
 export default function CreditWorkspace() {
-  const [tab, setTab] = useState<TabId>("fund");
+  const [tab, setTab] = useSubview<TabId>("credit", ["fund", "lending", "evidence"], "fund");
 
   return (
     <div className="h-full flex flex-col">

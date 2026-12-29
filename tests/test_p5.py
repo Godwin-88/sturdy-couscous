@@ -87,23 +87,6 @@ class TestOrchestratorPublishing:
         assert entry.venue_symbol == "SPY"
 
 
-class TestSubscriberMode:
-    """Feature 3: RiskEngine subscribes and processes signals."""
-
-    def test_subscriber_reconnect_on_disconnect(self):
-        """RiskEngine reconnects on Redis disconnect."""
-        # Verify the subscriber code exists in main.cpp
-        assert (REPO_ROOT / "cpp-risk/src/main.cpp").exists()
-
-    def test_heartbeat_distinguishes_quiet_cycles(self):
-        """Heartbeat allows ops to distinguish quiet cycles from failures."""
-        from common.redis_publisher import publish_heartbeat
-        with patch("common.redis_publisher.aioredis.from_url") as mock_redis:
-            mock_conn = AsyncMock()
-            mock_redis.return_value = mock_conn
-            asyncio.run(publish_heartbeat("cycle-123", "cycle_complete:0_signals:0_orders"))
-            # Heartbeat sets a key with 30s expiry
-            assert mock_conn.set.called
 
 
 class TestShadowComparison:
@@ -122,26 +105,6 @@ class TestShadowComparison:
         assert "discrepancy" in init_sql
 
 
-class TestDockerComposeIntegration:
-    """Feature 5: Docker Compose integration."""
-
-    def test_risk_engine_service_defined(self):
-        """risk-engine service is in docker-compose.yml."""
-        compose = (REPO_ROOT / "docker-compose.yml").read_text()
-        assert "risk-engine:" in compose
-        assert "REDIS_SUBSCRIBE" in compose
-
-    def test_risk_engine_depends_on_redis_postgres(self):
-        """risk-engine waits for redis and postgres."""
-        compose = (REPO_ROOT / "docker-compose.yml").read_text()
-        assert "depends_on:" in compose
-        assert "postgres:" in compose
-        assert "redis:" in compose
-
-    def test_risk_engine_reads_env_file(self):
-        """risk-engine reads .env like other services."""
-        compose = (REPO_ROOT / "docker-compose.yml").read_text()
-        assert "env_file: .env" in compose
 
 
 class TestSectorCapParity:

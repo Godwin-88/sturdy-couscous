@@ -1,0 +1,109 @@
+"""Strategy promotion shadow → paper → live, decided by the Rust engine.
+
+López de Prado (AFML ch. 14), Bailey & López de Prado (2014): a track record
+earns autonomy only if its Sharpe survives deflation for every trial ever run.
+The trial count is every distinct signal source ever scored plus every logged
+hypothesis test (`hypothesis_test_log`), so testing many ideas raises the bar
+for each of them. The request and decision are stored; replay must agree.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, Optional
+
+from . import config, store
+from .combiner import _quant
+
+
+def n_trials(conn) -> int:
+    with conn.cursor() as cur:
+        cur.execute("SELECT COUNT(DISTINCT source) FROM signal_outcomes WHERE source <> 'ensemble'")
+        sources = cur.fetchone()[0] or 0
+        cur.execute("SELECT to_regclass('hypothesis_test_log') IS NOT NULL")
+        tests = 0
+        if cur.fetchone()[0]:
+            cur.execute("SELECT COUNT(*) FROM hypothesis_test_log")
+            tests = cur.fetchone()[0] or 0
+    return max(1, int(sources) + int(tests))
+
+
+def current_status(conn, strategy: str) -> str:
+    return store.statuses(conn).get(strategy, config.DEFAULT_STATUS)
+
+
+def build_request(conn, strategy: str, requested: str, thresholds: Optional[Dict[str, Any]] = None) -> dict:
+    req = {
+        "strategy": strategy,
+        "current": current_status(conn, strategy),
+        "requested": requested,
+        "returns": store.track_record(conn, strategy),
+        "n_trials": n_trials(conn),
+    }
+    th = dict(thresholds or {})
+    th.setdefault("label_horizon", config.HORIZON_DAYS)
+    req["thresholds"] = th
+    return req
+
+
+def decide_and_apply(conn, strategy: str, requested: str, who: str,
+                     thresholds: Optional[Dict[str, Any]] = None) -> dict:
+    """Run the promotion decision, store it, and change the status only if approved."""
+    q = _quant()
+    req = build_request(conn, strategy, requested, thresholds)
+    d = q.alpha.promotion(req)
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO strategy_promotions (strategy, current_status, requested, approved, reason, request,
+                                                decision, engine_version, requested_by)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+            (strategy, req["current"], requested, d["approved"], d["reason"], json.dumps(req),
+             json.dumps(d), q.engine_version(), who),
+        )
+        decision_id = cur.fetchone()[0]
+        if d["approved"] and requested != req["current"]:
+            cur.execute(
+                """INSERT INTO strategy_status (strategy, status, changed_by, decision_id) VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (strategy) DO UPDATE SET status = EXCLUDED.status, changed_by = EXCLUDED.changed_by,
+                       changed_at = NOW(), decision_id = EXCLUDED.decision_id""",
+                (strategy, requested, who, decision_id),
+            )
+    return {**d, "decision_id": decision_id, "n_trials": req["n_trials"], "observations": len(req["returns"])}
+
+
+def replay(conn, decision_id: int) -> dict:
+    with conn.cursor() as cur:
+        cur.execute("SELECT request, decision FROM strategy_promotions WHERE id = %s", (decision_id,))
+        row = cur.fetchone()
+    if row is None:
+        raise KeyError(decision_id)
+    again = _quant().alpha.promotion(row[0])
+    return {"decision_id": decision_id, "identical": again == row[1], "recorded": row[1], "replayed": again}
+
+
+def summary(conn) -> list:
+    """Every scored source with status, skill, track record and its deflated Sharpe."""
+    q = _quant()
+    with conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT source FROM signal_outcomes ORDER BY source")
+        sources = [r[0] for r in cur.fetchall()]
+    statuses = store.statuses(conn)
+    trials = n_trials(conn)
+    states = store.skill_states(conn, sources, "*")
+    out = []
+    for s in sources:
+        r = store.track_record(conn, s)
+        sk = q.alpha.skill_posterior(states.get((s, "*")), config.prior_ic(s), config.PRIOR_N)
+        sh = q.alpha.sharpe(r, n_trials=trials) if len(r) >= 3 else {"stats": None}
+        out.append({
+            "strategy": s,
+            "status": statuses.get(s, config.DEFAULT_STATUS) if s != "ensemble" else "n/a",
+            "observations": len(r),
+            "skill": sk,
+            "sharpe": (sh.get("stats") or {}).get("sharpe"),
+            "psr": sh.get("psr"),
+            "dsr": sh.get("dsr"),
+            "min_track_record": sh.get("min_track_record"),
+            "n_trials": trials,
+        })
+    return out

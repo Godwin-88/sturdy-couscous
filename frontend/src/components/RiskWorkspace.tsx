@@ -15,6 +15,7 @@ import RebalancePanel from "@/components/RebalancePanel";
 import AgentPerformanceModal from "@/components/AgentPerformanceModal";
 import ParityStatusModal from "@/components/ParityStatusModal";
 import Greeks3DVisualization from "@/components/Greeks3DVisualization";
+import { useSubview } from "@/hooks/useDrillDown";
 
 type SubTab = "overview" | "options" | "stress" | "rebalance" | "agents" | "parity";
 
@@ -73,13 +74,10 @@ export default function RiskWorkspace({ onNavigate }: { onNavigate?: (tab: strin
   // Chain context shared by the Options panel — deep-link arrives with the
   // underlying/expiry of the chain the user was just looking at.
   const chainCtx = useMemo(() => getScreenContext("options"), []);
-  const [subTab, setSubTab] = useState<SubTab>(chainCtx?.underlying ? "options" : "overview");
+  // /risk/<subTab>; with an options-chain context and no explicit tab, open Options.
+  const [subTab, setSubTab] = useSubview<SubTab>("risk", ["overview", "options", "stress", "rebalance", "agents", "parity"], chainCtx?.underlying ? "options" : "overview");
   const { hedgeState, loadingHedge, loadHedge } = useOptionsRiskData(chainCtx?.underlying);
 
-  // Auto-open the Options sub-tab when a chain context is present.
-  useEffect(() => {
-    if (chainCtx?.underlying) setSubTab("options");
-  }, [chainCtx?.underlying]);
 
   // Modal state
   const [stressOpen, setStressOpen] = useState(false);

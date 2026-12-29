@@ -1,9 +1,9 @@
-.PHONY: up down logs load-graph verify shell-neo4j shell-api test backtest deploy up-risk-engine test-cpp build-cpp
+.PHONY: up down logs load-graph verify shell-neo4j shell-api test backtest deploy
 
 # ── Local development ─────────────────────────────────────────────────────────
 up:
 	@echo "Building and starting all services..."
-	docker compose up -d --build neo4j postgres redis api agent-worker risk-engine
+	docker compose up -d --build neo4j postgres redis api agent-worker
 	@echo "Waiting for graph loader..."
 	@docker compose run --rm graph-loader
 	@echo ""
@@ -11,7 +11,6 @@ up:
 	@echo "  Frontend     : http://localhost:5173"
 	@echo "  API          : http://localhost:8000/docs"
 	@echo "  Neo4j        : http://localhost:7474"
-	@echo "  RiskEngine   : see docker compose logs risk-engine"
 
 up-all:
 	@echo "Building and starting all services..."
@@ -23,33 +22,10 @@ up-all:
 	@echo "  Frontend     : http://localhost:5173"
 	@echo "  API          : http://localhost:8000/docs"
 	@echo "  Neo4j        : http://localhost:7474"
-	@echo "  RiskEngine   : see docker compose logs risk-engine"
 
 up-monitoring:
 	docker compose --profile monitoring up -d --build
 	@echo "Prometheus: http://localhost:9090  Grafana: http://localhost:3001"
-
-# ── C++ risk-engine build & test ───────────────────────────────────────────────
-build-cpp:
-	cd cpp-risk && mkdir -p build && cd build && cmake .. && cmake --build . --clean-first
-
-test-cpp:
-	cd cpp-risk && mkdir -p build && cd build && cmake .. && cmake --build . && ctest --output-on-failure
-
-up-risk-engine:
-	docker compose up -d --build risk-engine
-
-down:
-	docker compose down
-
-restart-api:
-	docker compose restart api agent-worker
-
-logs:
-	docker compose logs -f api agent-worker
-
-logs-agent:
-	docker compose logs -f agent-worker
 
 # ── Knowledge Graph ───────────────────────────────────────────────────────────
 load-graph:

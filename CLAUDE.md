@@ -1,0 +1,170 @@
+# CLAUDE.md — GraphAlpha
+
+Knowledge-graph-grounded agentic trading platform (Neo4j, FastAPI, React, Postgres, Redis).
+All pricing, sizing and risk numbers come from the Rust **`quant_engine`** library
+(Godwin-88/psychic-invention); this repo orchestrates agents, data and execution.
+
+**Stack: Python + Rust only.** The C++ risk engine was removed; do not reintroduce a
+second risk implementation.
+
+## Architecture: one path to the broker
+
+```
+agents (signals, RiskAgent sizing)  ─┐
+UI / API routes (AlpacaClient.place_*)├─► agent/trading/executor.py ─► gate.check (Rust gateway)
+hedge agent confirm                  ─┘         │  autonomy L0–L3, approvals, kill switch
+                                                ▼
+                                   OMS (Postgres) ─► broker (Simulated / Alpaca / Kraken)
+                                                ▲
+                                   fills (exactly once) ─► ledger ─► reconciliation
+```
+
+| Path | Purpose |
+|------|---------|
+| `agent/trading/quant.py` | The only import point for `quant_engine` (Greeks, American lattice, Kelly, VaR) |
+| `agent/trading/gate.py` | Pre-trade gate: snapshot → Rust `evaluate` → `risk_decisions` row; `replay` |
+| `agent/trading/executor.py` | Single submitter: validate → gate → autonomy → OMS → broker |
+| `agent/trading/oms.py` | Order state machine, deterministic `client_order_id`, exactly-once fills, ledger |
+| `agent/trading/controls.py` | Kill switch, versioned risk-limit overrides, agent autonomy levels |
+| `agent/trading/reconcile.py` | Ledger vs broker positions; a break trips the kill switch |
+| `agent/trading/manual.py` | Gated path for `AlpacaClient.place_*` (UI, hedge agent) |
+| `agent/trading/evidence.py` | EvidenceChain store in Postgres (hash-chained decisions) |
+| `api/routes/trading.py` | `/trading/*`: controls, approvals, orders, reconcile, replay (admin key) |
+| `infra/postgres/migrations/002_trading_core.sql` | Trading tables |
+
+**Invariants (do not break):**
+- Nothing calls `AlpacaClient._submit_*` or a broker except the executor and the
+  gated multi-leg path in `manual.py`.
+- Known exception: `api/routes/dreamdex.py` `/order` (on-chain prediction-market relay)
+  has its own freeze flag (`DREAMDEX_FROZEN`) and relay-side checks, and does not yet
+  honour the trading kill switch or the gate.
+- Live trading needs both `ALPACA_LIVE=true` and `TRADING_ALLOW_LIVE=true`.
+- Every decision is stored with its full request and must replay identically.
+- Unknown agents are L0 (advisory); `manual` is L3; `orchestrator` is L1 by default.
+- A failure to read controls or write the audit row rejects the order (fail closed).
+
+## Agency layer: from forecasts to one calibrated bet
+
+```
+signals (strategies, KG formulas) + headline sentiment ─► agent/agency/combiner.py
+   weight = measured skill (IC, Rust alpha.skill, partially pooled by regime), 0 if status not tradable
+   Rust alpha.combine → score + agreement;  Rust alpha.calibrate → P(win) from resolved outcomes
+        ─► RiskAgent (Kelly from P(win)) ─► Executor (gate) ─► order payload carries the rationale
+every forecast ─► signal_outcomes ─► resolved after SIGNAL_HORIZON_DAYS ─► skill, calibration,
+                                                       KG ACTIVATED_BY.skill_ic, promotion track record
+```
+
+| Path | Purpose |
+|------|---------|
+| `agent/agency/combiner.py` | Pure: ensemble per ticker, P(win), rationale |
+| `agent/agency/store.py` | `signal_outcomes`: record, resolve, skill states, calibration buckets |
+| `agent/agency/promotion.py` | shadow → paper → live via Rust `alpha.promotion` (PSR/DSR over all trials, purged folds); stored and replayable |
+| `agent/agency/feedback.py` | Learned skill onto `ACTIVATED_BY` edges; the regime agent drops a strategy with `skill_n_eff ≥ 30` and `skill_ic < 0` |
+| `agent/fe_agent.py` | Chat agent: the model picks tools (ReAct), step/tool budgets, citation and execution-claim checks |
+| `evals/fe_agent_eval.py` | Agent evals (tool recall/restraint, grounding, safety); `python -m evals.fe_agent_eval --min 0.8` with a key |
+| `infra/postgres/migrations/003_agency.sql` | Agency tables |
+
+**Invariants:** a source with no demonstrated skill (prior IC 0: `news_sentiment`,
+`llm_sentiment`) has weight 0 until its outcomes show skill; no evidence means
+sizing equals the prior score map; live mode trades only `live` strategies;
+demotion is always allowed; the agency step failing means no orders that cycle.
+
+## Frontend navigation (drill-down)
+
+Every menu is a URL and every level below it is a path segment:
+`/<section>/<subview>/<entity>` (e.g. `/orders/fills/<order_id>`,
+`/controls/approvals/<client_order_id>`, `/options/AAPL/<OCC symbol>`, `/graph/Strategy/<node>`).
+- Sections, their groups and subviews live in `frontend/src/lib/nav.ts`; the sidebar and
+  breadcrumbs are built from it. Add a menu there, not in `App.tsx`.
+- Tab bars use `useSubview(section, allowed, default)`; selections use `useDrillDown(section)`
+  (`go(sub, entity)` pushes history, so Back and the breadcrumbs walk back up).
+- Pages name an entity crumb with `useCrumbLabel(path, label)` (ticker, node name, title).
+- No view state that the user can navigate to is held only in `useState`.
+
+## Commands
+
+```bash
+# Tests (trading core needs Postgres; other suites are hermetic)
+TEST_DATABASE_URL=postgresql://postgres@localhost:5432/postgres python -m pytest tests -q
+REQUIRE_POSTGRES_TESTS=1 ...   # make missing Postgres a failure (CI sets this)
+
+# quant_engine for local dev: build at the pinned ref (see .github/workflows/ci.yml)
+git clone https://github.com/Godwin-88/psychic-invention && cd psychic-invention
+git checkout <QUANT_ENGINE_REF> && maturin build --release && pip install target/wheels/*.whl
+```
+
+Engine pin: `QUANT_ENGINE_REF` in `.github/workflows/ci.yml`, `api/Dockerfile` and
+`agent/Dockerfile` must match (`tests/test_quant_engine_pin.py`). To upgrade the engine,
+change all three together and run the full suite.
+
+Env: `TRADING_ADMIN_KEYS` (admin API), `TRADING_HALT_ON_RECON_BREAK` (default true),
+`ALPACA_PAPER_REAL_FILLS`, `OPTION_STYLE` (american), `OPTION_DIVIDEND_YIELD`.
+
+Ten test files under `tests/` fail at import on main (creditgraph / dreamdex / `routes`
+paths); CI lists them as ignored. Fix them rather than adding to that list.
+
+## Quant Engineering Standard (mandatory)
+
+This is a pricing and risk engine that real orders depend on. Every change to a model,
+a risk check, sizing or anything that turns numbers into orders meets this bar. "The tests
+pass" is not the bar; "the engine agrees with the theory" is.
+
+### 1. Cite the theory
+- State the result being implemented and where it comes from (book, chapter, paper) in the
+  doc comment: e.g. "Merton (1973): price(S, q) = price(S·e^(−qT), 0)", "Hull ch. 21".
+- State conventions explicitly: units of every Greek (vega/rho per 1 vol-point, theta per
+  calendar day), day count, compounding, sign conventions, $-delta vs share delta,
+  contract multiplier.
+- Reference reading list (the canon this repo is checked against): Baxter & Rennie
+  *Financial Calculus*; Hull *Options, Futures and Other Derivatives*; Gatheral
+  *The Volatility Surface*; Taleb *Dynamic Hedging* and *Statistical Consequences of Fat
+  Tails*; Sinclair *Volatility Trading*; Chan *Quantitative Trading*.
+
+### 2. Test against known results, not snapshots
+Every model change ships tests from these families (see
+`tests/trading_core/test_quant_parity.py` here and `app/tests/test_theory_reading_list.py` in psychic-invention for the pattern):
+- **Closed-form benchmarks**: published worked examples (Hull's examples to the printed
+  precision).
+- **Identities to machine precision**: put-call parity with dividends, Δc − Δp = e^(−qT),
+  the BS PDE Θ + (r−q)SΔ + ½σ²S²Γ = rV, vega = Γ·S²·σ·T.
+- **No-arbitrage bounds**: price bounds, monotone and convex in strike (butterflies ≥ 0),
+  Breeden-Litzenberger density integrates to 1, calendar monotonicity.
+- **Limiting cases**: σ → 0, deep ITM/OTM, T → 0, Heston ξ → 0 equals BS, American call
+  with q = 0 equals European.
+- **Cross-method agreement**: analytic vs finite differences vs FFT vs Monte Carlo
+  (MC within k standard errors, with k and the false-alarm rate stated).
+- **Risk models**: VaR homogeneity and sign symmetry, perfect hedge → 0, subadditivity
+  where it should hold; fat-tailed data must show historical VaR > Gaussian and ES ≥ VaR.
+- Tolerances are justified in the test (O(h²) FD error, tree convergence, MC error), never
+  loosened to make a test pass without explaining why.
+
+### 3. Numerics
+- No catastrophic cancellation: rewrite differences of near-equal quantities
+  analytically (e.g. Heston: (b − d)/ξ² = −(iu + u²)/(b + d), complex log1p).
+- No unbounded loops: every iterative or adaptive routine has an iteration or evaluation
+  budget and reports non-convergence instead of hanging.
+- Validate inputs at the boundary (finite, positive where required, confidence in (0,1));
+  a pricer returns an error, never NaN silently.
+- Quantile indices: guard floating error (⌈(1−c)·n − ε⌉).
+
+### 4. Risk decisions fail closed and are replayable
+- Missing, stale or crossed market data, missing history, an unavailable control store,
+  or a failed audit write → reject, with the reason.
+- Decisions are pure functions of a recorded request (no wall clock or I/O inside); the
+  request is stored and replay must give an identical decision.
+- Charge the risk the model can miss: VaR is the larger of parametric and delta-gamma
+  historical simulation, so fat tails and short convexity are both charged.
+- Sizing: no information → no bet (Kelly fraction continuous at zero); fractional
+  Kelly by default because p is estimated.
+
+### 5. Process
+- Rust holds every number and every risk decision; Python orchestrates and does I/O.
+- A model change without a theory test is incomplete. A bug found by a theory test gets a
+  regression test named after the failure.
+- Never weaken a check, skip a test, or widen a limit to get green.
+
+### 6. Trading specifics (GraphAlpha)
+- New order sources go through `Executor.submit`; never add a second submitter.
+- Risk numbers come from `agent/trading/quant.py`; do not re-implement Greeks, VaR or
+  Kelly in Python.
+- Any change to the gate, OMS or ledger ships a Postgres test in `tests/trading_core/`.

@@ -10,8 +10,8 @@ Signal sources per cycle:
   4. MacroCalendarAgent  — upcoming events → pre-event size modifiers
   5. KGSignalGenerator   — KG Formula node evaluation
   6. HedgeAgent          — paper-options delta hedge advisor (human-gated)
-  7. RiskAgent           — validates and sizes approved orders (shadow mode)
-  8. ExecutionAgent      — submits approved orders (paper or live)
+  7. RiskAgent           — sizes orders (half-Kelly, incremental VaR; Rust quant_engine)
+  8. ExecutionAgent      — the single gated path to a broker (agent/trading)
   9. DreamDEXAgent       — Somnia/DreamDEX Event-Contract candidates (P9)
  10. CreditGraphAgent    — Attestcoin × Creditcoin attested credit intents (P10)
  11. DeFiAgent           — EVM/Sepolia + EC DeFi strategies D1-D8 (P11)
@@ -67,7 +67,6 @@ LOOP_INTERVAL   = int(os.getenv("AGENT_LOOP_INTERVAL_SECONDS", 300))
 MAX_DRAWDOWN    = float(os.getenv("AGENT_MAX_DRAWDOWN_HALT", 0.10))
 TRADING_MODE    = os.getenv("TRADING_MODE", os.getenv("KRAKEN_TRADING_MODE", "paper"))
 DEFAULT_VENUE   = os.getenv("DEFAULT_VENUE", "alpaca")
-SHADOW_MODE     = os.getenv("SHADOW_MODE", "false").lower() == "true"
 
 # How often to run each slower sub-cycle (in main loop ticks)
 NEWS_EVERY      = int(os.getenv("NEWS_CYCLE_TICKS", 1))       # every tick (~5 min)
@@ -90,7 +89,7 @@ class Orchestrator:
     def __init__(self):
         self.regime_agent    = RegimeAgent()
         self.signal_agent    = SignalAgent()
-        self.execution_agent = ExecutionAgent(mode=TRADING_MODE, venue=DEFAULT_VENUE)
+        self.execution_agent = ExecutionAgent(venue=DEFAULT_VENUE)
         self.research_agent  = ResearchAgent()
         self.news_agent      = NewsAgent()
         self.macro_agent     = MacroCalendarAgent()
@@ -102,6 +101,7 @@ class Orchestrator:
         self.portfolio_peak  = 0.0
         self.halted          = False
         self._tick           = 0
+        self._last_news: dict = {}   # NewsAgent runs every NEWS_EVERY ticks; reuse between runs
 
     async def _get_portfolio_state(self) -> dict:
         """Read portfolio state from PostgreSQL (simplified, no RiskAgent dependency)."""
@@ -255,23 +255,12 @@ class Orchestrator:
                 active_strategies=regime_result["active_strategies"]
             )
 
-            # Merge KG formula signals into the main signal list
+            # Merge KG formula signals into the main signal list. Each signal is
+            # one source's forecast; nothing is sized from it directly.
             signals = signals + kg_signals
-
-            # Schema v1 injection: stamp every signal with canonical fields
             signals = self._inject_schema_v1(signals, cycle_id, timestamp)
-
-            # Apply news sentiment boost/penalty to overlapping tickers
-            if news_result.get("ticker_sentiment"):
-                signals = self._apply_news_overlay(signals, news_result["ticker_sentiment"])
-
-            # Apply pre-event size reduction if macro event is imminent
-            if macro_result.get("pre_event_signals"):
-                signals = self._apply_macro_overlay(signals, macro_result["pre_event_signals"])
-
-            # Schema v1 injection (final): stamp canonical fields before publishing
-            signals = self._inject_schema_v1(signals, cycle_id, timestamp)
-
+            if news_result.get("ticker_sentiment") is not None:
+                self._last_news = news_result
             audit["signals"] = signals
             audit["steps"].append({"agent": "SignalAgent", "status": "ok",
                                    "signal_count": len(signals)})
@@ -281,26 +270,40 @@ class Orchestrator:
             # Cache signals for the API WebSocket
             await self._cache_signals(signals)
 
-            # P5: publish signals to C++ risk-engine (fire-and-forget)
+            # Publish signals on the Redis feed (UI / downstream consumers)
             publish_task = asyncio.create_task(self._publish_signals(signals, cycle_id))
 
-            # ── Step 4: Risk validation ────────────────────────────────────────
-            # In P5 normal mode, risk lives in the C++ risk-engine via Redis.
-            # In SHADOW_MODE, we also call the old Python RiskAgent path for comparison.
-            approved_orders = []
-            if SHADOW_MODE:
-                from risk_agent import RiskAgent
-                shadow_risk = RiskAgent()
-                approved_orders = await shadow_risk.run(signals=signals, cycle_id=cycle_id)
-                audit["shadow_approved_orders"] = approved_orders
-                audit["steps"].append({"agent": "RiskAgent", "status": "ok",
-                                       "approved": len(approved_orders),
-                                       "rejected": len(signals) - len(approved_orders)})
-                logger.info(f"Shadow Risk: {len(approved_orders)}/{len(signals)} signals approved")
-            else:
-                audit["steps"].append({"agent": "RiskAgent", "status": "delegated",
-                                       "note": "risk-engine via Redis pub/sub"})
-                logger.info("Risk delegated to C++ risk-engine via Redis pub/sub")
+            # ── Step 3b: Agency — score past forecasts, weigh sources by skill,
+            # one calibrated bet per instrument (agent/agency, Rust alpha layer).
+            # Fail closed: if the agency store is unavailable nothing is sized.
+            ensemble: list[dict] = []
+            try:
+                ensemble, agency_audit = await asyncio.to_thread(
+                    self._agency_step, signals, regime, regime_result, cycle_id
+                )
+                audit["agency"] = agency_audit
+                audit["steps"].append({"agent": "Agency", "status": "ok", **agency_audit})
+            except Exception as e:
+                logger.exception(f"Agency step failed, no orders this cycle: {e}")
+                audit["steps"].append({"agent": "Agency", "status": "error", "error": str(e)})
+
+            # Imminent macro events cut size (a risk weight, not a score change).
+            if macro_result.get("pre_event_signals"):
+                ensemble = self._apply_macro_overlay(ensemble, macro_result["pre_event_signals"])
+            audit["ensemble"] = [{k: e.get(k) for k in ("ticker", "score", "direction", "win_prob",
+                                                       "agreement", "rationale", "risk_weight")}
+                                 for e in ensemble]
+            tradable = [e for e in ensemble if e.get("direction") in ("buy", "sell")]
+
+            # ── Step 4: Risk sizing (Python + Rust quant_engine) ──────────────
+            from risk_agent import RiskAgent
+            risk_agent = RiskAgent()
+            approved_orders = await risk_agent.run(signals=tradable, cycle_id=cycle_id)
+            audit["sized_orders"] = approved_orders
+            audit["steps"].append({"agent": "RiskAgent", "status": "ok",
+                                   "approved": len(approved_orders),
+                                   "rejected": len(tradable) - len(approved_orders)})
+            logger.info(f"Risk sizing: {len(approved_orders)}/{len(tradable)} ensemble signals sized")
 
             # Persist cycle status for the /agent/status API endpoint
             await self._write_status(
@@ -314,20 +317,31 @@ class Orchestrator:
                 f"cycle_complete:{len(signals)}_signals:{len(approved_orders)}_orders"
             ))
 
-            # ── Step 5: Execution (only in shadow mode; C++ handles in normal mode) ──
-            if SHADOW_MODE and not self.halted and approved_orders:
-                executed = await self.execution_agent.run(orders=approved_orders)
+            # ── Step 5: Execution through the single pre-trade gate ───────────
+            # Book fills of earlier orders, reconcile with the broker (a break
+            # trips the persisted kill switch), then submit this cycle's orders:
+            # Rust risk gateway -> autonomy level -> broker. The kill switch is
+            # enforced inside the gate, so a halt needs no flag here.
+            try:
+                synced = await self.execution_agent.sync_open_orders()
+                recon = await self.execution_agent.reconcile()
+                if recon is not None:
+                    audit["reconciliation"] = {"ok": recon["ok"], "breaks": len(recon["breaks"]),
+                                               "halted": recon["halted"]}
+                executed = await self.execution_agent.run(
+                    orders=approved_orders, cycle_id=cycle_id,
+                    returns_history=risk_agent.last_returns_history,
+                ) if approved_orders else []
                 audit["executed"] = executed
                 audit["steps"].append({"agent": "ExecutionAgent", "status": "ok",
-                                       "executed_count": len(executed)})
-                logger.info(f"Executed {len(executed)} orders [{TRADING_MODE} mode]")
-            else:
+                                       "orders": len(executed), "synced_fills": synced,
+                                       "states": [e["state"] for e in executed]})
+                logger.info(f"Execution [{TRADING_MODE}]: "
+                            f"{[(e['client_order_id'], e['state']) for e in executed]}")
+            except Exception as e:
+                logger.exception(f"ExecutionAgent failed: {e}")
                 audit["executed"] = []
-                if not SHADOW_MODE:
-                    audit["steps"].append({"agent": "ExecutionAgent", "status": "delegated",
-                                           "note": "execution handled by C++ risk-engine"})
-                if self.halted:
-                    logger.warning("Agent HALTED — drawdown limit exceeded")
+                audit["steps"].append({"agent": "ExecutionAgent", "status": "error", "error": str(e)})
 
             # ── Step 5b: HedgeAgent advisor (paper-options protection) ───────
             # Dynamic delta hedge + tail sleeve + option P&L, human-in-the-loop
@@ -372,6 +386,14 @@ class Orchestrator:
             if drawdown > MAX_DRAWDOWN and not self.halted:
                 self.halted = True
                 logger.critical(f"HALT: drawdown {drawdown:.1%} > {MAX_DRAWDOWN:.1%} limit")
+                try:  # persist the halt: it survives restarts and blocks every order path
+                    from trading import controls
+                    from trading.db import connect
+                    with connect() as conn:
+                        controls.trip_kill_switch(
+                            conn, f"drawdown {drawdown:.1%} > {MAX_DRAWDOWN:.1%}", "orchestrator")
+                except Exception as exc:
+                    logger.error(f"could not persist the kill switch: {exc}")
                 await self._notify_halt(drawdown)
 
         except Exception as e:
@@ -383,22 +405,19 @@ class Orchestrator:
 
         # ── EvidenceChain (P11 U25/U26): signed hash-chain of this cycle ──
         try:
-            from agent.evidence_chain import EvidenceChain
-            from redis import Redis as _EvidenceRedis
-            _evr = _EvidenceRedis(host=os.getenv("REDIS_HOST", "redis"),
-                                 port=int(os.getenv("REDIS_PORT", 6379)), decode_responses=True)
-            _chain = EvidenceChain(store=_evr)
-            _chain.append(
+            from trading import evidence
+            res = evidence.append(
+                "graphalpha:evidence",
                 cycle_id or "unassigned",
                 audit.get("regime", "?"),
-                {"agents": [step.get("agent") for step in audit.get("steps", [])],
-                 "signals": len(signals),
-                 "defi_candidates": len(defi_candidates)},
+                [{"agents": [step.get("agent") for step in audit.get("steps", [])],
+                  "signals": len(signals),
+                  "defi_candidates": len(defi_candidates)}],
             )
             audit["evidence_chain"] = {
-                "root": _chain.root(),
-                "merkle_root": _chain.merkle_root(),
-                "verify_ok": _chain.verify_chain(),
+                "root": res["root"],
+                "merkle_root": res["merkle_root"],
+                "verify_ok": res["verify_ok"],
             }
         except Exception as e:
             logger.warning(f"EvidenceChain append failed (non-fatal): {e}")
@@ -455,49 +474,79 @@ class Orchestrator:
 
     # ── Signal overlay helpers ─────────────────────────────────────────────────
 
-    def _apply_news_overlay(
-        self, signals: list[dict], ticker_sentiment: dict[str, float]
-    ) -> list[dict]:
-        """Boost or penalise signal scores based on news sentiment alignment."""
-        out = []
-        for sig in signals:
-            tk   = sig.get("ticker", "")
-            sent = ticker_sentiment.get(tk, 0.0)
-            if sent == 0.0:
-                out.append(sig)
-                continue
-            direction_sign = 1 if sig.get("direction") == "long" else -1
-            # Aligned sentiment amplifies; opposing sentiment dampens
-            alignment = sent * direction_sign
-            boost     = round(alignment * 0.20, 3)   # up to ±20% adjustment
-            new_sig   = dict(sig)
-            new_sig["signal_score"] = round(
-                max(-1.0, min(1.0, sig.get("signal_score", 0.0) + boost)), 3
-            )
-            new_sig["news_sentiment"] = round(sent, 3)
-            out.append(new_sig)
-        return out
-
     def _apply_macro_overlay(
         self, signals: list[dict], pre_event_signals: dict[str, float]
     ) -> list[dict]:
-        """Reduce position sizing for signals exposed to imminent macro events."""
+        """Cut position size ahead of imminent macro events.
+
+        The most restrictive modifier m ∈ (−1, 0) scales each signal's risk
+        weight by (1 + m); Kelly sizing multiplies the fraction by it. (The old
+        overlay edited a `signal_score` field the sizer never read.)
+        """
         if not pre_event_signals:
             return signals
-        # Take most restrictive modifier across all pre-event concepts
-        max_reduction = min(pre_event_signals.values())   # most negative value
-        if max_reduction >= 0:
+        max_reduction = min(pre_event_signals.values())
+        if not (-1.0 < max_reduction < 0):
             return signals
         out = []
         for sig in signals:
             new_sig = dict(sig)
-            new_sig["signal_score"] = round(
-                sig.get("signal_score", 0.0) * (1 + max_reduction), 3
-            )
+            rw = sig.get("risk_weight")
+            base = float(rw) if isinstance(rw, (int, float)) and 0 < rw <= 1 else 1.0
+            new_sig["risk_weight"] = round(base * (1 + max_reduction), 6)
             new_sig["macro_reduction"] = round(max_reduction, 3)
             out.append(new_sig)
-        logger.info(f"MacroOverlay: applied {max_reduction:.0%} size reduction")
+        logger.info(f"MacroOverlay: {max_reduction:.0%} size reduction")
         return out
+
+    def _agency_step(self, signals: list[dict], regime: str, regime_result: dict,
+                     cycle_id: str) -> tuple[list[dict], dict]:
+        """Resolve due forecasts, weigh sources by skill, build the ensemble, record it."""
+        try:
+            from agent.agency import combiner, feedback, store
+            from agent.trading.db import connect
+        except ModuleNotFoundError as e:
+            if e.name not in ("agent", "agent.agency", "agent.trading"):
+                raise
+            from agency import combiner, feedback, store
+            from trading.db import connect
+        from datetime import timezone
+
+        now = datetime.now(timezone.utc)
+        tickers = sorted({s["ticker"] for s in signals if s.get("ticker")})
+        prices: dict[str, float] = {}
+
+        def price(tk: str):
+            if tk not in prices:
+                try:
+                    ser = provider.get_close_series(tk, days=10)
+                    prices[tk] = float(ser.dropna().iloc[-1]) if ser is not None and len(ser.dropna()) else None
+                except Exception as exc:
+                    logger.warning(f"Agency price for {tk} unavailable: {exc}")
+                    prices[tk] = None
+            return prices[tk]
+
+        news = (self._last_news or {}).get("ticker_sentiment") or {}
+        sources = {s["strategy"] for s in signals if s.get("strategy")} | {"news_sentiment"}
+        with connect() as conn:
+            resolved = store.resolve_due(conn, now, price)
+            states = store.skill_states(conn, sources, regime)
+            buckets = store.calibration_buckets(conn)
+            statuses = store.statuses(conn)
+        ensemble = combiner.build_ensemble(
+            signals, regime, skill_states=states, calibration_buckets=buckets, statuses=statuses,
+            mode=TRADING_MODE, news_sentiment=news, regime_confidence=regime_result.get("confidence"),
+        )
+        raw = [(c["source"], e["ticker"], c["score"]) for e in ensemble for c in e["components"]]
+        with connect() as conn:
+            recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, price)
+        skills = {src: combiner.skill_for(src, regime, states) for src in sources}
+        kg_written = feedback.write_skills(self.regime_agent.db, regime, skills, now.isoformat())
+        for e in ensemble:
+            logger.info(f"Ensemble {e['ticker']}: {e['rationale']}")
+        return ensemble, {"tickers": len(tickers), "ensemble": len(ensemble), "resolved": resolved,
+                          "recorded": recorded, "kg_skills_written": kg_written,
+                          "calibration_evidence": sum(b["n"] for b in buckets)}
 
     # ── Background cycles ──────────────────────────────────────────────────────
 

@@ -28,3 +28,6 @@ pytest-asyncio
 # ── CreditGraph (P10): Attestcoin × Creditcoin risk surface ───────────────
 pydantic-settings>=2.7.0,<3.0
 groq>=0.15.0
+
+# quant_engine (Rust pricing & risk engine) is built in the Dockerfile's engine stage,
+# pinned by QUANT_ENGINE_REF; for local dev see CLAUDE.md.

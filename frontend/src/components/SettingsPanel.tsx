@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { settingsApi, authStore, type BrokerCredListItem, type SettingsStatus } from "../lib/api";
 import { RefreshCw, KeyRound, Shield, Sliders, Wallet } from "lucide-react";
+import { useSubview } from "@/hooks/useDrillDown";
 
 const RISK_META = [
   { key: "AGENT_KELLY_FRACTION", label: "Kelly Fraction", min: 0, max: 1, step: 0.05, hint: "Fraction of half-kelly applied - 0.5 = half-kelly base" },
@@ -18,7 +19,7 @@ export default function SettingsPanel() {
   const [risk, setRisk] = useState<Record<string,string>>({});
   const [user, setUser] = useState("");
   const [pass, setPass] = useState("");
-  const [tab, setTab] = useState<"account" | "brokers" | "keys" | "risk">("account");
+  const [tab, setTab] = useSubview<"account" | "brokers" | "keys" | "risk">("settings", ["account", "brokers", "keys", "risk"], "account");
   const [brokerForm, setBrokerForm] = useState({ broker: "alpaca", key_id: "", secret: "", nickname: "", base_url: "", paper: true });
   const [groqKey, setGroqKey] = useState(""); const [groqModel, setGroqModel] = useState("");
   const [feathKey, setFeathKey] = useState(""); const [feathModel, setFeathModel] = useState("");

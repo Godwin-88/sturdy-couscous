@@ -14,6 +14,8 @@ from datetime import datetime
 
 RISK_FREE_RATE = float(os.getenv("OPTION_RISK_FREE_RATE", "0.05"))
 IV_FALLBACK = float(os.getenv("OPTION_IV_FALLBACK", "0.40"))
+DIVIDEND_YIELD = float(os.getenv("OPTION_DIVIDEND_YIELD", "0.0"))
+OPTION_STYLE = os.getenv("OPTION_STYLE", "american").lower()
 MULT = 100
 
 
@@ -27,44 +29,40 @@ def _is_crypto(symbol: str) -> bool:
     return "/" in s or s in {"BTC-USD", "ETH-USD", "BTCUSD", "ETHUSD"}
 
 
-def _d1(S: float, K: float, T: float, sig: float, r: float) -> float:
-    from math import log, sqrt
-    if S <= 0 or K <= 0 or T <= 0 or sig <= 0:
-        return 0.0
-    return (log(S / K) + (r + 0.5 * sig * sig) * T) / (sig * sqrt(T))
+def _quant():
+    """agent/trading/quant.py (the Rust quant_engine), under either import root."""
+    try:
+        from agent.trading import quant
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        from trading import quant
+    return quant
 
 
 def black_scholes_greeks(S: float, K: float, T: float, sig: float,
-                         r: float = RISK_FREE_RATE, right: str = "C") -> dict:
-    """Black-Scholes greeks for one leg. Returns zero-safe values."""
-    from math import exp, log, sqrt, pi, erfc
-    out = {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0, "rho": 0.0}
-    S = S or 0.0
-    K = K or 0.0
-    T = T or 0.0
-    sig = sig or 0.0
-    if S <= 0 or K <= 0 or T <= 0 or sig <= 0:
-        return out
-    d1 = (log(S / K) + (r + 0.5 * sig * sig) * T) / (sig * sqrt(T))
-    d2 = d1 - sig * sqrt(T)
+                         r: float = RISK_FREE_RATE, right: str = "C",
+                         q: float = DIVIDEND_YIELD) -> dict:
+    """Black-Scholes-Merton greeks for one leg (Rust engine), with dividend yield q.
 
-    def N(x: float) -> float:
-        return 0.5 * erfc(-x / sqrt(2.0))
+    Units: theta per calendar day, vega per vol point, rho per 1% rate move.
+    Returns zeros for invalid inputs.
+    """
+    return _quant().bsm_greeks(S or 0.0, K or 0.0, T or 0.0, sig or 0.0, r, q, right)
 
-    def nprime(x: float) -> float:
-        return exp(-0.5 * x * x) / sqrt(2.0 * pi)
 
-    sign = 1.0 if right.upper() == "C" else -1.0
-    out["delta"] = sign * N(sign * d1)
-    out["gamma"] = nprime(d1) / (S * sig * sqrt(T))
-    out["theta"] = (-sign * S * nprime(d1) * sig / (2.0 * sqrt(T))) / 365.0
-    if right.upper() == "C":
-        out["theta"] -= r * K * exp(-r * T) * N(d2) / 365.0
-    else:
-        out["theta"] += r * K * exp(-r * T) * N(-d2) / 365.0
-    out["vega"] = S * nprime(d1) * sqrt(T) / 100.0
-    out["rho"] = (K * T * exp(-r * T) * N(d2) / 100.0) if right.upper() == "C" else (-K * T * exp(-r * T) * N(-d2) / 100.0)
-    return out
+def option_greeks(S: float, K: float, T: float, sig: float,
+                  r: float = RISK_FREE_RATE, right: str = "C",
+                  q: float = DIVIDEND_YIELD, style: str = OPTION_STYLE) -> dict:
+    """Greeks of a listed option. US equity options are American: delta and gamma
+    come from the early-exercise lattice; theta, vega and rho from BSM."""
+    g = black_scholes_greeks(S, K, T, sig, r, right, q)
+    if style == "american" and g["gamma"]:
+        am = _quant().american(S, K, T, sig, r, q, right)
+        if am["price"] > 0:
+            g["delta"], g["gamma"] = am["delta"], am["gamma"]
+            g["early_exercise_premium"] = am["early_exercise_premium"]
+    return g
 
 
 def _dte(expiry) -> int:
@@ -121,13 +119,13 @@ def build_risk_metrics(positions: list[dict], nav: float,
                 pass
             if spot and spot > 0 and (greeks is None or greeks.get("delta") is None):
                 T = dte / 365.0 if dte else 1 / 365.0
-                bs = black_scholes_greeks(spot, strike or 0, T, iv or IV_FALLBACK, RISK_FREE_RATE, str(right or "C"))
+                bs = option_greeks(spot, strike or 0, T, iv or IV_FALLBACK, RISK_FREE_RATE, str(right or "C"))
                 greeks = bs if greeks is None else {**bs, **{k: greeks.get(k) for k in bs if greeks.get(k) is not None}}
                 iv = iv or IV_FALLBACK
             detail.update({"underlying": root, "expiry": str(expiry),
                            "right": right, "strike": strike,
                            "iv": iv, "greeks": greeks, "dte": dte,
-                           "greeks_source": "bs_local" if (greeks and not (snap or {}).get("greeks")) else "snapshot"})
+                           "greeks_source": "engine_local" if (greeks and not (snap or {}).get("greeks")) else "snapshot"})
             option_book.append(detail)
         elif _is_crypto(symbol):
             root = symbol
@@ -158,4 +156,4 @@ def build_risk_metrics(positions: list[dict], nav: float,
     }
 
 
-__all__ = ["build_risk_metrics", "black_scholes_greeks"]
+__all__ = ["build_risk_metrics", "black_scholes_greeks", "option_greeks"]
