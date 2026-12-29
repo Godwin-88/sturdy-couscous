@@ -1,37 +1,56 @@
-"""Standalone risk-sizing reference implementation.
+"""Backtest risk: the live sizing and pre-trade checks, on simulated state.
 
-Single source of truth for half-Kelly, sector caps, parametric VaR, and
-circuit-breaker logic, extracted from agent/risk_agent.py.
+The same stack as a live order, in the same order:
+
+  1. Drawdown halt (circuit breaker)
+  2. Half-Kelly notional from the Rust engine x position cap (RiskAgent)
+  3. Sector cap (RiskAgent)
+  4. Incremental covariance VaR of the trade against the book, Rust (RiskAgent)
+  5. The Rust pre-trade gateway (`BacktestGate`): the same checks the live gate
+     runs (order and position notional, gross, concentration, VaR budget with
+     delta-normal and historical simulation, drawdown and daily-loss breakers)
+
+so a backtest is sized and constrained exactly as live trading would be. Only
+returns available on the simulated day are used (no look-ahead). Quotes are
+synthetic at the day's close with zero spread, so spread, staleness and rate
+limit checks never bind here; fees and slippage are modelled by the engines.
 
 Caller contract
 ---------------
   order = size_signal(signal, portfolio_state, prices)
-
-Where
-  signal        — Schema v1 dict (keys: ticker, direction, score, cycle_id, ...)
-  portfolio     — PortfolioState (nav, cash, positions, drawdown_from_peak)
-  prices        — dict[str, pd.Series] of daily close prices by ticker
 
 Returns ApprovedOrder with rejection_reason set on failure, None on success.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from datetime import date, datetime, timezone
+from typing import Any, Mapping, Optional
 
 import numpy as np
 import pandas as pd
 
-# ── Thresholds: .env only (matches agent/risk_agent.py defaults) ─────────────
+try:
+    from quant_engine.risk import gateway as G
+except ImportError as exc:  # pragma: no cover - environment problem, not a code path
+    raise ImportError(
+        "backtests size through the Rust quant_engine; build it at QUANT_ENGINE_REF (see CLAUDE.md)"
+    ) from exc
+
+# ── Thresholds: .env only (match agent/risk_agent.py) ────────────────────────
 KELLY_FRACTION    = float(os.getenv("AGENT_KELLY_FRACTION",      "0.5"))
 MAX_POSITION_PCT  = float(os.getenv("AGENT_MAX_POSITION_PCT",     "0.20"))
 MAX_SECTOR_PCT    = float(os.getenv("RISK_MAX_SECTOR_PCT",        "0.40"))
 VAR_CONFIDENCE    = float(os.getenv("RISK_VAR_CONFIDENCE",        "0.99"))
 MAX_VAR_PCT       = float(os.getenv("RISK_MAX_VAR_PCT",           "0.05"))
 MAX_DRAWDOWN_HALT = float(os.getenv("AGENT_MAX_DRAWDOWN_HALT",    "0.10"))
+VAR_WINDOW        = 60    # RiskAgent: last 60 daily returns for incremental VaR
+GATE_HISTORY      = 250   # RiskAgent: last 250 returns go to the gate
+FALLBACK_VOL      = 0.03
 
 SECTOR_MAP: dict[str, str] = {
     "SPY": "equity_broad",      "QQQ": "equity_tech",
@@ -39,6 +58,110 @@ SECTOR_MAP: dict[str, str] = {
     "BTC": "crypto",            "ETH": "crypto",
     "TLT": "macro_rates",       "GLD": "commodities",
 }
+
+
+def is_crypto(ticker: str) -> bool:
+    t = str(ticker).upper()
+    return t in ("BTC", "ETH") or t.endswith("-USD") or t.endswith("/USD") or t.endswith("USDT")
+
+
+def instrument(ticker: str) -> "G.Instrument":
+    if is_crypto(ticker):
+        return G.crypto(ticker)
+    return G.equity(ticker, sector=SECTOR_MAP.get(ticker))
+
+
+def kelly_fraction(score: float, risk_weight: Optional[float] = None) -> float:
+    """Half-Kelly fraction from the Rust engine (identical to RiskAgent._kelly_fraction)."""
+    try:
+        score = float(score)
+    except (TypeError, ValueError):
+        return 0.0
+    return G.size_position(score, nav=1.0, price=1.0, risk_weight=risk_weight,
+                           kelly_multiplier=KELLY_FRACTION, max_position_pct=1.0,
+                           min_quantity=0.0).kelly_fraction
+
+
+def target_notional(score: float, nav: float, risk_weight: Optional[float] = None) -> float:
+    """Live position size for a signal: nav x half-Kelly x position cap."""
+    return nav * kelly_fraction(score, risk_weight) * MAX_POSITION_PCT
+
+
+def returns_upto(prices: Mapping[str, pd.Series], window: int) -> dict[str, list[float]]:
+    """Last `window` simple returns per name; callers pass prices cut at the simulated day."""
+    out = {}
+    for t, series in prices.items():
+        if series is None:
+            continue
+        r = pd.Series(series).pct_change().replace([np.inf, -np.inf], np.nan).dropna().tail(window)
+        if len(r):
+            out[t] = [float(x) for x in r]
+    return out
+
+
+def load_limits() -> "G.RiskLimits":
+    """Gateway limits: engine defaults, with the live env thresholds, plus optional
+    BACKTEST_RISK_LIMITS (JSON) overrides, e.g. to mirror the live risk_config."""
+    d = G.default_limits()
+    d.update({"max_drawdown_pct": MAX_DRAWDOWN_HALT, "var_limit_pct": MAX_VAR_PCT,
+              "var_confidence": VAR_CONFIDENCE})
+    raw = os.getenv("BACKTEST_RISK_LIMITS")
+    if raw:
+        d.update(json.loads(raw))
+    return G.RiskLimits.from_dict(d)
+
+
+class BacktestGate:
+    """The live Rust pre-trade gateway on a simulated book.
+
+    Tracks peak equity and the day's opening equity itself, so the drawdown and
+    daily-loss breakers behave as they do live. Rejections are counted by check.
+    """
+
+    def __init__(self, limits: Optional["G.RiskLimits"] = None):
+        self.limits = limits or load_limits()
+        self.peak: Optional[float] = None
+        self._day: Optional[date] = None
+        self._day_start: Optional[float] = None
+        self.rejections: dict[str, int] = {}
+        self.checked = 0
+
+    def mark(self, ts: datetime, equity: float) -> None:
+        """Record equity at the start of a simulated step (peak, day open)."""
+        self.peak = equity if self.peak is None else max(self.peak, equity)
+        d = ts.date()
+        if d != self._day:
+            self._day, self._day_start = d, equity
+
+    def check(self, *, ticker: str, side: str, quantity: float, ts: datetime,
+              equity: float, holdings: Mapping[str, float], closes: Mapping[str, float],
+              prices: Mapping[str, pd.Series]) -> "G.RiskDecision":
+        """Gate one order. `prices` must already be cut at `ts` (no look-ahead)."""
+        if self.peak is None:
+            self.mark(ts, equity)
+        now = ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+        names = {t for t, q in holdings.items() if q} | {ticker}
+        quotes = {t: G.Quote(bid=float(closes[t]), ask=float(closes[t]), ts=now)
+                  for t in names if closes.get(t, 0) and float(closes[t]) > 0}
+        snap = G.PortfolioSnapshot(
+            equity=float(equity),
+            holdings={t: G.Holding(instrument(t), float(q)) for t, q in holdings.items() if q},
+            peak_equity=self.peak,
+            day_start_equity=self._day_start,
+            returns_history=returns_upto({t: prices[t] for t in names if t in prices}, GATE_HISTORY),
+            today=now.date(),
+        )
+        order = G.OrderProposal(instrument(ticker), side, float(quantity), source="backtest")
+        decision = G.evaluate(order, snap, quotes, self.limits, now=now)
+        self.checked += 1
+        if not decision.approved:
+            for c in decision.failures:
+                self.rejections[c.name] = self.rejections.get(c.name, 0) + 1
+        return decision
+
+    def summary(self) -> dict:
+        return {"orders_checked": self.checked, "rejections_by_check": dict(self.rejections),
+                "limits": self.limits.to_dict() if hasattr(self.limits, "to_dict") else None}
 
 
 @dataclass(frozen=True)
@@ -98,12 +221,8 @@ def size_signal(
             rejection_reason="circuit_breaker_halt",
         )
 
-    # ── 2. Half-Kelly sizing ───────────────────────────────────────────────
-    score  = abs(float(signal.get("score", 0.0)))
-    p_win  = 0.5 + 0.25 * score
-    p_lose = 1.0 - p_win
-    b      = 1.5
-    kelly  = max(0.0, (p_win * b - p_lose) / b / 2.0)
+    # ── 2. Half-Kelly sizing (Rust engine, as RiskAgent) ───────────────────
+    kelly  = kelly_fraction(signal.get("score", 0.0), signal.get("risk_weight"))
     target = portfolio.nav * kelly * MAX_POSITION_PCT
 
     # ── 3. Sector cap ─────────────────────────────────────────────────────
@@ -120,7 +239,8 @@ def size_signal(
                         sector_ok=sector_ok, nav=portfolio.nav)
 
     # ── 4. Marginal VaR ───────────────────────────────────────────────────
-    var_contrib = _marginal_var(ticker, target, portfolio.nav, prices)
+    var_contrib = _marginal_var(ticker, target, portfolio.nav, prices,
+                                portfolio.positions, signal.get("direction", "buy"))
     var_ok = var_contrib <= portfolio.nav * MAX_VAR_PCT
     if not var_ok:
         return _reject(cycle_id, ticker, signal, kelly, target,
@@ -209,14 +329,22 @@ def _marginal_var(
     notional: float,
     nav: float,
     prices: dict[str, pd.Series],
+    positions: Optional[dict[str, dict[str, Any]]] = None,
+    direction: str = "buy",
 ) -> float:
-    series = prices.get(ticker)
-    if series is None or len(series) < 20:
-        return notional * 0.03
-    rets  = series.pct_change().dropna().tail(60)
-    sigma = rets.std()
-    z     = 2.326 if VAR_CONFIDENCE >= 0.99 else 1.645
-    return float(notional * sigma * z)
+    """Incremental 1-day VaR of the trade against the book (as RiskAgent._marginal_var)."""
+    returns = {t: r for t, r in returns_upto(prices, VAR_WINDOW).items() if len(r) >= 20}
+    book: dict[str, float] = {}
+    for p in (positions or {}).values():
+        t = p.get("ticker")
+        if not t:
+            continue
+        sign = 1.0 if p.get("direction", "buy") == "buy" else -1.0
+        book[t] = book.get(t, 0.0) + sign * float(p.get("notional") or 0.0)
+    trade = {ticker: (1.0 if direction == "buy" else -1.0) * notional}
+    inc = G.incremental_var(book, trade, returns, fallback_daily_vol=FALLBACK_VOL,
+                            confidence=VAR_CONFIDENCE)
+    return max(float(inc), 0.0)
 
 
 def _get_price(ticker: str, prices: dict[str, pd.Series]) -> float:

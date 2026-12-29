@@ -92,6 +92,8 @@ class EventEngine:
         self.nav: float = capital
         self._portfolio_peak: float = capital
         self._halted: bool = False
+        from .risk_sim import BacktestGate
+        self._risk_gate = BacktestGate()
         self._load_kg_cache()
 
     def _load_kg_cache(self) -> None:
@@ -275,6 +277,11 @@ class EventEngine:
             if idx >= len(prices):
                 break
             dt = prices.index[idx].to_pydatetime()
+            # Prices known at this step only: fills and risk use the close at idx,
+            # never later data (the cache held whole series: every fill was at
+            # the backtest's final close).
+            self.price_cache = {col: prices[col].iloc[: idx + 1].dropna() for col in self.tickers}
+            self._risk_gate.mark(dt, self.nav)
             self._current_regime = self._classify(prices, idx)
             active_strategies = self._get_active_strategies(self._current_regime)
             bar = self._build_bar(prices, idx)
@@ -293,6 +300,7 @@ class EventEngine:
                 "halted": self._halted,
             })
 
+        self.price_cache = {col: prices[col].dropna() for col in self.tickers}
         self._close_all_at_end(prices)
 
     def _close_all_at_end(self, prices: pd.DataFrame) -> None:
@@ -405,9 +413,33 @@ class EventEngine:
             self.rejected_signals.append({"signal": sig.__dict__, "reason": "no_price", "timestamp": dt.isoformat()})
             return
 
-        size_fraction = min(abs(sig.score) * 0.15, 0.20)
-        target_notional = self.nav * size_fraction
-        quantity = target_notional / price
+        # Live sizing and the live pre-trade gate (Rust engine), on this book.
+        from .risk_sim import target_notional as _live_notional
+        holdings: dict[str, float] = {}
+        for p in self._open_positions.values():
+            if not p.get("closed"):
+                sgn = 1.0 if p["direction"] == "buy" else -1.0
+                holdings[p["ticker"]] = holdings.get(p["ticker"], 0.0) + sgn * p["quantity"]
+        if sig.direction != "buy":  # long-only book: a sell closes at most what is held
+            held = holdings.get(sig.ticker, 0.0)
+            if held <= 0:
+                self.rejected_signals.append({"signal": sig.__dict__, "reason": "no_position", "timestamp": dt.isoformat()})
+                return
+        quantity = _live_notional(sig.score, self.nav) / price
+        if sig.direction != "buy":
+            quantity = min(quantity, holdings.get(sig.ticker, 0.0))
+        if quantity <= 1e-4:
+            self.rejected_signals.append({"signal": sig.__dict__, "reason": "kelly_zero", "timestamp": dt.isoformat()})
+            return
+        closes = {t: self._get_price_at(t, self.price_cache) for t in set(holdings) | {sig.ticker}}
+        decision = self._risk_gate.check(ticker=sig.ticker, side="buy" if sig.direction == "buy" else "sell",
+                                         quantity=quantity, ts=dt, equity=self.nav, holdings=holdings,
+                                         closes=closes, prices=self.price_cache)
+        if not decision.approved:
+            self.rejected_signals.append({"signal": sig.__dict__,
+                                          "reason": ",".join(c.name for c in decision.failures),
+                                          "timestamp": dt.isoformat()})
+            return
 
         fee, slip = 0.0, 0.0
         try:
