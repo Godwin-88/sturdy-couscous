@@ -483,6 +483,24 @@ def run_agentic(question: str, page_context: dict | None = None,
     from agent.fe_tools import call_tool
 
     page_context = page_context or {}
+    # With an LLM key the model chooses its own tools (fe_agent.run, bounded and
+    # grounding-checked); the fixed sequence below is the fallback without one.
+    if LLM_KEY and os.getenv("FE_AGENT_LOOP", "1") != "0":
+        try:
+            try:
+                from agent import fe_agent
+            except ModuleNotFoundError:
+                import fe_agent
+            out = fe_agent.run(
+                question or "", fe_agent.openai_compatible_model(LLM_URL, LLM_KEY, LLM_MODEL),
+                page_context=page_context, history=history, call_tool=call_tool,
+                max_steps=int(os.getenv("FE_AGENT_MAX_STEPS", "6")),
+                max_tool_calls=int(os.getenv("FE_AGENT_MAX_TOOL_CALLS", "10")),
+            )
+            out.setdefault("suggestions", [])
+            return out
+        except Exception as err:
+            logger.warning(f"FE agent loop failed, using the scripted pipeline: {err}")
     q = (question or "").strip()
     tickers = _find_tickers(q + " " + page_context.get("underlying", ""))
     tl = q.lower()
