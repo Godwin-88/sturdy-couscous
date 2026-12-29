@@ -1,0 +1,76 @@
+"""Fixtures for the trading-core tests.
+
+Database tests need Postgres: set TEST_DATABASE_URL to a server URL with
+rights to create databases (CI uses a postgres:16 service). Each session
+creates a fresh database from infra/postgres/init.sql (via psql) and drops
+it afterwards. Without TEST_DATABASE_URL those tests skip, unless
+REQUIRE_POSTGRES_TESTS=1 (set in CI), which makes them fail instead.
+"""
+
+import os
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "agent"))
+
+psycopg2 = pytest.importorskip("psycopg2")
+from psycopg2.extensions import make_dsn, parse_dsn  # noqa: E402
+
+
+def _admin_url():
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        if os.getenv("REQUIRE_POSTGRES_TESTS") == "1":
+            pytest.fail("TEST_DATABASE_URL is required (REQUIRE_POSTGRES_TESTS=1)")
+        pytest.skip("TEST_DATABASE_URL not set: Postgres tests skipped")
+    return url
+
+
+@pytest.fixture(scope="session")
+def database_url():
+    admin = _admin_url()
+    name = f"ga_test_{uuid.uuid4().hex[:10]}"
+    conn = psycopg2.connect(admin)
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute(f'CREATE DATABASE "{name}"')
+    params = parse_dsn(admin)
+    params["dbname"] = name
+    url = make_dsn(**params)
+    init = ROOT / "infra" / "postgres" / "init.sql"
+    subprocess.run(
+        ["psql", url, "-v", "ON_ERROR_STOP=1", "-q", "-f", str(init)],
+        check=True, cwd=init.parent, capture_output=True, text=True,
+    )
+    yield url
+    with conn.cursor() as cur:
+        cur.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+    conn.close()
+
+
+TABLES = [
+    "fills", "order_approvals", "order_events", "risk_decisions", "orders", "reconciliation_runs",
+    "trading_control_log", "risk_config", "agent_config", "positions", "portfolio_state",
+]
+
+
+@pytest.fixture
+def db(database_url, monkeypatch):
+    """Clean trading state: $1M cash, kill switch off, default limits, manual=L3, orchestrator=L1."""
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    conn = psycopg2.connect(database_url)
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE " + ", ".join(TABLES) + " RESTART IDENTITY CASCADE")
+        cur.execute("UPDATE trading_controls SET kill_switch = FALSE, kill_switch_reason = NULL")
+        cur.execute("INSERT INTO portfolio_state (cash_balance, nav) VALUES (1000000, 1000000)")
+        cur.execute("INSERT INTO risk_config (name, limits, changed_by) VALUES ('default', '{}', 'test')")
+        cur.execute("INSERT INTO agent_config (agent_name, autonomy_level) VALUES ('manual', 3), ('orchestrator', 1)")
+    conn.commit()
+    yield conn
+    conn.rollback()
+    conn.close()

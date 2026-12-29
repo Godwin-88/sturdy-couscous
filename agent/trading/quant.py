@@ -1,0 +1,113 @@
+"""The one place GraphAlpha imports the quant engine.
+
+`quant_engine` is the Rust pricing and risk library built from
+psychic-invention. There is no silent fallback: without it the agents
+cannot size or gate orders, so importing this module fails loudly.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Mapping, Optional, Sequence
+
+try:
+    from quant_engine import pricing as _pricing
+    from quant_engine.risk import gateway
+except ImportError as exc:  # pragma: no cover - exercised only when missing
+    raise ImportError(
+        "GraphAlpha needs the quant_engine library (Rust pricing and risk engine). "
+        "Install it with: pip install -r agent/requirements-quant.txt"
+    ) from exc
+
+ZERO_GREEKS = {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0, "rho": 0.0}
+
+
+def _valid(*xs: float) -> bool:
+    return all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in xs)
+
+
+def bsm_greeks(
+    S: float,
+    K: float,
+    T: float,
+    sigma: float,
+    r: float,
+    q: float = 0.0,
+    right: str = "C",
+) -> dict:
+    """Black-Scholes-Merton Greeks with dividend yield `q`.
+
+    Units: delta per $1, gamma per $1², theta per calendar day, vega per vol
+    point, rho per 1% rate move. Invalid inputs give zeros, never an error.
+    """
+    if not _valid(S, K, T, sigma) or not math.isfinite(r) or not math.isfinite(q):
+        return dict(ZERO_GREEKS)
+    fn = _pricing.calculate_bs_put_greeks if str(right).upper().startswith("P") else _pricing.calculate_bs_call_greeks
+    try:
+        g = fn(float(S), float(K), float(T), float(r), float(sigma), float(q))
+    except (ValueError, RuntimeError):
+        return dict(ZERO_GREEKS)
+    return {"delta": g.delta, "gamma": g.gamma, "theta": g.theta, "vega": g.vega, "rho": g.rho}
+
+
+def american(
+    S: float, K: float, T: float, sigma: float, r: float, q: float = 0.0, right: str = "P", steps: int = 501
+) -> dict:
+    """American option price, delta, gamma and early-exercise premium (Rust binomial lattice).
+
+    Invalid inputs give zeros, never an error.
+    """
+    out = {"price": 0.0, "delta": 0.0, "gamma": 0.0, "early_exercise_premium": 0.0}
+    if not _valid(S, K, T, sigma) or not math.isfinite(r) or not math.isfinite(q):
+        return out
+    is_call = not str(right).upper().startswith("P")
+    try:
+        price, delta, gamma, premium = _pricing.price_american(
+            float(S), float(K), float(T), float(r), float(sigma), float(q), is_call, steps
+        )
+    except (ValueError, RuntimeError):
+        return out
+    return {"price": price, "delta": delta, "gamma": gamma, "early_exercise_premium": premium}
+
+
+def size_position(score: float, nav: float, price: float, risk_weight: Optional[float] = None, **params):
+    """Fractional-Kelly size for a signal score (Rust)."""
+    return gateway.size_position(score, nav, price, risk_weight, **params)
+
+
+def portfolio_var(
+    exposures: Mapping[str, float],
+    returns: Optional[Mapping[str, Sequence[float]]] = None,
+    fallback_daily_vol: float = 0.03,
+    confidence: float = 0.99,
+) -> float:
+    """1-day delta-normal VaR of $ exposures, covariance from daily returns (Rust)."""
+    return gateway.portfolio_var(exposures, returns, fallback_daily_vol, confidence)
+
+
+def incremental_var(
+    exposures: Mapping[str, float],
+    trade: Mapping[str, float],
+    returns: Optional[Mapping[str, Sequence[float]]] = None,
+    fallback_daily_vol: float = 0.03,
+    confidence: float = 0.99,
+) -> float:
+    """VaR(book + trade) − VaR(book) (Rust)."""
+    return gateway.incremental_var(exposures, trade, returns, fallback_daily_vol, confidence)
+
+
+def engine_version() -> str:
+    import quant_engine
+
+    return getattr(quant_engine, "__version__", "unknown")
+
+
+__all__ = [
+    "american",
+    "bsm_greeks",
+    "engine_version",
+    "gateway",
+    "incremental_var",
+    "portfolio_var",
+    "size_position",
+]

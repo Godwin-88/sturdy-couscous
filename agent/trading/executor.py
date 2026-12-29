@@ -1,0 +1,318 @@
+"""The only path from an order intent to a broker (integration plan Step 2, option A).
+
+    intent ─> idempotent order row ─> Rust risk gate ─> autonomy policy
+           ─> (approval queue) ─> broker ─> exactly-once fills ─> ledger
+
+Every step is recorded in Postgres (orders, order_events, risk_decisions,
+fills) and each decision is appended to the EvidenceChain.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import time
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, Mapping, Optional, Sequence
+
+from loguru import logger
+
+from . import controls, gate, oms
+from .brokers import AlpacaBroker, Broker, BrokerResult, KrakenBroker, SimulatedBroker
+from .db import connect
+from .live import LiveTradingNotAllowed, trading_mode
+from .quant import gateway
+
+QuoteFn = Callable[[Mapping[str, str]], Awaitable[Dict[str, "gateway.Quote"]]]
+EvidenceFn = Callable[[str, Dict[str, Any]], None]
+
+
+@dataclass
+class OrderIntent:
+    agent_name: str
+    symbol: str
+    side: str
+    quantity: float
+    asset_class: str = "equity"
+    order_type: str = "market"
+    limit_price: Optional[float] = None
+    venue: str = "alpaca"
+    cycle_id: Optional[str] = None
+    client_order_id: Optional[str] = None
+    sector: Optional[str] = None
+    meta: Dict[str, Any] = field(default_factory=dict)
+
+    def problems(self) -> list:
+        """Reasons this intent cannot even be recorded as an order."""
+        out = []
+        try:
+            q = float(self.quantity)
+        except (TypeError, ValueError):
+            q = float("nan")
+        if not (math.isfinite(q) and 0 < q < 1e12):
+            out.append(f"quantity must be a positive finite number, got {self.quantity!r}")
+        if self.side not in ("buy", "sell"):
+            out.append(f"side must be buy or sell, got {self.side!r}")
+        if self.asset_class not in ("equity", "option", "crypto"):
+            out.append(f"unsupported asset class {self.asset_class!r}")
+        if self.order_type not in ("market", "limit"):
+            out.append(f"unsupported order type {self.order_type!r}")
+        if self.order_type == "limit" and not (
+            isinstance(self.limit_price, (int, float)) and math.isfinite(self.limit_price) and self.limit_price > 0
+        ):
+            out.append("limit orders need a positive finite limit_price")
+        if not str(self.symbol or "").strip() or len(str(self.symbol)) > 32:
+            out.append("symbol must be 1-32 characters")
+        if not str(self.agent_name or "").strip():
+            out.append("agent_name is required")
+        return out
+
+    def proposal(self) -> "gateway.OrderProposal":
+        inst = gate.instrument_for(self.symbol, self.asset_class, self.sector)
+        return gateway.OrderProposal(inst, self.side, float(self.quantity), self.order_type, self.limit_price,
+                                     source=self.agent_name)
+
+
+@dataclass
+class ExecutionResult:
+    client_order_id: str
+    state: str
+    created: bool
+    approved: Optional[bool] = None
+    reason: Optional[str] = None
+    broker_order_id: Optional[str] = None
+    filled_qty: float = 0.0
+    avg_fill_price: Optional[float] = None
+    order: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = dict(self.__dict__)
+        d.pop("order", None)
+        return d
+
+
+def default_broker(venue: str, mode: str) -> Broker:
+    real_paper = os.getenv("ALPACA_PAPER_REAL_FILLS", "0").lower() in ("1", "true", "yes")
+    if venue == "alpaca" and (mode == "live" or real_paper):
+        return AlpacaBroker()
+    if venue == "kraken" and mode == "live":
+        return KrakenBroker()
+    return SimulatedBroker()
+
+
+async def default_quotes(symbols: Mapping[str, str], broker: Broker) -> Dict[str, "gateway.Quote"]:
+    from . import quotes
+
+    if broker.real:
+        return quotes.alpaca_quotes(symbols)
+    return quotes.close_proxy_quotes(symbols)
+
+
+def evidence_chain_recorder(kind: str, payload: Dict[str, Any]) -> None:
+    """Append a trading decision to the EvidenceChain (Redis-backed); never blocks trading."""
+    try:
+        from redis import Redis
+
+        from ._compat import agent_module
+
+        chain = agent_module("evidence_chain").EvidenceChain(
+            store=Redis(host=os.getenv("REDIS_HOST", "redis"), port=int(os.getenv("REDIS_PORT", 6379)),
+                        decode_responses=True, socket_timeout=2)
+        )
+        chain.append(payload.get("cycle_id") or payload.get("client_order_id") or "trading", kind, [payload])
+    except Exception as exc:
+        logger.warning(f"EvidenceChain append failed (decision is still in Postgres): {exc}")
+
+
+class Executor:
+    def __init__(
+        self,
+        broker: Optional[Broker] = None,
+        quote_fn: Optional[QuoteFn] = None,
+        conn_factory=connect,
+        mode: Optional[str] = None,
+        evidence: Optional[EvidenceFn] = evidence_chain_recorder,
+        clock: Callable[[], float] = time.time,
+    ):
+        self.mode = mode or trading_mode()
+        self._broker = broker
+        self._quote_fn = quote_fn
+        self.connect = conn_factory
+        self.evidence = evidence
+        self.clock = clock
+
+    def broker_for(self, venue: str) -> Broker:
+        return self._broker or default_broker(venue, self.mode)
+
+    async def _quotes(self, conn, intent: OrderIntent, broker: Broker) -> Dict[str, "gateway.Quote"]:
+        """Quotes for the order, its underlying and every held instrument."""
+        need: Dict[str, str] = {intent.symbol: intent.asset_class}
+        inst = gate.instrument_for(intent.symbol, intent.asset_class)
+        if inst.option:
+            need[inst.underlying] = "equity"
+        with conn.cursor() as cur:
+            cur.execute("SELECT ticker, asset_class FROM positions WHERE status = 'open'")
+            for sym, ac in cur.fetchall():
+                ac = gate._ledger_asset_class(ac, sym)
+                need.setdefault(sym, ac)
+                held = gate.instrument_for(sym, ac)
+                if held.option:
+                    need.setdefault(held.underlying, "equity")
+        if self._quote_fn is not None:
+            return await self._quote_fn(need)
+        return await default_quotes(need, broker)
+
+    def _record(self, kind: str, payload: Dict[str, Any]) -> None:
+        if self.evidence:
+            self.evidence(kind, payload)
+
+    async def submit(
+        self,
+        intent: OrderIntent,
+        returns_history: Optional[Mapping[str, Sequence[float]]] = None,
+    ) -> ExecutionResult:
+        """Run one intent through the whole pipeline. Idempotent on client_order_id."""
+        coid = intent.client_order_id or oms.client_order_id(
+            intent.cycle_id or f"manual-{int(self.clock() * 1000)}", intent.symbol, 0
+        )
+        problems = intent.problems()
+        if problems:
+            why = "; ".join(problems)
+            logger.warning(f"invalid order intent {coid} from {intent.agent_name}: {why}")
+            self._record("order_invalid", {"client_order_id": coid, "agent": intent.agent_name, "reason": why})
+            return ExecutionResult(coid, "invalid", False, False, why)
+        broker = self.broker_for(intent.venue)
+        with self.connect() as conn:
+            row, created = oms.create_order(
+                conn,
+                oms.NewOrder(coid, intent.agent_name, intent.symbol, intent.side, float(intent.quantity),
+                             intent.asset_class, intent.order_type, intent.limit_price, intent.venue, self.mode,
+                             intent.cycle_id, {**intent.meta, "sector": intent.sector}),
+            )
+            if not created:
+                logger.info(f"order {coid} already exists in state {row['state']}: not resubmitted")
+                return ExecutionResult(coid, row["state"], False, reason="duplicate client_order_id", order=row)
+
+            autonomy = controls.get_autonomy(conn, intent.agent_name)
+            quotes = await self._quotes(conn, intent, broker)
+            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid,
+                                  returns_history=returns_history, sectors={intent.symbol: intent.sector} if intent.sector else None,
+                                  now=self.clock())
+            base = {"client_order_id": coid, "cycle_id": intent.cycle_id, "agent": intent.agent_name,
+                    "symbol": intent.symbol, "side": intent.side, "quantity": float(intent.quantity),
+                    "autonomy_level": autonomy.level, "approved": decision.approved, "reason": decision.reason}
+            if not decision.approved:
+                oms.transition(conn, coid, "risk_rejected", {"reason": decision.reason}, reason=decision.reason)
+                conn.commit()
+                self._record("order_risk_rejected", base)
+                return ExecutionResult(coid, "risk_rejected", True, False, decision.reason)
+
+            if autonomy.level == 0:
+                why = f"agent {intent.agent_name} is L0 (advisory)"
+                oms.transition(conn, coid, "advisory", {"reason": why}, reason=why)
+                conn.commit()
+                self._record("order_advisory", base)
+                return ExecutionResult(coid, "advisory", True, True, why)
+
+            notional = decision.order_notional or 0.0
+            needs_approval = autonomy.level == 1 or (
+                autonomy.level == 2 and not decision.risk_reducing and notional > (autonomy.max_auto_notional or 0)
+            )
+            if needs_approval:
+                why = f"L{autonomy.level}: needs approval (notional {notional:,.2f})"
+                oms.transition(conn, coid, "pending_approval", {"reason": why}, reason=why)
+                with conn.cursor() as cur:
+                    cur.execute("INSERT INTO order_approvals (client_order_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                                (coid,))
+                conn.commit()
+                self._record("order_pending_approval", base)
+                return ExecutionResult(coid, "pending_approval", True, True, why)
+
+            row = oms.transition(conn, coid, "accepted", {"autonomy_level": autonomy.level})
+        self._record("order_accepted", base)
+        return await self._send(row, broker, decision.reference_price)
+
+    async def _send(self, order: Dict[str, Any], broker: Broker, reference_price: Optional[float]) -> ExecutionResult:
+        """Submit an accepted order and record the outcome. The accepted state is committed first,
+        so a crash here leaves a visible in-flight order for reconciliation, never a silent one."""
+        coid = order["client_order_id"]
+        try:
+            res = await broker.submit(order, reference_price)
+        except LiveTradingNotAllowed as exc:
+            res = BrokerResult("submit_failed", reason=str(exc))
+        except Exception as exc:
+            logger.error(f"broker submit raised for {coid}: {exc}")
+            res = BrokerResult("unknown", reason=f"broker error: {exc}")
+        with self.connect() as conn:
+            if res.state in ("submit_failed", "broker_rejected", "unknown"):
+                row = oms.transition(conn, coid, res.state, {"reason": res.reason, "raw": res.raw},
+                                     reason=res.reason, broker_order_id=res.broker_order_id)
+            else:
+                row = oms.transition(conn, coid, "submitted", {"broker": broker.name},
+                                     broker_order_id=res.broker_order_id)
+                if res.filled_qty > 0 and res.avg_price:
+                    row, _ = oms.record_cumulative_fill(conn, coid, res.filled_qty, res.avg_price, res.fee)
+        self._record("order_" + row["state"], {"client_order_id": coid, "broker": broker.name,
+                                               "broker_order_id": row.get("broker_order_id"),
+                                               "filled_qty": float(row["filled_qty"]), "reason": res.reason})
+        return ExecutionResult(coid, row["state"], True, True, res.reason, row.get("broker_order_id"),
+                               float(row["filled_qty"]),
+                               float(row["avg_fill_price"]) if row.get("avg_fill_price") is not None else None,
+                               row)
+
+    async def approve(self, coid: str, approver: str, note: Optional[str] = None) -> ExecutionResult:
+        """A person approves a pending order. The gate runs again on current state first."""
+        with self.connect() as conn:
+            row = oms.get_order(conn, coid, for_update=True)
+            if row is None or row["state"] != "pending_approval":
+                raise oms.InvalidTransition(f"{coid} is not pending approval")
+            intent = OrderIntent(row["agent_name"], row["symbol"], row["side"], float(row["quantity"]),
+                                 row["asset_class"], row["order_type"],
+                                 float(row["limit_price"]) if row["limit_price"] is not None else None,
+                                 row["venue"], row["cycle_id"], coid, (row["payload"] or {}).get("sector"))
+            broker = self.broker_for(row["venue"])
+            quotes = await self._quotes(conn, intent, broker)
+            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid, now=self.clock())
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE order_approvals SET status = %s, decided_by = %s, decided_at = NOW(), note = %s "
+                    "WHERE client_order_id = %s",
+                    ("approved" if decision.approved else "declined", approver, note, coid),
+                )
+            payload = {"client_order_id": coid, "approver": approver, "note": note,
+                       "approved": decision.approved, "reason": decision.reason}
+            if not decision.approved:
+                oms.transition(conn, coid, "risk_rejected", {"approver": approver, "reason": decision.reason},
+                               reason=decision.reason)
+                conn.commit()
+                self._record("approval_risk_rejected", payload)
+                return ExecutionResult(coid, "risk_rejected", False, False, decision.reason)
+            row = oms.transition(conn, coid, "accepted", {"approver": approver, "note": note})
+        self._record("approval_granted", payload)
+        return await self._send(row, broker, decision.reference_price)
+
+    def decline(self, coid: str, approver: str, note: Optional[str] = None) -> ExecutionResult:
+        with self.connect() as conn:
+            row = oms.get_order(conn, coid, for_update=True)
+            if row is None or row["state"] != "pending_approval":
+                raise oms.InvalidTransition(f"{coid} is not pending approval")
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE order_approvals SET status = 'declined', decided_by = %s, decided_at = NOW(), note = %s "
+                    "WHERE client_order_id = %s",
+                    (approver, note, coid),
+                )
+            oms.transition(conn, coid, "declined", {"approver": approver, "note": note}, reason=note)
+        self._record("approval_declined", {"client_order_id": coid, "approver": approver, "note": note})
+        return ExecutionResult(coid, "declined", False, False, note)
+
+
+def list_pending(conn) -> list:
+    from .db import dict_cursor
+
+    with dict_cursor(conn) as cur:
+        cur.execute(
+            """SELECT o.*, a.requested_at FROM order_approvals a JOIN orders o USING (client_order_id)
+               WHERE a.status = 'pending' ORDER BY a.requested_at"""
+        )
+        return [dict(r) for r in cur.fetchall()]
