@@ -209,11 +209,13 @@ def get_live_signals():
 @router.post("/place")
 def place_order(req: PlaceOrderRequest):
     """
-    Place a manual order through the configured venue (Alpaca/Kraken/IBKR).
-    In paper mode, simulates the fill and writes to order_audit.
+    Place a manual order. Fails closed: a broker or gate error is returned as an
+    HTTP error, never turned into a simulated fill.
 
-    When venue == "alpaca", routes through the real Alpaca paper client (paper fills,
-    real order id, status). Falls back to a simulated fill when unconfigured (tests stay hermetic).
+    - venue "alpaca": through the trading gate to Alpaca (paper or live).
+    - Alpaca not configured (dev, tests): a simulated fill at the latest market
+      price, labelled mode "simulated"; refused if no price is available.
+    - venues without a UI execution path (kraken, ibkr): 501, nothing is recorded.
     """
     mode = os.getenv("KRAKEN_TRADING_MODE", "paper")
     order_id = str(uuid.uuid4())
@@ -313,7 +315,13 @@ def place_order(req: PlaceOrderRequest):
         if prop.get("signal_id"):
             req.signal_id = str(prop["signal_id"])
 
-    # Alpaca: real paper orders when configured, simulation otherwise
+    if venue != "alpaca":
+        raise HTTPException(
+            status_code=501,
+            detail=f"venue '{venue}' has no execution path from the UI yet; use alpaca",
+        )
+
+    # Alpaca: real orders through the gate when configured, labelled simulation otherwise
     if venue == "alpaca":
         try:
             from agent.alpaca_client import alpaca
@@ -338,32 +346,36 @@ def place_order(req: PlaceOrderRequest):
                 order_id = result.order_id or order_id
                 status = result.status or status
                 fill_price = float(result.filled_avg_price or 0) or req.limit_price or 0.0
-                mode = "paper"
+                mode = "paper" if getattr(alpaca, "paper", True) else "live"
                 venue = "alpaca"
             except HTTPException:
                 raise  # a gate rejection must not fall back to a simulated fill
             except Exception as e:
-                logger.warning(f"Alpaca place_order failed: {e} — falling back to simulation")
+                # Fail closed: the order's state at the broker is unknown, so never
+                # report a fill. The OMS keeps the order; sync and reconciliation
+                # resolve it.
+                logger.exception(f"Alpaca place_order failed: {e}")
+                raise HTTPException(status_code=502, detail=f"broker error, order not confirmed: {e}")
         else:
-            logger.info("Alpaca not configured — simulating paper fill for alpaca venue")
+            logger.info("Alpaca not configured — simulated fill (no broker)")
+            mode, status = "simulated", "simulated_fill"
 
-    # Simulation fill price
+    # Simulation fill price: a real market price or a limit price, never invented.
     if fill_price == 0.0:
-        if _is_crypto_ticker(req.ticker):
-            fill_price = _crypto_spot(req.ticker) or 100.0
         if req.order_type == "limit" and req.limit_price:
-            fill_price = req.limit_price
+            fill_price = float(req.limit_price)
+        elif _is_crypto_ticker(req.ticker):
+            fill_price = float(_crypto_spot(req.ticker) or 0.0)
         else:
             import yfinance as yf
             try:
-                t = yf.Ticker(req.ticker)
-                hist = t.history(period="1d", interval="1m")
+                hist = yf.Ticker(req.ticker).history(period="1d", interval="1m")
                 if not hist.empty:
                     fill_price = float(hist["Close"].iloc[-1])
-                else:
-                    fill_price = 100.0
-            except Exception:
-                fill_price = 100.0
+            except Exception as e:
+                logger.warning(f"no market price for simulated fill {req.ticker}: {e}")
+        if not (fill_price > 0):
+            raise HTTPException(status_code=503, detail=f"no market price for {req.ticker}; order not filled")
 
     fee_usd = abs(req.quantity * fill_price * 0.0026)
     signal_score = 0.0  # manual order, no signal score
