@@ -239,9 +239,10 @@ class RiskAgent:
     # ── Kelly criterion ───────────────────────────────────────────────────────
     def _kelly_fraction(self, signal: dict) -> float:
         """
-        Half-Kelly from the Rust engine: p = ½ + ¼·|score| (score clipped to
-        [-1, 1]), odds b = 1.5, f* = (p·b − (1 − p)) / b, halved, scaled by the
-        KG `risk_weight` (single source of truth in Neo4j) and capped at 1.
+        Half-Kelly from the Rust engine: the score (clipped to [-1, 1]) maps the
+        win probability from breakeven 1/(1+b) at 0 (no edge, no bet) to 0.75 at
+        ±1; odds b = 1.5, f* = (p·b − (1 − p)) / b, halved, scaled by the KG
+        `risk_weight` (single source of truth in Neo4j) and capped at 1.
         """
         rw = signal.get("risk_weight")
         rw = float(rw) if isinstance(rw, (int, float)) else None

@@ -16,7 +16,7 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised only when missing
     raise ImportError(
         "GraphAlpha needs the quant_engine library (Rust pricing and risk engine). "
-        "Install it with: pip install -r agent/requirements.txt (release wheel) or build it from psychic-invention with maturin"
+        "Build it from Godwin-88/psychic-invention at QUANT_ENGINE_REF (see CLAUDE.md): maturin build --release, then pip install the wheel"
     ) from exc
 
 ZERO_GREEKS = {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0, "rho": 0.0}

@@ -1,0 +1,103 @@
+"""Step 1: the agents' Greeks, sizing and VaR come from the Rust engine and obey the theory.
+
+No database needed. Each assertion is a textbook identity (Hull; Baxter & Rennie;
+Taleb, Dynamic Hedging; Chan) rather than a snapshot of current output.
+"""
+
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import risk_book
+from risk_agent import RiskAgent
+from trading import quant
+
+
+def test_bsm_delta_parity_and_put_call_identities():
+    # Δc − Δp = e^{−qT}; Γ and vega equal for calls and puts.
+    S, K, T, sig, r, q = 100.0, 95.0, 0.5, 0.3, 0.04, 0.02
+    c = risk_book.black_scholes_greeks(S, K, T, sig, r, "C", q)
+    p = risk_book.black_scholes_greeks(S, K, T, sig, r, "P", q)
+    assert c["delta"] - p["delta"] == pytest.approx(math.exp(-q * T), abs=1e-12)
+    assert c["gamma"] == pytest.approx(p["gamma"], rel=1e-12)
+    assert c["vega"] == pytest.approx(p["vega"], rel=1e-12)
+
+
+def test_hull_greeks_example_through_risk_book():
+    # Hull: S=49, K=50, r=5%, σ=20%, T=0.3846 → Δ 0.522, Γ 0.066, Θ −4.31/yr.
+    g = risk_book.black_scholes_greeks(49, 50, 0.3846, 0.20, 0.05, "C", 0.0)
+    assert g["delta"] == pytest.approx(0.522, abs=5e-4)
+    assert g["gamma"] == pytest.approx(0.066, abs=5e-4)
+    assert g["theta"] * 365 == pytest.approx(-4.31, abs=0.01)
+
+
+@pytest.mark.parametrize("bad", [dict(S=0), dict(T=0), dict(sig=0), dict(S=float("nan")), dict(K=-1)])
+def test_risk_book_greeks_are_zero_safe(bad):
+    args = dict(S=100.0, K=100.0, T=0.5, sig=0.2) | bad
+    g = risk_book.black_scholes_greeks(**args)
+    assert all(v == 0 for k, v in g.items() if k in ("delta", "gamma", "vega", "theta"))
+
+
+def test_american_options():
+    # Merton: no early exercise of a call without dividends; an American put is
+    # worth at least the European one (and here strictly more, since r > 0).
+    am_c = quant.american(100, 95, 1.0, 0.25, 0.05, 0.0, "C", steps=2001)
+    eu_c = quant.bsm_greeks(100, 95, 1.0, 0.25, 0.05, 0.0, "C")
+    assert am_c["early_exercise_premium"] == pytest.approx(0.0, abs=2e-3)
+    am_p = quant.american(50, 50, 5 / 12, 0.40, 0.10, 0.0, "P", steps=2001)
+    assert am_p["price"] == pytest.approx(4.283, abs=3e-3)  # Hull's 500-step value
+    assert am_p["early_exercise_premium"] > 0
+    assert eu_c["delta"] > 0
+
+
+def test_listed_options_use_american_delta():
+    g_eu = risk_book.option_greeks(50, 55, 0.5, 0.4, 0.10, "P", 0.0, style="european")
+    g_am = risk_book.option_greeks(50, 55, 0.5, 0.4, 0.10, "P", 0.0, style="american")
+    # Early exercise pulls an ITM put's delta towards −1.
+    assert g_am["delta"] < g_eu["delta"] < 0
+    assert g_am["early_exercise_premium"] > 0
+
+
+def test_kelly_from_the_engine():
+    agent = RiskAgent.__new__(RiskAgent)
+    b, top = 1.5, 0.75
+    for s in (0.25, 0.5, 1.0, -1.0):
+        p = 1 / (1 + b) + abs(s) * (top - 1 / (1 + b))
+        assert agent._kelly_fraction({"score": s}) == pytest.approx((p * b - (1 - p)) / b / 2, rel=1e-12)
+    assert agent._kelly_fraction({"score": 1.0, "risk_weight": 0.5}) == pytest.approx(
+        agent._kelly_fraction({"score": 1.0}) / 2, rel=1e-12)
+    # No information, no bet; garbage in, no bet.
+    assert agent._kelly_fraction({"score": 0.0}) == 0.0
+    assert agent._kelly_fraction({"score": 1e-9}) < 1e-9
+    assert agent._kelly_fraction({"score": float("nan")}) == 0.0
+    assert agent._kelly_fraction({}) == 0.0
+
+
+def _prices(seed=0, n=120):
+    rng = np.random.default_rng(seed)
+    common = rng.normal(0, 0.01, n)
+    idx = pd.bdate_range("2026-01-01", periods=n)
+    mk = lambda r: pd.Series(100 * np.exp(np.cumsum(r)), index=idx)  # noqa: E731
+    return {
+        "SPY": mk(common),
+        "QQQ": mk(common * 1.2 + rng.normal(0, 0.002, n)),
+        "GLD": mk(rng.normal(0, 0.008, n)),
+    }
+
+
+def test_incremental_var_diversifies_and_hedges():
+    agent = RiskAgent.__new__(RiskAgent)
+    prices = _prices()
+    book = {"1": {"ticker": "SPY", "direction": "buy", "notional": 100_000}}
+    alone = agent._marginal_var("QQQ", 50_000, 1e6, prices, {}, "buy")
+    correlated = agent._marginal_var("QQQ", 50_000, 1e6, prices, book, "buy")
+    diversifier = agent._marginal_var("GLD", 50_000, 1e6, prices, book, "buy")
+    hedge = agent._marginal_var("QQQ", 50_000, 1e6, prices, book, "sell")
+    gld_alone = agent._marginal_var("GLD", 50_000, 1e6, prices, {}, "buy")
+    # Subadditivity: the incremental charge never exceeds stand-alone VaR. Adding to
+    # a correlated book costs nearly all of it; an uncorrelated name much less.
+    assert 0.95 * alone < correlated <= alone
+    assert diversifier < 0.3 * gld_alone
+    assert hedge == 0.0  # a hedge reduces VaR; the agent floors the charge at 0
