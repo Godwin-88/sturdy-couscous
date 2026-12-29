@@ -1,0 +1,486 @@
+/**
+ * Trading Controls — the operator's view of the single pre-trade gate.
+ *
+ * Drill-down (every level is a URL):
+ *   /controls                         overview: kill switch, queue sizes, engine
+ *   /controls/approvals               orders waiting for a human (autonomy L1/L2)
+ *   /controls/approvals/<coid>        one order: approve / decline
+ *   /controls/orders                  order audit (filter by state)
+ *   /controls/orders/<coid>           events, fills, risk decisions (replayable)
+ *   /controls/limits                  effective limits and overrides
+ *   /controls/agents                  autonomy level per agent
+ *   /controls/agents/<name>           change one agent's level
+ */
+import { useCallback, useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import clsx from "clsx";
+import { AlertOctagon, CheckCircle2, ChevronRight, KeyRound, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
+import {
+  tradingAdminKey, tradingApi,
+  type AgentAutonomy, type DecisionReplay, type TradingControlsState, type TradingOrder, type TradingOrderHistory,
+} from "@/lib/api";
+import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
+import { sectionById } from "@/lib/nav";
+
+const SUBS = ["overview", "approvals", "orders", "limits", "agents"] as const;
+type Sub = typeof SUBS[number];
+
+const fmtNum = (v: unknown) => (v == null ? "—" : typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 6 }) : String(v));
+const fmtTime = (s?: string | null) => (s ? new Date(s).toLocaleString() : "—");
+
+function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const load = useCallback(() => {
+    setLoading(true);
+    fn().then(d => { setData(d); setError(null); })
+      .catch(e => setError(String(e?.message ?? e)))
+      .finally(() => setLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  useEffect(() => { load(); }, [load]);
+  return { data, error, loading, reload: load };
+}
+
+export default function TradingControls() {
+  const [sub, setSub] = useSubview<Sub>("controls", SUBS, "overview");
+  const { entity, go } = useDrillDown("controls");
+  const tabs = sectionById("controls")!.subviews!;
+
+  return (
+    <div className="h-full flex flex-col" data-testid="trading-controls">
+      <div className="flex items-center gap-1 px-4 py-2 border-b border-slate-800" role="tablist">
+        {tabs.map(t => (
+          <button key={t.id} role="tab" aria-selected={sub === t.id} onClick={() => setSub(t.id as Sub)}
+            className={clsx("px-3 py-1.5 text-xs font-mono rounded-lg border transition-colors",
+              sub === t.id ? "bg-brand-600/20 text-brand-400 border-brand-500/30"
+                : "text-slate-400 border-transparent hover:text-slate-200 hover:bg-slate-800")}>
+            {t.label}
+          </button>
+        ))}
+        <AdminKeyBox />
+      </div>
+      <div className="flex-1 overflow-y-auto p-4">
+        {sub === "overview" && <Overview onOpen={(s) => go(s)} />}
+        {sub === "approvals" && (entity
+          ? <OrderDetail coid={entity} base="approvals" />
+          : <OrderList load={tradingApi.approvals} empty="No orders are waiting for approval." onOpen={(c) => go("approvals", c)} />)}
+        {sub === "orders" && (entity
+          ? <OrderDetail coid={entity} base="orders" />
+          : <OrderAudit onOpen={(c) => go("orders", c)} />)}
+        {sub === "limits" && <Limits />}
+        {sub === "agents" && (entity ? <AgentDetail name={entity} onDone={() => go("agents")} /> : <Agents onOpen={(n) => go("agents", n)} />)}
+      </div>
+    </div>
+  );
+}
+
+// ── Shared bits ──────────────────────────────────────────────────────────────
+
+function AdminKeyBox() {
+  const [key, setKey] = useState(tradingAdminKey.get());
+  const [editing, setEditing] = useState(false);
+  return (
+    <div className="ml-auto flex items-center gap-2 text-[11px] font-mono">
+      <KeyRound size={12} className={key ? "text-emerald-400" : "text-slate-500"} />
+      {editing ? (
+        <>
+          <input type="password" autoFocus value={key} onChange={e => setKey(e.target.value)} placeholder="admin key"
+            aria-label="Admin key"
+            className="w-40 px-2 py-1 rounded bg-slate-800 border border-slate-700 text-slate-200" />
+          <button className="px-2 py-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800"
+            onClick={() => { tradingAdminKey.set(key); setEditing(false); }}>Save</button>
+        </>
+      ) : (
+        <button className="text-slate-400 hover:text-slate-200" onClick={() => setEditing(true)}>
+          {key ? "admin key set (this session)" : "set admin key to make changes"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Card({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
+  return (
+    <section className="rounded-xl border border-slate-700 bg-slate-900 p-4 space-y-3">
+      <header className="flex items-center justify-between">
+        <h3 className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">{title}</h3>
+        {action}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+function ErrorLine({ error }: { error: string | null }) {
+  return error ? <div role="alert" className="text-xs font-mono text-red-400">{error}</div> : null;
+}
+
+function StateBadge({ state }: { state: string }) {
+  const color = ["filled"].includes(state) ? "text-emerald-400 border-emerald-500/30"
+    : ["risk_rejected", "broker_rejected", "declined", "submit_failed", "cancelled", "expired"].includes(state) ? "text-red-400 border-red-500/30"
+    : state === "pending_approval" || state === "unknown" ? "text-amber-300 border-amber-500/30"
+    : "text-slate-300 border-slate-600";
+  return <span className={clsx("px-1.5 py-0.5 rounded border text-[10px] font-mono", color)}>{state}</span>;
+}
+
+// ── Overview ────────────────────────────────────────────────────────────────
+
+function Overview({ onOpen }: { onOpen: (sub: Sub) => void }) {
+  const ctl = useLoad<TradingControlsState>(tradingApi.controls, []);
+  const pend = useLoad<TradingOrder[]>(tradingApi.approvals, []);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const ks = ctl.data?.kill_switch;
+
+  const toggle = async () => {
+    if (!ks) return;
+    setBusy(true); setErr(null);
+    try {
+      await tradingApi.setKillSwitch(!ks.on, ks.on ? undefined : reason);
+      setReason("");
+      ctl.reload();
+    } catch (e) { setErr(String((e as Error).message)); } finally { setBusy(false); }
+  };
+
+  const drill = [
+    { sub: "approvals" as Sub, label: "Pending approvals", value: pend.data ? String(pend.data.length) : "…" },
+    { sub: "orders" as Sub, label: "Order audit", value: "→" },
+    { sub: "limits" as Sub, label: "Overridden limits", value: ctl.data ? String(Object.keys(ctl.data.risk_limit_overrides).length) : "…" },
+    { sub: "agents" as Sub, label: "Agents configured", value: ctl.data ? String(ctl.data.autonomy.length) : "…" },
+  ];
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card title="Kill switch" action={<button aria-label="Refresh" onClick={ctl.reload}><RefreshCw size={12} className="text-slate-500" /></button>}>
+        <ErrorLine error={ctl.error} />
+        {ks && (
+          <div className="space-y-3">
+            <div className={clsx("flex items-center gap-2 text-sm font-mono", ks.on ? "text-red-400" : "text-emerald-400")}>
+              {ks.on ? <AlertOctagon size={16} /> : <ShieldCheck size={16} />}
+              {ks.on ? "TRADING HALTED" : "Trading enabled"}
+            </div>
+            {ks.on && <div className="text-xs text-slate-400 font-mono">{ks.reason} — {ks.changed_by}, {fmtTime(ks.changed_at)}</div>}
+            {!ks.on && (
+              <input value={reason} onChange={e => setReason(e.target.value)} placeholder="reason (required to halt)"
+                aria-label="Halt reason"
+                className="w-full px-2 py-1.5 rounded bg-slate-800 border border-slate-700 text-xs text-slate-200 font-mono" />
+            )}
+            <button onClick={toggle} disabled={busy || (!ks.on && !reason.trim())}
+              className={clsx("px-3 py-1.5 rounded-lg text-xs font-mono border disabled:opacity-40",
+                ks.on ? "border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10" : "border-red-500/40 text-red-300 hover:bg-red-500/10")}>
+              {ks.on ? "Resume trading" : "Halt all trading"}
+            </button>
+            <ErrorLine error={err} />
+          </div>
+        )}
+      </Card>
+      <Card title="Drill into">
+        <ul className="divide-y divide-slate-800">
+          {drill.map(d => (
+            <li key={d.sub}>
+              <button onClick={() => onOpen(d.sub)}
+                className="w-full flex items-center justify-between py-2 text-xs font-mono text-slate-300 hover:text-brand-400">
+                <span>{d.label}</span>
+                <span className="flex items-center gap-1 text-slate-400">{d.value}<ChevronRight size={12} /></span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {ctl.data && <div className="text-[10px] font-mono text-slate-500">Risk engine: {ctl.data.engine.name} {ctl.data.engine.version}</div>}
+      </Card>
+    </div>
+  );
+}
+
+// ── Order lists ──────────────────────────────────────────────────────────────
+
+// The OMS states (agent/trading/oms.py TRANSITIONS / TERMINAL).
+const STATES = ["", "proposed", "advisory", "pending_approval", "accepted", "submitted", "partially_filled", "filled",
+  "unknown", "risk_rejected", "declined", "expired", "cancelled", "broker_rejected", "submit_failed"];
+
+function OrderAudit({ onOpen }: { onOpen: (coid: string) => void }) {
+  const [state, setState] = useState("");
+  return (
+    <div className="space-y-3">
+      <label className="flex items-center gap-2 text-xs font-mono text-slate-400">
+        State
+        <select value={state} onChange={e => setState(e.target.value)}
+          className="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-slate-200">
+          {STATES.map(s => <option key={s} value={s}>{s || "all"}</option>)}
+        </select>
+      </label>
+      <OrderList key={state} load={() => tradingApi.orders(state || undefined)} empty="No orders." onOpen={onOpen} />
+    </div>
+  );
+}
+
+function OrderList({ load, empty, onOpen }: { load: () => Promise<TradingOrder[]>; empty: string; onOpen: (coid: string) => void }) {
+  const { data, error, loading } = useLoad<TradingOrder[]>(load, []);
+  if (loading) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
+  if (error) return <ErrorLine error={error} />;
+  if (!data?.length) return <div className="text-xs text-slate-500 font-mono">{empty}</div>;
+  return (
+    <table className="w-full text-xs font-mono">
+      <thead className="text-slate-500 text-left">
+        <tr><th className="py-1">Order</th><th>Agent</th><th>Symbol</th><th>Side</th><th className="text-right">Qty</th><th>State</th><th>Created</th><th /></tr>
+      </thead>
+      <tbody className="divide-y divide-slate-800">
+        {data.map(o => (
+          <tr key={o.client_order_id} onClick={() => onOpen(o.client_order_id)} tabIndex={0}
+            onKeyDown={e => { if (e.key === "Enter") onOpen(o.client_order_id); }}
+            className="cursor-pointer hover:bg-slate-800/60 text-slate-300">
+            <td className="py-1.5 text-slate-400">{o.client_order_id}</td>
+            <td>{o.agent_name}</td><td>{o.symbol}</td><td>{o.side}</td>
+            <td className="text-right">{fmtNum(o.quantity)}</td>
+            <td><StateBadge state={o.state} /></td>
+            <td className="text-slate-500">{fmtTime(o.created_at)}</td>
+            <td><ChevronRight size={12} className="text-slate-600" /></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+// ── One order ───────────────────────────────────────────────────────────────
+
+function OrderDetail({ coid, base }: { coid: string; base: "approvals" | "orders" }) {
+  const { data, error, loading, reload } = useLoad<TradingOrderHistory>(() => tradingApi.order(coid), [coid]);
+  const o = data?.order;
+  useCrumbLabel(`/controls/${base}/${encodeURIComponent(coid)}`, o ? `${o.side} ${fmtNum(o.quantity)} ${o.symbol}` : null);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [replays, setReplays] = useState<Record<number, DecisionReplay | string>>({});
+
+  const act = async (fn: typeof tradingApi.approve) => {
+    setBusy(true); setErr(null);
+    try { await fn(coid, note || undefined); reload(); } catch (e) { setErr(String((e as Error).message)); } finally { setBusy(false); }
+  };
+  const replay = (id: number) =>
+    tradingApi.replay(id).then(r => setReplays(p => ({ ...p, [id]: r })))
+      .catch(e => setReplays(p => ({ ...p, [id]: String(e.message ?? e) })));
+
+  if (loading) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
+  if (error || !data || !o) return <ErrorLine error={error ?? "order not found"} />;
+
+  return (
+    <div className="space-y-4" data-testid="order-detail">
+      <Card title="Order">
+        <dl className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-mono">
+          {([
+            ["Client order id", o.client_order_id], ["State", <StateBadge key="s" state={o.state} />],
+            ["Agent", o.agent_name], ["Cycle", o.cycle_id ?? "—"],
+            ["Instrument", `${o.symbol} (${o.asset_class})`], ["Side / qty", `${o.side} ${fmtNum(o.quantity)}`],
+            ["Type", o.order_type + (o.limit_price ? ` @ ${fmtNum(o.limit_price)}` : "")], ["Venue / mode", `${o.venue} / ${o.mode}`],
+            ["Filled", `${fmtNum(o.filled_qty)} @ ${fmtNum(o.avg_fill_price)}`], ["Fees", fmtNum(o.fees)],
+            ["Broker id", o.broker_order_id ?? "—"], ["Reason", o.reason ?? "—"],
+          ] as [string, ReactNode][]).map(([k, v]) => (
+            <div key={k}><dt className="text-slate-500">{k}</dt><dd className="text-slate-200 break-all">{v}</dd></div>
+          ))}
+        </dl>
+        {o.state === "pending_approval" && (
+          <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
+            <input value={note} onChange={e => setNote(e.target.value)} placeholder="note (optional)" aria-label="Approval note"
+              className="flex-1 px-2 py-1.5 rounded bg-slate-800 border border-slate-700 text-xs text-slate-200 font-mono" />
+            <button disabled={busy} onClick={() => act(tradingApi.approve)}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-mono border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-40">
+              <CheckCircle2 size={12} /> Approve (re-runs the gate)
+            </button>
+            <button disabled={busy} onClick={() => act(tradingApi.decline)}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-mono border border-red-500/40 text-red-300 hover:bg-red-500/10 disabled:opacity-40">
+              <XCircle size={12} /> Decline
+            </button>
+          </div>
+        )}
+        <ErrorLine error={err} />
+      </Card>
+
+      <Card title="Risk decisions (Rust gate)">
+        {data.risk_decisions.length === 0 ? <div className="text-xs text-slate-500 font-mono">None.</div> : (
+          <ul className="space-y-2">
+            {data.risk_decisions.map(d => {
+              const r = replays[d.id];
+              return (
+                <li key={d.id} className="text-xs font-mono">
+                  <div className="flex items-center gap-2">
+                    {d.approved ? <CheckCircle2 size={12} className="text-emerald-400" /> : <XCircle size={12} className="text-red-400" />}
+                    <span className="text-slate-300">#{d.id} {d.approved ? "approved" : "rejected"}</span>
+                    <span className="text-slate-500 truncate">{d.reason}</span>
+                    <span className="text-slate-600">{d.engine_version} · {fmtTime(d.created_at)}</span>
+                    <button onClick={() => replay(d.id)} className="ml-auto px-2 py-0.5 rounded border border-slate-700 text-slate-400 hover:text-slate-200">Replay</button>
+                  </div>
+                  {typeof r === "string" && <ErrorLine error={r} />}
+                  {r && typeof r !== "string" && (
+                    <div className="mt-1 ml-5 space-y-0.5">
+                      <div className={r.identical ? "text-emerald-400" : "text-red-400"}>
+                        {r.identical ? "Replay identical: the decision is reproducible." : "Replay differs from the recorded decision."}
+                      </div>
+                      {r.replayed.checks.map(c => (
+                        <div key={c.name} className={c.passed ? "text-slate-500" : "text-red-300"}>
+                          {c.passed ? "✓" : "✗"} {c.name}: {c.detail}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Card>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card title="State history">
+          <ol className="space-y-1 text-xs font-mono">
+            {data.events.map(e => (
+              <li key={e.id} className="flex gap-2">
+                <span className="text-slate-500 w-40 shrink-0">{fmtTime(e.created_at)}</span>
+                <span className="text-slate-400">{e.from_state ?? "∅"}</span><span className="text-slate-600">→</span>
+                <StateBadge state={e.to_state} />
+              </li>
+            ))}
+          </ol>
+        </Card>
+        <Card title="Fills">
+          {data.fills.length === 0 ? <div className="text-xs text-slate-500 font-mono">No fills.</div> : (
+            <table className="w-full text-xs font-mono">
+              <thead className="text-slate-500 text-left"><tr><th>Fill</th><th className="text-right">Qty</th><th className="text-right">Price</th><th className="text-right">Fee</th><th>Time</th></tr></thead>
+              <tbody>{data.fills.map(f => (
+                <tr key={f.id} className="text-slate-300"><td>{f.fill_id}</td><td className="text-right">{fmtNum(f.quantity)}</td>
+                  <td className="text-right">{fmtNum(f.price)}</td><td className="text-right">{fmtNum(f.fee)}</td><td className="text-slate-500">{fmtTime(f.filled_at)}</td></tr>
+              ))}</tbody>
+            </table>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ── Limits ──────────────────────────────────────────────────────────────────
+
+function Limits() {
+  const { data, error, reload } = useLoad<TradingControlsState>(tradingApi.controls, []);
+  const [edit, setEdit] = useState<Record<string, string>>({});
+  const [err, setErr] = useState<string | null>(null);
+  if (error) return <ErrorLine error={error} />;
+  if (!data) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
+  const numeric = Object.entries(data.risk_limits).filter(([, v]) => typeof v === "number");
+
+  const save = async () => {
+    setErr(null);
+    // The server stores the override set as given (it replaces, not merges), so
+    // send the existing overrides with the edits on top; otherwise saving one
+    // limit would silently drop every other override.
+    const overrides: Record<string, unknown> = { ...data.risk_limit_overrides };
+    for (const [k, v] of Object.entries(edit)) {
+      const n = Number(v);
+      if (v.trim() === "" || !Number.isFinite(n)) { setErr(`${k}: not a number`); return; }
+      if (k in data.risk_limit_overrides || n !== data.risk_limits[k]) overrides[k] = n;
+    }
+    try { await tradingApi.setLimits(overrides); setEdit({}); reload(); } catch (e) { setErr(String((e as Error).message)); }
+  };
+
+  return (
+    <Card title="Effective risk limits (engine defaults + overrides)"
+      action={Object.keys(edit).length > 0 && (
+        <button onClick={save} className="px-3 py-1 rounded-lg text-xs font-mono border border-brand-500/40 text-brand-300 hover:bg-brand-500/10">
+          Save {Object.keys(edit).length} change(s)
+        </button>
+      )}>
+      <ErrorLine error={err} />
+      <table className="w-full text-xs font-mono">
+        <thead className="text-slate-500 text-left"><tr><th className="py-1">Limit</th><th className="text-right">Value</th><th>Source</th></tr></thead>
+        <tbody className="divide-y divide-slate-800">
+          {numeric.map(([k, v]) => (
+            <tr key={k} className="text-slate-300">
+              <td className="py-1">{k}</td>
+              <td className="text-right">
+                <input aria-label={k} value={edit[k] ?? String(v)} onChange={e => setEdit(p => ({ ...p, [k]: e.target.value }))}
+                  className="w-32 text-right px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200" />
+              </td>
+              <td className={k in data.risk_limit_overrides ? "text-amber-300 pl-3" : "text-slate-500 pl-3"}>
+                {k in data.risk_limit_overrides ? "override" : "default"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+// ── Agents ──────────────────────────────────────────────────────────────────
+
+const LEVELS: Record<number, string> = { 0: "L0 advisory", 1: "L1 approval", 2: "L2 auto ≤ limit", 3: "L3 auto" };
+
+function Agents({ onOpen }: { onOpen: (name: string) => void }) {
+  const { data, error } = useLoad<TradingControlsState>(tradingApi.controls, []);
+  if (error) return <ErrorLine error={error} />;
+  if (!data) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
+  return (
+    <Card title="Agent autonomy (unknown agents are L0)">
+      <ul className="divide-y divide-slate-800">
+        {data.autonomy.map(a => (
+          <li key={a.agent_name}>
+            <button onClick={() => onOpen(a.agent_name)}
+              className="w-full flex items-center justify-between py-2 text-xs font-mono text-slate-300 hover:text-brand-400">
+              <span>{a.agent_name}</span>
+              <span className="flex items-center gap-2 text-slate-400">
+                {LEVELS[a.autonomy_level]}{a.max_auto_notional ? ` (${fmtNum(a.max_auto_notional)})` : ""}
+                {!a.enabled && <span className="text-red-400">disabled</span>}
+                <ChevronRight size={12} />
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+function AgentDetail({ name, onDone }: { name: string; onDone: () => void }) {
+  const { data, error } = useLoad<TradingControlsState>(tradingApi.controls, []);
+  const current: AgentAutonomy | undefined = data?.autonomy.find(a => a.agent_name === name);
+  const [level, setLevel] = useState<number | null>(null);
+  const [cap, setCap] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const lv = level ?? current?.autonomy_level ?? 0;
+
+  const save = async () => {
+    setErr(null);
+    try {
+      await tradingApi.setAutonomy(name, lv, lv === 2 ? Number(cap || current?.max_auto_notional || 0) || null : null);
+      onDone();
+    } catch (e) { setErr(String((e as Error).message)); }
+  };
+
+  if (error) return <ErrorLine error={error} />;
+  return (
+    <Card title={`Autonomy for ${name}`}>
+      <div className="text-xs font-mono text-slate-400">
+        Current: {current ? `${LEVELS[current.autonomy_level]} · set by ${current.changed_by}, ${fmtTime(current.changed_at)}` : "not configured (L0 advisory)"}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {[0, 1, 2, 3].map(l => (
+          <button key={l} onClick={() => setLevel(l)} aria-pressed={lv === l}
+            className={clsx("px-3 py-1.5 rounded-lg text-xs font-mono border",
+              lv === l ? "border-brand-500/40 text-brand-300 bg-brand-500/10" : "border-slate-700 text-slate-400 hover:text-slate-200")}>
+            {LEVELS[l]}
+          </button>
+        ))}
+        {lv === 2 && (
+          <input value={cap} onChange={e => setCap(e.target.value)} placeholder={String(current?.max_auto_notional ?? "max auto notional")}
+            aria-label="Max auto notional"
+            className="w-40 px-2 py-1.5 rounded bg-slate-800 border border-slate-700 text-xs text-slate-200 font-mono" />
+        )}
+        <button onClick={save} className="px-3 py-1.5 rounded-lg text-xs font-mono border border-brand-500/40 text-brand-300 hover:bg-brand-500/10">Save</button>
+      </div>
+      <ErrorLine error={err} />
+    </Card>
+  );
+}

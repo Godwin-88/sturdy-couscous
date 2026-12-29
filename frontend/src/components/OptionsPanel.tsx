@@ -7,6 +7,7 @@ import OptionDiagrams from "@/components/OptionDiagrams";
 import { fmt$, fmtN } from "@/lib/utils";
 import { getScreenContext, setScreenContext, takeOrderDraft, type ScreenContextData } from "@/lib/screenContext";
 import clsx from "clsx";
+import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
 
 const MOODS = ["call", "put"] as const;
 
@@ -85,6 +86,9 @@ export default function OptionsPanel({ onNavigate }: { onNavigate?: (tab: string
   const [assets, setAssets] = useState<AlpacaAsset[]>([]);
   const [searching, setSearching] = useState(false);
   const [underlying, setUnderlying] = useState<string>("SPY");
+  // Drill-down in the URL: /options/<UNDERLYING>/<OCC contract symbol>
+  const { sub: urlUnderlying, entity: urlContract, go: goOptions } = useDrillDown("options");
+  const loadedUnderlying = useRef<string | null>(null);
 
   const [expiration, setExpiration] = useState<string>("");
   const [expirations, setExpirations] = useState<string[]>([]);
@@ -164,7 +168,10 @@ export default function OptionsPanel({ onNavigate }: { onNavigate?: (tab: string
     finally { setSearching(false); }
   }
 
-  async function pickUnderlying(sym: string) {
+  async function pickUnderlying(sym: string, contract?: string) {
+    sym = sym.toUpperCase();
+    loadedUnderlying.current = sym;
+    if ((urlUnderlying ?? "").toUpperCase() !== sym) goOptions(sym);
     setUnderlying(sym);
     setQuery("");
     setAssets([]);
@@ -175,9 +182,13 @@ export default function OptionsPanel({ onNavigate }: { onNavigate?: (tab: string
       const ex = await optionsApi.expirations(sym);
       setExpirations(ex.expirations ?? []);
       if ((ex.expirations ?? []).length) {
-        const first = ex.expirations[0];
+        // A contract in the URL picks its own expiry and right; else the nearest calls.
+        const want = contract ? expiryFromSymbol(contract) : "";
+        const first = want && ex.expirations.includes(want) ? want : ex.expirations[0];
+        const right: "call" | "put" = contract && /\d{6}P\d{8}$/.test(contract) ? "put" : "call";
         setExpiration(first);
-        await loadChain(sym, first, "call");
+        setMood(right);
+        await loadChain(sym, first, right);
       }
     } catch (e) { setChainErr(String(e)); }
   }
@@ -192,6 +203,33 @@ export default function OptionsPanel({ onNavigate }: { onNavigate?: (tab: string
     } catch (e) { setChainErr(String(e)); setRows([]); }
     finally { setLoadingChain(false); }
   }
+
+  // URL → view: a deep link or the back button changes the underlying.
+  useEffect(() => {
+    const u = urlUnderlying?.toUpperCase();
+    if (u && u !== loadedUnderlying.current) void pickUnderlying(u, urlContract);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlUnderlying]);
+
+  // URL → selection: select the contract named in the URL once its chain is loaded;
+  // walking back up to the underlying clears a chain selection.
+  useEffect(() => {
+    if (urlContract) {
+      const row = rows.find(r => r.symbol === urlContract);
+      if (row && selected?.symbol !== row.symbol) setSelected(row);
+    } else if (selected && rows.some(r => r.symbol === selected.symbol) && !modalOpen) {
+      setSelected(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlContract, rows]);
+
+  useCrumbLabel(urlUnderlying ? `/options/${encodeURIComponent(urlUnderlying)}` : null, urlUnderlying?.toUpperCase());
+  useCrumbLabel(
+    urlUnderlying && urlContract ? `/options/${encodeURIComponent(urlUnderlying)}/${encodeURIComponent(urlContract)}` : null,
+    selected && selected.symbol === urlContract
+      ? `${fmtN(selected.strike_price)} ${selected.contract_type} · ${selected.expiration_date}`
+      : urlContract,
+  );
 
   function onExpirationChange(exp: string) {
     setExpiration(exp);
@@ -550,7 +588,7 @@ export default function OptionsPanel({ onNavigate }: { onNavigate?: (tab: string
                     const isAtm = atmApprox?.symbol === r.symbol;
                     return (
                       <tr key={r.symbol}
-                        onClick={() => { setSelected(r); loadSuggestions(); }}
+                        onClick={() => { setSelected(r); goOptions(underlying, r.symbol); loadSuggestions(); }}
                         className={clsx("border-b border-slate-800 cursor-pointer hover:bg-slate-800/60 group",
                           selected?.symbol === r.symbol ? "bg-brand-600/10 ring-1 ring-inset ring-brand-500/40" : "",
                           isAtm && selected?.symbol !== r.symbol ? "bg-slate-800/30" : "")}>

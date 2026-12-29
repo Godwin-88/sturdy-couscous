@@ -18,12 +18,13 @@ import {
   LineChart as LineChartIcon, X, Database as DatabaseIcon,
 } from "lucide-react";
 import clsx from "clsx";
+import { useSubview } from "@/hooks/useDrillDown";
 
 type RunMode = "grounded" | "ungrounded" | "both";
 type SubTab = "run" | "results" | "optimize" | "compare" | "ablation" | "templates";
 
 export default function BacktestWorkspace() {
-  const [subTab, setSubTab] = useState<SubTab>("run");
+  const [subTab, setSubTab] = useSubview<SubTab>("backtest", ["run", "results", "optimize", "compare", "ablation", "templates"], "run");
   const [startDate,  setStartDate]  = useState("2021-01-01");
   const [endDate,    setEndDate]    = useState("2023-12-31");
   const [capital,    setCapital]    = useState("10000");

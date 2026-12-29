@@ -43,6 +43,18 @@ hedge agent confirm                  ─┘         │  autonomy L0–L3, appro
 - Unknown agents are L0 (advisory); `manual` is L3; `orchestrator` is L1 by default.
 - A failure to read controls or write the audit row rejects the order (fail closed).
 
+## Frontend navigation (drill-down)
+
+Every menu is a URL and every level below it is a path segment:
+`/<section>/<subview>/<entity>` (e.g. `/orders/fills/<order_id>`,
+`/controls/approvals/<client_order_id>`, `/options/AAPL/<OCC symbol>`, `/graph/Strategy/<node>`).
+- Sections, their groups and subviews live in `frontend/src/lib/nav.ts`; the sidebar and
+  breadcrumbs are built from it. Add a menu there, not in `App.tsx`.
+- Tab bars use `useSubview(section, allowed, default)`; selections use `useDrillDown(section)`
+  (`go(sub, entity)` pushes history, so Back and the breadcrumbs walk back up).
+- Pages name an entity crumb with `useCrumbLabel(path, label)` (ticker, node name, title).
+- No view state that the user can navigate to is held only in `useState`.
+
 ## Commands
 
 ```bash

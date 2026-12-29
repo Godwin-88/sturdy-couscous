@@ -1744,3 +1744,104 @@ export const settingsApi = {
   testApiKey: (provider: string, key: string, base_url = "", model = "") =>
     apiFetchAuth<{ ok: boolean; status?: number; models?: string[]; error?: string }>("/api/settings/apikeys/test", { method: "POST", body: JSON.stringify({ provider, key, base_url, model }) }),
 };
+
+// ── Trading controls (/trading/*) ────────────────────────────────────────────
+// Reads are open; changes need the operator's admin key (X-Admin-Key), kept in
+// sessionStorage for this browser session only.
+export interface TradingOrder {
+  client_order_id: string;
+  cycle_id: string | null;
+  agent_name: string;
+  symbol: string;
+  asset_class: string;
+  side: "buy" | "sell";
+  quantity: number;
+  order_type: string;
+  limit_price: number | null;
+  venue: string;
+  mode: "paper" | "live";
+  state: string;
+  broker_order_id: string | null;
+  filled_qty: number;
+  avg_fill_price: number | null;
+  fees: number;
+  reason: string | null;
+  created_at: string;
+  updated_at: string;
+  requested_at?: string;
+}
+
+export interface TradingOrderHistory {
+  order: TradingOrder;
+  events: { id: number; from_state: string | null; to_state: string; detail: Record<string, unknown>; created_at: string }[];
+  fills: { id: number; fill_id: string; quantity: number; price: number; fee: number; filled_at: string }[];
+  risk_decisions: { id: number; approved: boolean; reason: string | null; engine_version: string; created_at: string }[];
+}
+
+export interface AgentAutonomy {
+  agent_name: string;
+  autonomy_level: number;
+  max_auto_notional: number | null;
+  enabled: boolean;
+  changed_by: string;
+  changed_at: string;
+}
+
+export interface TradingControlsState {
+  kill_switch: { on: boolean; reason: string | null; changed_by: string | null; changed_at: string | null };
+  risk_limits: Record<string, unknown>;
+  risk_limit_overrides: Record<string, unknown>;
+  autonomy: AgentAutonomy[];
+  autonomy_levels: Record<string, string>;
+  engine: { name: string; version: string };
+}
+
+export interface DecisionReplay {
+  decision_id: number;
+  identical: boolean;
+  recorded_engine_version: string;
+  engine_version: string;
+  recorded: { approved: boolean; checks: { name: string; passed: boolean; detail: string }[] };
+  replayed: { approved: boolean; checks: { name: string; passed: boolean; detail: string }[] };
+}
+
+const ADMIN_KEY_STORAGE = "ga-trading-admin-key";
+export const tradingAdminKey = {
+  get: (): string => { try { return sessionStorage.getItem(ADMIN_KEY_STORAGE) ?? ""; } catch { return ""; } },
+  set: (k: string) => { try { if (k) sessionStorage.setItem(ADMIN_KEY_STORAGE, k); else sessionStorage.removeItem(ADMIN_KEY_STORAGE); } catch { /* ignore */ } },
+};
+
+async function adminFetch<T>(path: string, init: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", "X-Admin-Key": tradingAdminKey.get() },
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { detail = (await res.json()).detail ?? detail; } catch { /* not json */ }
+    throw new Error(`${res.status} — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const tradingApi = {
+  controls: () => apiFetch<TradingControlsState>("/trading/controls"),
+  orders: (state?: string, limit = 200) =>
+    apiFetch<TradingOrder[]>(`/trading/orders?limit=${limit}${state ? `&state=${encodeURIComponent(state)}` : ""}`),
+  order: (coid: string) => apiFetch<TradingOrderHistory>(`/trading/orders/${encodeURIComponent(coid)}`),
+  approvals: () => apiFetch<TradingOrder[]>("/trading/approvals"),
+  replay: (decisionId: number) => apiFetch<DecisionReplay>(`/trading/decisions/${decisionId}/replay`),
+  setKillSwitch: (on: boolean, reason?: string) =>
+    adminFetch<{ on: boolean }>("/trading/kill-switch", { method: "POST", body: JSON.stringify({ on, reason }) }),
+  approve: (coid: string, note?: string) =>
+    adminFetch<{ state: string }>(`/trading/approvals/${encodeURIComponent(coid)}/approve`, { method: "POST", body: JSON.stringify({ note }) }),
+  decline: (coid: string, note?: string) =>
+    adminFetch<{ state: string }>(`/trading/approvals/${encodeURIComponent(coid)}/decline`, { method: "POST", body: JSON.stringify({ note }) }),
+  setLimits: (overrides: Record<string, unknown>) =>
+    adminFetch<{ risk_limits: Record<string, unknown> }>("/trading/risk-limits", { method: "PUT", body: JSON.stringify({ overrides }) }),
+  setAutonomy: (agent: string, level: number, max_auto_notional: number | null, enabled = true) =>
+    adminFetch<AgentAutonomy>(`/trading/agents/${encodeURIComponent(agent)}`, {
+      method: "PUT", body: JSON.stringify({ level, max_auto_notional, enabled }),
+    }),
+  reconcile: () => adminFetch<Record<string, unknown>>("/trading/reconcile", { method: "POST" }),
+};

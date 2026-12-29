@@ -1,11 +1,11 @@
 import { useState, useRef, useEffect } from "react";
-import { Routes, Route, useNavigate, useLocation } from "react-router-dom";
+import { Routes, Route, Navigate, useNavigate, useLocation, useParams, Link } from "react-router-dom";
 import clsx from "clsx";
 import {
   Activity, GitBranch, BarChart2, Table2, Radio, ShieldAlert, Brain,
   FlaskConical, LayoutDashboard, Terminal, Download, Search,
   Lightbulb, Zap, Shield, Edit3, ChevronDown, ChevronUp, Bot, Sliders, Waves,
-  Sun, Moon,
+  Sun, Moon, Gauge,
 } from "lucide-react";
 import Sigma from "sigma";
 import Graph from "graphology";
@@ -38,36 +38,28 @@ import SignalLineageModal  from "@/components/SignalLineageModal";
 import RecommendationsPanel from "@/components/RecommendationsPanel";
 import ScreenChat from "@/components/ScreenChat";
 import SettingsPanel from "@/components/SettingsPanel";
+import TradingControls from "@/components/TradingControls";
+import Breadcrumbs from "@/components/nav/Breadcrumbs";
+import { GROUP_ORDER, SECTIONS, sectionByPath, sectionUrl } from "@/lib/nav";
 import { agentApi, researchApi, hypothesisApi } from "@/lib/api";
 import { getScreenContext } from "@/lib/screenContext";
 import { registerWebMCPTools, unregisterWebMCPTools, WEBMCP_TOOL_COUNT } from "@/webmcp/tools";
 import { LABEL_COLOR } from "@/lib/utils";
 
-type Tab = "dashboard" | "crypto" | "dreamdex" | "credit" | "defi" | "graph" | "signals" | "backtest" | "risk" | "intelligence" | "options" | "settings";
+const SECTION_ICONS: Record<string, React.ReactNode> = {
+  dashboard: <LayoutDashboard size={14} />, orders: <Table2 size={14} />, options: <Activity size={14} />,
+  crypto: <Zap size={14} />, controls: <Gauge size={14} />, risk: <ShieldAlert size={14} />,
+  backtest: <BarChart2 size={14} />, analytics: <FlaskConical size={14} />, hypotheses: <Lightbulb size={14} />,
+  intelligence: <Brain size={14} />, graph: <GitBranch size={14} />, dreamdex: <Shield size={14} />,
+  defi: <Waves size={14} />, credit: <Download size={14} />, settings: <Sliders size={14} />,
+};
 
-const OP_TABS: { id: Tab; label: string; icon: React.ReactNode; stage: string }[] = [
-  { id: "dashboard",   label: "Dashboard",     icon: <LayoutDashboard size={14} />, stage: "MONITORING" },
-  { id: "crypto",      label: "Crypto",        icon: <Zap             size={14} />, stage: "DEPLOYED" },
-  { id: "dreamdex",    label: "DreamDEX",      icon: <Shield          size={14} />, stage: "DEPLOYED" },
-  { id: "credit",      label: "Credit",        icon: <FlaskConical    size={14} />, stage: "DEPLOYED" },
-  { id: "defi",        label: "DeFi",          icon: <Waves           size={14} />, stage: "TESTING" },
-  { id: "options",     label: "Options",       icon: <Activity        size={14} />, stage: "DEPLOYED" },
-  { id: "signals",     label: "Orders",       icon: <Table2          size={14} />, stage: "DEPLOYED" },
-  { id: "backtest",    label: "Backtest",      icon: <BarChart2       size={14} />, stage: "TESTING" },
-  { id: "intelligence",label: "Intelligence",  icon: <Brain           size={14} />, stage: "MONITORING" },
-  { id: "graph",       label: "KG Explorer",   icon: <GitBranch       size={14} />, stage: "MONITORING" },
-  { id: "settings",    label: "Settings",      icon: <Sliders        size={14} />, stage: "MONITORING" },
-];
-
-const ANALYSIS_ITEMS: { id: string; label: string; icon: React.ReactNode; path: string }[] = [
-  { id: "analytics",  label: "Analytics",  icon: <FlaskConical size={14} />, path: "/analytics" },
-  { id: "hypothesis", label: "Hypotheses", icon: <Brain        size={14} />, path: "/hypothesis" },
-];
+/** Screen ids the global chat and screen context already use. */
+const SCREEN_ID: Record<string, string> = { orders: "signals", hypotheses: "hypothesis" };
 
 export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [opTab, setOpTab] = useState<Tab>("dashboard");
   const appRef = useRef<HTMLDivElement>(null);
   const [copilotOpen, setCopilotOpen] = useState(false);
 
@@ -83,16 +75,9 @@ export default function App() {
     try { localStorage.setItem("ga-theme", next ? "light" : "midnight"); } catch { /* ignore */ }
   };
 
-  const isAnalyticsRoute  = location.pathname.startsWith("/analytics");
-  const isHypothesisRoute = location.pathname.startsWith("/hypothesis");
-  const isAnalysisRoute   = isAnalyticsRoute || isHypothesisRoute;
-
-  // Derive the current "screen" id for the Financial Engineer chat context.
-  const currentScreen = isAnalyticsRoute
-    ? "analytics"
-    : isHypothesisRoute
-      ? "hypothesis"
-      : opTab;
+  // The URL is the navigation state: /<section>/<subview>/<entity>.
+  const activeSection = sectionByPath(location.pathname.split("/").filter(Boolean)[0]);
+  const currentScreen = activeSection ? (SCREEN_ID[activeSection.id] ?? activeSection.id) : "dashboard";
 
   const handleCreateHypothesis = (series: ContextMenuSeries) => {
     navigate(`/hypothesis/new?series=${encodeURIComponent(series.id)}&ticker=${encodeURIComponent(series.ticker)}`);
@@ -110,29 +95,20 @@ export default function App() {
     }).then(() => alert("Evidence pinned!")).catch(() => alert("Failed to pin evidence"));
   };
 
-  const handleOpNav = (tab: string) => {
-    setOpTab(tab as Tab);
-    navigate("/");
-  };
+  // Components drill across sections with onNavigate("risk"), onNavigate("signals"), ...
+  const handleOpNav = (tab: string) => navigate(sectionUrl(tab));
 
-  // Sidebar Analytics carries the current options-chain selection when present,
-  // so deep links from anywhere stay anchored on the same underlying/expiry.
-  const goToAnalysisItem = (a: typeof ANALYSIS_ITEMS[0]) => {
-    if (a.id !== "analytics") {
-      navigate(a.path);
-      return;
-    }
+  // Analytics carries the current options-chain selection when present, so the
+  // menu link stays anchored on the same underlying/expiry.
+  const analyticsUrl = () => {
     const ctx = getScreenContext("options");
-    if (ctx?.underlying) {
-      const p = new URLSearchParams({ series: `px:${ctx.underlying}:Close` });
-      p.set("underlying", ctx.underlying);
-      if (ctx.expiration) p.set("expiration", ctx.expiration);
-      if (ctx.contract_type) p.set("contract_type", ctx.contract_type);
-      if (ctx.strike != null) p.set("strike", String(ctx.strike));
-      navigate(`/analytics?${p.toString()}`);
-    } else {
-      navigate("/analytics");
-    }
+    if (!ctx?.underlying) return "/analytics";
+    const p = new URLSearchParams({ series: `px:${ctx.underlying}:Close` });
+    p.set("underlying", ctx.underlying);
+    if (ctx.expiration) p.set("expiration", ctx.expiration);
+    if (ctx.contract_type) p.set("contract_type", ctx.contract_type);
+    if (ctx.strike != null) p.set("strike", String(ctx.strike));
+    return `/analytics?${p.toString()}`;
   };
 
   // WebMCP tool registration — once on mount, unregister on unmount.
@@ -162,21 +138,30 @@ export default function App() {
           </span>
         </div>
 
-        {/* Primary navigation — trading user story (flat, ordered) */}
-        <nav className="px-3 pt-4 space-y-0.5">
-          {OP_TABS.map(t => {
-            const isActive = !isAnalysisRoute && opTab === t.id;
-            return (
-              <button key={t.id} onClick={() => handleOpNav(t.id)}
-                className={clsx("flex items-center gap-2.5 w-full px-3 py-2 text-xs font-mono rounded-lg transition-colors text-left",
-                  isActive
-                    ? "bg-brand-600/20 text-brand-400 border border-brand-500/30"
-                    : "text-slate-400 hover:text-slate-200 hover:bg-slate-800 border border-transparent"
-                )}>
-                {t.icon}{t.label}
-              </button>
-            );
-          })}
+        {/* Primary navigation: grouped menus; each is a URL, and the breadcrumb
+            bar above the content shows where you are below it. */}
+        <nav aria-label="Main" className="px-3 pt-3 pb-2 space-y-3 overflow-y-auto">
+          {GROUP_ORDER.map(group => (
+            <div key={group}>
+              <div className="px-3 pb-1 text-[9px] uppercase tracking-widest text-slate-600 font-semibold">{group}</div>
+              <div className="space-y-0.5">
+                {SECTIONS.filter(sec => sec.group === group).map(sec => {
+                  const isActive = activeSection?.id === sec.id;
+                  return (
+                    <Link key={sec.id} to={sec.id === "analytics" ? analyticsUrl() : `/${sec.path}`}
+                      aria-current={isActive ? "page" : undefined}
+                      className={clsx("flex items-center gap-2.5 w-full px-3 py-1.5 text-xs font-mono rounded-lg transition-colors",
+                        isActive
+                          ? "bg-brand-600/20 text-brand-400 border border-brand-500/30"
+                          : "text-slate-400 hover:text-slate-200 hover:bg-slate-800 border border-transparent"
+                      )}>
+                      {SECTION_ICONS[sec.id]}{sec.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
 
         <div className="mt-auto px-4 py-3 border-t border-slate-800 space-y-2">
@@ -197,14 +182,18 @@ export default function App() {
         </div>
       </aside>
 
-      <main className="flex-1 overflow-hidden">
-        <Routes>
-          <Route path="/analytics" element={<AnalyticsRoute />} />
-          <Route path="/hypothesis" element={<HypothesisRoute />} />
-          <Route path="/hypothesis/new" element={<NewHypothesisRoute />} />
-          <Route path="/signals" element={<OperationsShell opTab="signals" onNavigate={handleOpNav} />} />
-          <Route path="/" element={<OperationsShell opTab={opTab} onNavigate={handleOpNav} />} />
-        </Routes>
+      <main className="flex-1 overflow-hidden flex flex-col">
+        <Breadcrumbs />
+        <div className="flex-1 min-h-0">
+          <Routes>
+            <Route path="/" element={<Navigate to="/dashboard" replace />} />
+            <Route path="/signals/*" element={<Navigate to="/orders" replace />} />
+            <Route path="/analytics/*" element={<AnalyticsRoute />} />
+            <Route path="/hypothesis/new" element={<NewHypothesisRoute />} />
+            <Route path="/hypothesis/*" element={<HypothesisRoute />} />
+            <Route path="/:section/*" element={<SectionRoute onNavigate={handleOpNav} />} />
+          </Routes>
+        </div>
       </main>
 
       {/* Global Financial Engineer chat — screen-aware, right slide-over. WebMCP agent-activity trace
@@ -214,22 +203,35 @@ export default function App() {
   );
 }
 
-function OperationsShell({ opTab, onNavigate }: { opTab: string; onNavigate?: (tab: string) => void }) {
+function SectionRoute({ onNavigate }: { onNavigate: (tab: string) => void }) {
+  const { section: seg } = useParams();
+  const section = sectionByPath(seg);
+  if (!section) return <NotFound />;
+  if (section.path !== seg) return <Navigate to={`/${section.path}`} replace />;
+  switch (section.id) {
+    case "dashboard":    return <DashboardTab onNavigate={onNavigate} />;
+    case "orders":       return <SignalsTab onNavigate={onNavigate} />;
+    case "options":      return <OptionsTab onNavigate={onNavigate} />;
+    case "crypto":       return <CryptoTab />;
+    case "controls":     return <TradingControls />;
+    case "risk":         return <RiskWorkspaceTab onNavigate={onNavigate} />;
+    case "backtest":     return <BacktestWorkspaceTab />;
+    case "intelligence": return <IntelligenceTab />;
+    case "graph":        return <GraphTab />;
+    case "dreamdex":     return <div className="h-full overflow-y-auto"><DreamDEXPanel /></div>;
+    case "defi":         return <div className="h-full overflow-y-auto"><DefiWorkspace /></div>;
+    case "credit":       return <div className="h-full overflow-y-auto"><CreditWorkspace /></div>;
+    case "settings":     return <SettingsTab />;
+    default:             return <NotFound />;
+  }
+}
+
+function NotFound() {
   return (
-    <>
-      {opTab === "dashboard" && <DashboardTab onNavigate={onNavigate} />}
-      {opTab === "graph"     && <GraphTab />}
-      {opTab === "signals"   && <SignalsTab onNavigate={onNavigate} />}
-      {opTab === "crypto"    && <CryptoTab />}
-      {opTab === "dreamdex"  && <div className="h-full overflow-y-auto"><DreamDEXPanel /></div>}
-      {opTab === "defi"      && <div className="h-full overflow-y-auto"><DefiWorkspace /></div>}
-      {opTab === "credit"    && <div className="h-full overflow-y-auto"><CreditWorkspace /></div>}
-      {opTab === "options"   && <OptionsTab onNavigate={onNavigate} />}
-      {opTab === "risk"      && <RiskWorkspaceTab onNavigate={onNavigate} />}
-      {opTab === "backtest"  && <BacktestWorkspaceTab />}
-      {opTab === "intelligence" && <IntelligenceTab />}
-      {opTab === "settings" && <SettingsTab />}
-    </>
+    <div className="h-full flex flex-col items-center justify-center gap-2 text-sm font-mono text-slate-400" data-testid="not-found">
+      <div>This page does not exist.</div>
+      <Link to="/dashboard" className="text-brand-400 hover:underline">Back to the dashboard</Link>
+    </div>
   );
 }
 

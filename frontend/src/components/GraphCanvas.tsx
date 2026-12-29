@@ -6,6 +6,7 @@ import { agentApi, GraphNode, GraphEdge } from "@/lib/api";
 import { LABEL_COLOR } from "@/lib/utils";
 import { RefreshCw, ZoomIn, ZoomOut, Maximize2 } from "lucide-react";
 import clsx from "clsx";
+import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
 
 const NODE_TYPES = ["Concept", "Strategy", "Regime", "Formula", "Ticker", "Category", "QuizQuestion"];
 
@@ -18,7 +19,11 @@ export default function GraphCanvas() {
   const sigmaRef     = useRef<Sigma | null>(null);
   const graphRef     = useRef<Graph | null>(null);
 
-  const [nodeType,  setNodeType]  = useState<string>("Concept");
+  // Drill-down in the URL: /graph/<NodeType>/<node id>
+  const [nodeType,  setNodeType]  = useSubview<string>("graph", NODE_TYPES, "Concept");
+  const { entity: nodeParam, go } = useDrillDown("graph");
+  const goRef = useRef(go);
+  goRef.current = go;
   const [loading,   setLoading]   = useState(false);
   const [nodeCount, setNodeCount] = useState(0);
   const [edgeCount, setEdgeCount] = useState(0);
@@ -97,12 +102,8 @@ export default function GraphCanvas() {
       });
 
       // Click node → show details
-      sigma.on("clickNode", ({ node }) => {
-        const attrs = g.getNodeAttributes(node);
-        setSelected({ name: attrs.label, labels: attrs._labels, ...attrs._props as object });
-      });
-
-      sigma.on("clickStage", () => setSelected(null));
+      sigma.on("clickNode", ({ node }) => goRef.current(type, node));
+      sigma.on("clickStage", () => goRef.current(type));
 
       sigmaRef.current = sigma;
       graphRef.current = g;
@@ -118,6 +119,22 @@ export default function GraphCanvas() {
     return () => { sigmaRef.current?.kill(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodeType]);
+
+  // URL → selection, once the graph holding that node is loaded.
+  useEffect(() => {
+    const g = graphRef.current;
+    if (loading) return;
+    if (nodeParam && g?.hasNode(nodeParam)) {
+      const attrs = g.getNodeAttributes(nodeParam);
+      setSelected({ name: attrs.label, labels: attrs._labels, ...attrs._props as object });
+    } else {
+      setSelected(null);
+    }
+  }, [nodeParam, loading, nodeCount]);
+  useCrumbLabel(
+    nodeParam ? `/graph/${encodeURIComponent(nodeType)}/${encodeURIComponent(nodeParam)}` : null,
+    selected ? String(selected.name ?? nodeParam) : null,
+  );
 
   const zoomIn  = () => sigmaRef.current?.getCamera().animatedZoom({ duration: 300 });
   const zoomOut = () => sigmaRef.current?.getCamera().animatedUnzoom({ duration: 300 });

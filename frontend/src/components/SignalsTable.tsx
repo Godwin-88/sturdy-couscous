@@ -4,6 +4,7 @@ import { agentApi, researchApi, signalsApi, Signal, SignalLineage, RejectedSigna
 import { usePolling } from "@/hooks/usePolling";
 import { fmt$, relTime } from "@/lib/utils";
 import { setScreenContext } from "@/lib/screenContext";
+import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
 import { RefreshCw, ChevronDown, ChevronRight, BookOpen, BarChart, Brain, Search, X, AlertCircle, Plus, Download, Radio, Wallet, ExternalLink, Activity, Clock, Zap, TrendingUp, Ban, Shield } from "lucide-react";
 import clsx from "clsx";
 import OrderDetailDrawer from "@/components/OrderDetailDrawer";
@@ -11,6 +12,7 @@ import OptionOrderModal from "@/components/OptionOrderModal";
 import type { OptionOrderInitial } from "@/components/OptionOrderModal";
 
 type SubTab = "all" | "suggested" | "rejected" | "fills";
+const ORDER_SUBS: readonly SubTab[] = ["all", "suggested", "rejected", "fills"];
 
 function isOptionTicker(ticker: string): boolean {
   return /^[A-Z]{1,5}\d{6}[CP]\d{8}$/.test(ticker);
@@ -93,7 +95,9 @@ function goRiskForSignal(s: Signal, onNavigate?: (tab: string) => void) {
 export default function SignalsTable({ onNavigate }: { onNavigate?: (tab: string) => void }) {
   const navigate = useNavigate();
   const [limit, setLimit] = useState(50);
-  const [subTab, setSubTab] = useState<SubTab>("all");
+  // Drill-down in the URL: /orders/<subTab>/<orderId>
+  const [subTab, setSubTab] = useSubview<SubTab>("orders", ORDER_SUBS, "all");
+  const { entity: orderParam, go } = useDrillDown("orders");
   const { data, loading, refresh } = usePolling<Signal[]>(
     () => agentApi.signals(limit), 20_000, [limit]
   );
@@ -110,8 +114,17 @@ export default function SignalsTable({ onNavigate }: { onNavigate?: (tab: string
   const [lineage, setLineage]   = useState<Record<string, SignalLineage>>({});
   const [lineageLoading, setLineageLoading] = useState<string | null>(null);
 
-  // Detail drawer state
-  const [detailOrder, setDetailOrder] = useState<Signal | null>(null);
+  // Detail view: the order in the URL. A deep link to an order that is not in the
+  // loaded page still opens (the drawer loads its lifecycle by id).
+  const detailOrder: Signal | null = orderParam
+    ? (data?.find(s => s.order_id === orderParam)
+       ?? ({ order_id: orderParam, strategy: "", ticker: "", direction: "" } as unknown as Signal))
+    : null;
+  const setDetailOrder = (s: Signal | null) => (s ? go(subTab, s.order_id) : go(subTab));
+  useCrumbLabel(
+    detailOrder ? `/orders/${subTab}/${encodeURIComponent(detailOrder.order_id)}` : null,
+    detailOrder?.ticker ? `${detailOrder.direction} ${detailOrder.ticker}` : null,
+  );
 
   // Place Order modal
   const [placeOpen, setPlaceOpen] = useState(false);
@@ -149,8 +162,15 @@ export default function SignalsTable({ onNavigate }: { onNavigate?: (tab: string
     setPlaceOpen(true);
   };
 
-  const switchSubTab = async (tab: SubTab) => {
-    setSubTab(tab);
+  const switchSubTab = (tab: SubTab) => setSubTab(tab);
+
+  // Load a sub-view's data when it is first shown (by click or by deep link).
+  useEffect(() => {
+    loadSubTab(subTab).catch(e => console.warn(`orders/${subTab}:`, e));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subTab]);
+
+  async function loadSubTab(tab: SubTab) {
     if (tab === "suggested" && suggested === null) {
       setSubLoading(true);
       try {
@@ -172,7 +192,7 @@ export default function SignalsTable({ onNavigate }: { onNavigate?: (tab: string
         setFills(f);
       } finally { setSubLoading(false); }
     }
-  };
+  }
 
   const subTabs: { id: SubTab; label: string }[] = [
     { id: "all",       label: "Order History" },

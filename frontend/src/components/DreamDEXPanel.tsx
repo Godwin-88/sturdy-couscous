@@ -3,6 +3,7 @@ import { RefreshCw, Shield, AlertTriangle, ExternalLink } from "lucide-react";
 import clsx from "clsx";
 import { setScreenContext } from "../lib/screenContext";
 import { usePolling } from "../hooks/usePolling";
+import { useSubview } from "@/hooks/useDrillDown";
 
 const API = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 const EXPLORER = "https://shannon-explorer.somnia.network";
@@ -118,7 +119,7 @@ export default function DreamDEXPanel() {
   const fills = data?.fills?.fills ?? [];
   const liveSource = (data?.markets as { live?: boolean } | undefined)?.live === true;
 
-  const [tab, setTab] = useState<"markets" | "candidates" | "positions" | "fills">("markets");
+  const [tab, setTab] = useSubview<"markets" | "candidates" | "positions" | "fills">("dreamdex", ["markets", "candidates", "positions", "fills"], "markets");
 
   // ── Two-phase trade ticket (human-in-the-loop, U6/U21) ────────────────────
   const [ticket, setTicket] = useState<Market | null>(null);

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { hypothesisApi, type Hypothesis, type HypothesisTestLog } from "@/lib/api";
 import { fmtN, fmtPct } from "@/lib/utils";
+import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
 
 interface Props {
   initialMode?: "view" | "create";
@@ -30,7 +31,22 @@ const STATUS_ORDER = ["IDEA", "TESTING", "VALIDATED", "REJECTED", "DEPLOYED", "M
 export default function HypothesisBoard({ initialMode = "view" }: Props) {
   const [searchParams] = useSearchParams();
   const [hypotheses, setHypotheses] = useState<Hypothesis[]>([]);
-  const [selected, setSelected] = useState<Hypothesis | null>(null);
+  // Drill-down in the URL: /hypothesis/<id>
+  const { sub: hypId, go } = useDrillDown("hypotheses");
+  const [selected, setSelectedState] = useState<Hypothesis | null>(null);
+  const setSelected = (h: Hypothesis | null) => {
+    setSelectedState(h);
+    if (initialMode !== "create" || h) go(h?.hypothesis_id);
+  };
+  useEffect(() => {
+    if (!hypId || hypId === "new") { setSelectedState(null); return; }
+    if (selected?.hypothesis_id === hypId) return;
+    let live = true;
+    hypothesisApi.get(hypId).then(h => { if (live) setSelectedState(h); }).catch(() => { if (live) setSelectedState(null); });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hypId]);
+  useCrumbLabel(hypId && selected?.hypothesis_id === hypId ? `/hypothesis/${encodeURIComponent(hypId)}` : null, selected?.title);
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<"view" | "create">(initialMode);
   const [statusFilter, setStatusFilter] = useState<string>("");
