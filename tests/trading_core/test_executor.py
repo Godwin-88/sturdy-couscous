@@ -275,3 +275,16 @@ def test_reconciliation_can_report_without_halting(db, monkeypatch):
 def test_crypto_symbols_normalise():
     assert reconcile.norm_symbol("BTC/USD") == reconcile.norm_symbol("BTC-USD") == "BTCUSD"
     assert reconcile.norm_symbol("AAPL") == "AAPL"
+
+
+def test_decisions_are_hash_chained_in_postgres(db):
+    from trading import evidence
+
+    ex = Executor(broker=RecordingBroker(), quote_fn=quotes_fn(), mode="paper", clock=lambda: NOW)  # real recorder
+    run(ex.submit(intent()))
+    run(ex.submit(intent(agent="llm_agent", n=1)))
+    res = evidence.append("graphalpha:trading", "check", "probe", [{"x": 1}])
+    assert res["verify_ok"]
+    with db.cursor() as cur:
+        cur.execute("SELECT jsonb_array_length(value) FROM evidence_store WHERE key = 'graphalpha:trading:entries'")
+        assert cur.fetchone()[0] == 4  # accepted, filled, advisory, probe

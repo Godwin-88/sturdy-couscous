@@ -324,17 +324,24 @@ def place_order(req: PlaceOrderRequest):
                 alpaca = None
         if alpaca is not None and alpaca.is_configured():
             try:
+                # Sync route (threadpool, no running loop): run the gated coroutine here.
+                import asyncio
                 if _is_crypto_ticker(req.ticker):
-                    result = alpaca.place_crypto_order(req.ticker, req.direction, req.quantity,
-                                                        req.order_type, req.limit_price)
+                    result = asyncio.run(alpaca.place_crypto_order(req.ticker, req.direction, req.quantity,
+                                                                   req.order_type, req.limit_price))
                 else:
-                    result = alpaca.place_order(req.ticker.upper(), req.direction, req.quantity,
-                                                  req.order_type)
+                    result = asyncio.run(alpaca.place_order(req.ticker.upper(), req.direction, req.quantity,
+                                                            req.order_type, req.limit_price))
+                if result.status == "error":
+                    raise HTTPException(status_code=getattr(result, "http_status", 502) or 502,
+                                        detail=str(result.raw.get("error", "order failed")))
                 order_id = result.order_id or order_id
                 status = result.status or status
                 fill_price = float(result.filled_avg_price or 0) or req.limit_price or 0.0
                 mode = "paper"
                 venue = "alpaca"
+            except HTTPException:
+                raise  # a gate rejection must not fall back to a simulated fill
             except Exception as e:
                 logger.warning(f"Alpaca place_order failed: {e} — falling back to simulation")
         else:

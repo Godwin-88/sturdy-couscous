@@ -109,17 +109,13 @@ async def default_quotes(symbols: Mapping[str, str], broker: Broker) -> Dict[str
 
 
 def evidence_chain_recorder(kind: str, payload: Dict[str, Any]) -> None:
-    """Append a trading decision to the EvidenceChain (Redis-backed); never blocks trading."""
+    """Append a trading decision to the EvidenceChain (Postgres); never blocks trading:
+    the decision is already in orders / order_events / risk_decisions."""
     try:
-        from redis import Redis
+        from . import evidence
 
-        from ._compat import agent_module
-
-        chain = agent_module("evidence_chain").EvidenceChain(
-            store=Redis(host=os.getenv("REDIS_HOST", "redis"), port=int(os.getenv("REDIS_PORT", 6379)),
-                        decode_responses=True, socket_timeout=2)
-        )
-        chain.append(payload.get("cycle_id") or payload.get("client_order_id") or "trading", kind, [payload])
+        evidence.append("graphalpha:trading", payload.get("cycle_id") or payload.get("client_order_id") or "trading",
+                        kind, [payload])
     except Exception as exc:
         logger.warning(f"EvidenceChain append failed (decision is still in Postgres): {exc}")
 

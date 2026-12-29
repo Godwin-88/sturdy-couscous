@@ -17,6 +17,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(1, str(ROOT))
+sys.path.insert(2, str(ROOT / "api"))
 
 psycopg2 = pytest.importorskip("psycopg2")
 from psycopg2.extensions import make_dsn, parse_dsn  # noqa: E402
@@ -55,7 +57,7 @@ def database_url():
 
 TABLES = [
     "fills", "order_approvals", "order_events", "risk_decisions", "orders", "reconciliation_runs",
-    "trading_control_log", "risk_config", "agent_config", "positions", "portfolio_state",
+    "trading_control_log", "evidence_store", "risk_config", "agent_config", "positions", "portfolio_state",
 ]
 
 

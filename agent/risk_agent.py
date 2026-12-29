@@ -45,6 +45,16 @@ STRESS_SECTOR_CAP_PCT     = 0.25
 STRESS_POSITION_CAP_PCT   = 0.10
 
 
+def _quant():
+    try:
+        from agent.trading import quant
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        from trading import quant
+    return quant
+
+
 class RiskAgent:
     def __init__(self):
         self._db_conn_str = (
@@ -53,6 +63,7 @@ class RiskAgent:
             f"user={os.getenv('POSTGRES_USER', 'graphalpha')} "
             f"password={os.getenv('POSTGRES_PASSWORD', '')}"
         )
+        self.last_returns_history: dict = {}
 
     async def run(self, signals: list[dict], cycle_id: str = "") -> list[dict]:
         """Validate and size each signal. Returns approved orders only."""
@@ -61,6 +72,10 @@ class RiskAgent:
         positions = portfolio["positions"]
 
         prices_cache = self._fetch_recent_prices()
+        self.last_returns_history = {
+            t: [float(x) for x in ser.pct_change().dropna().tail(250)]
+            for t, ser in prices_cache.items()
+        }
         corr_breakdown = self._corr_breakdown(prices_cache)
         stress_mode = corr_breakdown >= CORR_BREAKDOWN_THRESHOLD
         sector_cap_pct = STRESS_SECTOR_CAP_PCT if stress_mode else MAX_SECTOR_PCT
@@ -88,7 +103,8 @@ class RiskAgent:
                 self._write_shadow(cycle_id, sig, {"action": "reject", "reason": "sector_cap"}, nav)
                 continue
 
-            var_contrib = self._marginal_var(ticker, target_notional, nav, prices_cache)
+            var_contrib = self._marginal_var(ticker, target_notional, nav, prices_cache,
+                                             positions, sig.get("direction", "buy"))
             if var_contrib > nav * MAX_VAR_PCT:
                 logger.warning(f"Rejected {ticker}: VaR contribution {var_contrib:.2f} "
                                f"> limit {nav * MAX_VAR_PCT:.2f}")
@@ -223,20 +239,15 @@ class RiskAgent:
     # ── Kelly criterion ───────────────────────────────────────────────────────
     def _kelly_fraction(self, signal: dict) -> float:
         """
-        Half-Kelly: f* = (p*b - q) / b, halved for conservatism.
-        Maps fused_score to a win-probability estimate.
+        Half-Kelly from the Rust engine: p = ½ + ¼·|score| (score clipped to
+        [-1, 1]), odds b = 1.5, f* = (p·b − (1 − p)) / b, halved, scaled by the
+        KG `risk_weight` (single source of truth in Neo4j) and capped at 1.
         """
-        score = abs(signal["score"])
-        p_win = 0.5 + 0.25 * score
-        p_lose = 1 - p_win
-        b = 1.5
-        kelly = (p_win * b - p_lose) / b
-        half_kelly = max(0.0, kelly / 2)
-        # KG `risk_weight` scales sizing (single source of truth in Neo4j).
         rw = signal.get("risk_weight")
-        if isinstance(rw, (int, float)) and 0.0 < rw <= 1.0:
-            half_kelly *= rw
-        return min(half_kelly, 1.0)
+        rw = float(rw) if isinstance(rw, (int, float)) else None
+        sized = _quant().size_position(float(signal.get("score") or 0.0), nav=1.0, price=1.0,
+                                       risk_weight=rw, max_position_pct=1.0, min_quantity=0.0)
+        return sized.kelly_fraction
 
     # ── Correlation breakdown ────────────────────────────────────────────────
     def _corr_breakdown(self, prices: dict) -> float:
@@ -257,16 +268,28 @@ class RiskAgent:
         return 0.5 if np.isnan(val) else val
 
     # ── Marginal VaR ──────────────────────────────────────────────────────────
-    def _marginal_var(self, ticker: str, notional: float,
-                      nav: float, prices: dict) -> float:
-        """Parametric VaR contribution using 60-day daily returns."""
-        series = prices.get(ticker)
-        if series is None or len(series) < 20:
-            return notional * 0.03
-        rets   = series.pct_change().dropna().tail(60)
-        sigma  = rets.std()
-        z      = 2.326 if VAR_CONFIDENCE >= 0.99 else 1.645
-        return notional * sigma * z
+    def _marginal_var(self, ticker: str, notional: float, nav: float, prices: dict,
+                      positions: dict | None = None, direction: str = "buy") -> float:
+        """Incremental 1-day VaR of adding this trade to the current book.
+
+        VaR(book + trade) − VaR(book), delta-normal with the covariance of the
+        last 60 daily returns (Rust engine), so a trade that diversifies the
+        book adds less than its stand-alone VaR, and a hedge can lower it.
+        Names with under 20 returns use a 3% daily vol. Floored at zero.
+        """
+        returns = {}
+        for t, series in prices.items():
+            r = series.pct_change().dropna().tail(60)
+            if len(r) >= 20:
+                returns[t] = [float(x) for x in r]
+        book = {}
+        for p in (positions or {}).values():
+            sign = 1.0 if p.get("direction", "buy") == "buy" else -1.0
+            book[p["ticker"]] = book.get(p["ticker"], 0.0) + sign * float(p.get("notional") or 0.0)
+        trade = {ticker: (1.0 if direction == "buy" else -1.0) * notional}
+        inc = _quant().incremental_var(book, trade, returns, fallback_daily_vol=0.03,
+                                       confidence=VAR_CONFIDENCE)
+        return max(inc, 0.0)
 
     # ── Price helpers ─────────────────────────────────────────────────────────
     def _fetch_recent_prices(self) -> dict:

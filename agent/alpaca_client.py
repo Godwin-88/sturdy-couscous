@@ -23,6 +23,17 @@ except ImportError:
 from loguru import logger
 
 
+def _trading():
+    """agent/trading.manual, imported as agent.trading (API) or trading (agent container)."""
+    try:
+        from agent.trading import manual
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        from trading import manual
+    return manual
+
+
 @dataclass
 class AlpacaOrderResult:
     order_id: str
@@ -87,23 +98,82 @@ class AlpacaClient:
         self._client = None
         self._data_client = None
 
+    # ── Order submission ──────────────────────────────────────────────────────
+    # The public place_* methods send every order through the trading gate
+    # (agent/trading: Rust risk checks, order log, autonomy). The _submit_*
+    # methods talk to Alpaca and are called only by the gate's AlpacaBroker.
+
     async def place_order(self, symbol: str, side: str, qty: float,
-                          order_type: str = "market") -> AlpacaOrderResult:
+                          order_type: str = "market", limit_price: float | None = None,
+                          *, agent_name: str = "manual") -> AlpacaOrderResult:
+        return await _trading().gated_place(self, agent_name=agent_name, symbol=symbol, side=side, qty=qty,
+                                 asset_class="equity", order_type=order_type, limit_price=limit_price)
+
+    async def place_crypto_order(self, symbol: str, side: str, qty: float,
+                                 order_type: str = "market",
+                                 limit_price: float | None = None,
+                                 *, agent_name: str = "manual") -> AlpacaOrderResult:
+        return await _trading().gated_place(self, agent_name=agent_name, symbol=symbol, side=side, qty=qty,
+                                 asset_class="crypto", order_type=order_type, limit_price=limit_price)
+
+    async def place_option_order(self, contract_symbol: str, qty: int, side: str,
+                                 position_intent: str = "buy_to_open",
+                                 order_type: str = "market",
+                                 limit_price: float | None = None,
+                                 order_class: str = "simple",
+                                 legs: list[dict] | None = None,
+                                 *, agent_name: str = "manual") -> AlpacaOrderResult:
+        return await _trading().gated_place(self, agent_name=agent_name, symbol=contract_symbol, side=side, qty=qty,
+                                 asset_class="option", order_type=order_type, limit_price=limit_price,
+                                 position_intent=position_intent, order_class=order_class, legs=legs)
+
+    def _live_guard(self) -> None:
+        if not self.paper:
+            _trading().require_live_allowed("Alpaca live order")
+
+    async def get_order_by_client_id(self, client_order_id: str) -> dict | None:
+        """Broker view of one order (status, cumulative fill), or None if Alpaca has no such order."""
+        if not self.is_configured():
+            return None
+        try:
+            o = self.client.get_order_by_client_id(client_order_id)
+        except Exception as e:
+            if "not found" in str(e).lower() or "404" in str(e):
+                return None
+            raise
+        return {
+            "id": str(o.id), "status": o.status.value if o.status else "unknown",
+            "filled_qty": float(o.filled_qty or 0),
+            "filled_avg_price": float(o.filled_avg_price) if o.filled_avg_price else None,
+        }
+
+    async def _submit_equity(self, symbol: str, side: str, qty: float,
+                             order_type: str = "market", limit_price: float | None = None,
+                             client_order_id: str | None = None) -> AlpacaOrderResult:
         if not self.is_configured():
             return AlpacaOrderResult(
                 order_id="simulated", symbol=symbol, side=side, qty=qty,
                 filled_qty=qty, filled_avg_price=0.0, status="simulated", raw={}
             )
 
+        self._live_guard()
         try:
             order_side = OrderSide.BUY if side.lower() == "buy" else OrderSide.SELL
-            req = MarketOrderRequest(
-                symbol=symbol,
-                qty=qty,
-                side=order_side,
-                type=OrderType.MARKET,
-                time_in_force=TimeInForce.DAY,
-            )
+            if order_type == "limit" and limit_price is not None:
+                req = LimitOrderRequest(
+                    symbol=symbol, qty=qty, side=order_side, type=OrderType.LIMIT,
+                    time_in_force=TimeInForce.DAY, limit_price=limit_price,
+                    client_order_id=client_order_id,
+                )
+            else:
+                req = MarketOrderRequest(
+                    symbol=symbol,
+                    qty=qty,
+                    side=order_side,
+                    type=OrderType.MARKET,
+                    time_in_force=TimeInForce.DAY,
+                    client_order_id=client_order_id,
+                )
             order = self.client.submit_order(req)
             return AlpacaOrderResult(
                 order_id=order.id or "",
@@ -122,9 +192,10 @@ class AlpacaClient:
                 filled_qty=0, filled_avg_price=0.0, status="error", raw={"error": str(e)}
             )
 
-    async def place_crypto_order(self, symbol: str, side: str, qty: float,
-                                  order_type: str = "market",
-                                  limit_price: float | None = None) -> AlpacaOrderResult:
+    async def _submit_crypto(self, symbol: str, side: str, qty: float,
+                             order_type: str = "market",
+                             limit_price: float | None = None,
+                             client_order_id: str | None = None) -> AlpacaOrderResult:
         """Place a spot crypto order on Alpaca paper (24/7 market).
 
         Accepts "BTC/USD" (canonical), "BTC-USD", or "BTC" (mapped via
@@ -144,6 +215,7 @@ class AlpacaClient:
                 order_id="simulated", symbol=sym, side=side, qty=qty,
                 filled_qty=qty, filled_avg_price=0.0, status="simulated", raw={}, http_status=200
             )
+        self._live_guard()
         try:
             side_enum = OrderSide.BUY if side.lower() == "buy" else OrderSide.SELL
             tif = TimeInForce.IOC if order_type == "market" else TimeInForce.GTC
@@ -151,11 +223,12 @@ class AlpacaClient:
                 req = LimitOrderRequest(
                     symbol=sym, qty=qty, side=side_enum, type=OrderType.LIMIT,
                     time_in_force=tif, limit_price=limit_price,
+                    client_order_id=client_order_id,
                 )
             else:
                 req = MarketOrderRequest(
                     symbol=sym, qty=qty, side=side_enum, type=OrderType.MARKET,
-                    time_in_force=tif,
+                    time_in_force=tif, client_order_id=client_order_id,
                 )
             order = self.client.submit_order(req)
             return AlpacaOrderResult(
@@ -374,12 +447,13 @@ class AlpacaClient:
             logger.error(f"search_assets failed: {e}")
             return []
 
-    async def place_option_order(self, contract_symbol: str, qty: int, side: str,
-                                 position_intent: str = "buy_to_open",
-                                 order_type: str = "market",
-                                 limit_price: float | None = None,
-                                 order_class: str = "simple",
-                                 legs: list[dict] | None = None) -> AlpacaOrderResult:
+    async def _submit_option(self, contract_symbol: str, qty: int, side: str,
+                             position_intent: str = "buy_to_open",
+                             order_type: str = "market",
+                             limit_price: float | None = None,
+                             order_class: str = "simple",
+                             legs: list[dict] | None = None,
+                             client_order_id: str | None = None) -> AlpacaOrderResult:
         """Place an options order (single contract or multi-leg spread)."""
         if not self.is_configured():
             return AlpacaOrderResult(
@@ -387,6 +461,7 @@ class AlpacaClient:
                 filled_qty=qty, filled_avg_price=0.0, status="simulated", raw={},
                 http_status=200,
             )
+        self._live_guard()
         try:
             from alpaca.trading.requests import (MarketOrderRequest, LimitOrderRequest,
                                                  OrderRequest, OptionLegRequest)
@@ -400,6 +475,7 @@ class AlpacaClient:
             common = dict(
                 qty=qty, side=side_enum, time_in_force=TimeInForce.DAY,
                 position_intent=pi, order_class=OrderClass(oc_raw),
+                client_order_id=client_order_id,
             )
             if oc_raw == "simple":
                 if order_type == "limit" and limit_price is not None:
@@ -466,21 +542,21 @@ class AlpacaClient:
                             symbol=sole_symbol, limit_price=limit_price,
                             qty=sole_qty, side=sole_side, time_in_force=TimeInForce.DAY,
                             position_intent=PositionIntent(sole.get("position_intent", position_intent)),
-                            order_class=OrderClass.SIMPLE,
+                            order_class=OrderClass.SIMPLE, client_order_id=client_order_id,
                         )
                     else:
                         req = MarketOrderRequest(
                             symbol=sole_symbol,
                             qty=sole_qty, side=sole_side, time_in_force=TimeInForce.DAY,
                             position_intent=PositionIntent(sole.get("position_intent", position_intent)),
-                            order_class=OrderClass.SIMPLE,
+                            order_class=OrderClass.SIMPLE, client_order_id=client_order_id,
                         )
                 else:
                     mleg_common = dict(
                         symbol=None,  # alpaca-py: symbol must NOT be set for MLEG orders
                         qty=qty, side=side_enum, time_in_force=TimeInForce.DAY,
                         order_class=OrderClass.MLEG, legs=leg_objs or None,
-                        position_intent=pi,
+                        position_intent=pi, client_order_id=client_order_id,
                     )
                     if order_type == "limit" and limit_price is not None:
                         req = LimitOrderRequest(

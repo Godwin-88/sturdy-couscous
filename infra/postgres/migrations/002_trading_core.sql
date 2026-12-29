@@ -140,3 +140,10 @@ CREATE TABLE IF NOT EXISTS reconciliation_runs (
     halted      BOOLEAN NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Store for the EvidenceChain (hash-chained decision ledger): key -> JSON.
+CREATE TABLE IF NOT EXISTS evidence_store (
+    key         TEXT PRIMARY KEY,
+    value       JSONB NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
