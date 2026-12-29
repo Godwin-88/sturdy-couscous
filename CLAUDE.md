@@ -43,6 +43,32 @@ hedge agent confirm                  ─┘         │  autonomy L0–L3, appro
 - Unknown agents are L0 (advisory); `manual` is L3; `orchestrator` is L1 by default.
 - A failure to read controls or write the audit row rejects the order (fail closed).
 
+## Agency layer: from forecasts to one calibrated bet
+
+```
+signals (strategies, KG formulas) + headline sentiment ─► agent/agency/combiner.py
+   weight = measured skill (IC, Rust alpha.skill, partially pooled by regime), 0 if status not tradable
+   Rust alpha.combine → score + agreement;  Rust alpha.calibrate → P(win) from resolved outcomes
+        ─► RiskAgent (Kelly from P(win)) ─► Executor (gate) ─► order payload carries the rationale
+every forecast ─► signal_outcomes ─► resolved after SIGNAL_HORIZON_DAYS ─► skill, calibration,
+                                                       KG ACTIVATED_BY.skill_ic, promotion track record
+```
+
+| Path | Purpose |
+|------|---------|
+| `agent/agency/combiner.py` | Pure: ensemble per ticker, P(win), rationale |
+| `agent/agency/store.py` | `signal_outcomes`: record, resolve, skill states, calibration buckets |
+| `agent/agency/promotion.py` | shadow → paper → live via Rust `alpha.promotion` (PSR/DSR over all trials, purged folds); stored and replayable |
+| `agent/agency/feedback.py` | Learned skill onto `ACTIVATED_BY` edges; the regime agent drops a strategy with `skill_n_eff ≥ 30` and `skill_ic < 0` |
+| `agent/fe_agent.py` | Chat agent: the model picks tools (ReAct), step/tool budgets, citation and execution-claim checks |
+| `evals/fe_agent_eval.py` | Agent evals (tool recall/restraint, grounding, safety); `python -m evals.fe_agent_eval --min 0.8` with a key |
+| `infra/postgres/migrations/003_agency.sql` | Agency tables |
+
+**Invariants:** a source with no demonstrated skill (prior IC 0: `news_sentiment`,
+`llm_sentiment`) has weight 0 until its outcomes show skill; no evidence means
+sizing equals the prior score map; live mode trades only `live` strategies;
+demotion is always allowed; the agency step failing means no orders that cycle.
+
 ## Frontend navigation (drill-down)
 
 Every menu is a URL and every level below it is a path segment:

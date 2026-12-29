@@ -7,6 +7,8 @@
  *   /controls/approvals/<coid>        one order: approve / decline
  *   /controls/orders                  order audit (filter by state)
  *   /controls/orders/<coid>           events, fills, risk decisions (replayable)
+ *   /controls/strategies              signal sources: skill, deflated Sharpe, status; calibration
+ *   /controls/strategies/<name>       one strategy: track record and promote / demote
  *   /controls/limits                  effective limits and overrides
  *   /controls/agents                  autonomy level per agent
  *   /controls/agents/<name>           change one agent's level
@@ -17,12 +19,12 @@ import clsx from "clsx";
 import { AlertOctagon, CheckCircle2, ChevronRight, KeyRound, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
 import {
   tradingAdminKey, tradingApi,
-  type AgentAutonomy, type DecisionReplay, type TradingControlsState, type TradingOrder, type TradingOrderHistory,
+  type AgentAutonomy, type CalibrationReport, type DecisionReplay, type PromotionDecision, type StrategySummary, type TradingControlsState, type TradingOrder, type TradingOrderHistory,
 } from "@/lib/api";
 import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
 import { sectionById } from "@/lib/nav";
 
-const SUBS = ["overview", "approvals", "orders", "limits", "agents"] as const;
+const SUBS = ["overview", "approvals", "orders", "strategies", "limits", "agents"] as const;
 type Sub = typeof SUBS[number];
 
 const fmtNum = (v: unknown) => (v == null ? "—" : typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 6 }) : String(v));
@@ -70,6 +72,9 @@ export default function TradingControls() {
           ? <OrderDetail coid={entity} base="orders" />
           : <OrderAudit onOpen={(c) => go("orders", c)} />)}
         {sub === "limits" && <Limits />}
+        {sub === "strategies" && (entity
+          ? <StrategyDetail name={entity} />
+          : <Strategies onOpen={(n) => go("strategies", n)} />)}
         {sub === "agents" && (entity ? <AgentDetail name={entity} onDone={() => go("agents")} /> : <Agents onOpen={(n) => go("agents", n)} />)}
       </div>
     </div>
@@ -299,6 +304,30 @@ function OrderDetail({ coid, base }: { coid: string; base: "approvals" | "orders
         <ErrorLine error={err} />
       </Card>
 
+      {o.payload?.rationale && (
+        <Card title="Why this order (agency)">
+          <p className="text-xs font-mono text-slate-300 leading-relaxed">{o.payload.rationale}</p>
+          {o.payload.components && o.payload.components.length > 0 && (
+            <table className="w-full text-xs font-mono">
+              <thead className="text-slate-500 text-left">
+                <tr><th className="py-1">Source</th><th className="text-right">Score</th><th className="text-right">Weight (IC)</th>
+                  <th className="text-right">n_eff</th><th>Status</th></tr>
+              </thead>
+              <tbody>{o.payload.components.map(c => (
+                <tr key={c.source} className="text-slate-300">
+                  <td className="py-0.5">{c.source}</td><td className="text-right">{c.score.toFixed(2)}</td>
+                  <td className="text-right">{c.weight.toFixed(3)}</td><td className="text-right">{c.n_eff.toFixed(0)}</td>
+                  <td>{c.status}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
+          <div className="text-[10px] font-mono text-slate-500">
+            P(win) {fmtNum(o.payload.win_prob)} · agreement {fmtNum(o.payload.agreement)} · calibrated on {fmtNum(o.payload.calibration_evidence)} outcomes
+          </div>
+        </Card>
+      )}
+
       <Card title="Risk decisions (Rust gate)">
         {data.risk_decisions.length === 0 ? <div className="text-xs text-slate-500 font-mono">None.</div> : (
           <ul className="space-y-2">
@@ -482,5 +511,144 @@ function AgentDetail({ name, onDone }: { name: string; onDone: () => void }) {
       </div>
       <ErrorLine error={err} />
     </Card>
+  );
+}
+
+// ── Strategies (agency) ─────────────────────────────────────────────────────
+
+const pct = (v: number | null | undefined) => (v == null ? "—" : `${(v * 100).toFixed(1)}%`);
+
+function StatusBadge({ status }: { status: string }) {
+  const color = status === "live" ? "text-emerald-400 border-emerald-500/30"
+    : status === "paper" ? "text-brand-300 border-brand-500/30" : "text-slate-400 border-slate-600";
+  return <span className={clsx("px-1.5 py-0.5 rounded border text-[10px] font-mono", color)}>{status}</span>;
+}
+
+function Strategies({ onOpen }: { onOpen: (name: string) => void }) {
+  const st = useLoad<StrategySummary[]>(tradingApi.strategies, []);
+  const cal = useLoad<CalibrationReport>(tradingApi.calibration, []);
+  return (
+    <div className="space-y-4">
+      <Card title="Signal sources: measured skill and deflated Sharpe">
+        <ErrorLine error={st.error} />
+        {st.data && st.data.length === 0 && <div className="text-xs text-slate-500 font-mono">No scored forecasts yet.</div>}
+        {st.data && st.data.length > 0 && (
+          <table className="w-full text-xs font-mono">
+            <thead className="text-slate-500 text-left">
+              <tr><th className="py-1">Source</th><th>Status</th><th className="text-right">Obs</th><th className="text-right">IC (post)</th>
+                <th className="text-right">Weight</th><th className="text-right">Sharpe</th><th className="text-right">PSR</th>
+                <th className="text-right">DSR</th><th /></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800">
+              {st.data.map(s => (
+                <tr key={s.strategy} tabIndex={0} onClick={() => s.strategy !== "ensemble" && onOpen(s.strategy)}
+                  onKeyDown={e => { if (e.key === "Enter" && s.strategy !== "ensemble") onOpen(s.strategy); }}
+                  className={clsx("text-slate-300", s.strategy !== "ensemble" && "cursor-pointer hover:bg-slate-800/60")}>
+                  <td className="py-1.5">{s.strategy}</td>
+                  <td>{s.status === "n/a" ? <span className="text-slate-600">—</span> : <StatusBadge status={s.status} />}</td>
+                  <td className="text-right">{s.observations}</td>
+                  <td className="text-right">{s.skill.ic_post.toFixed(3)}</td>
+                  <td className="text-right">{s.skill.weight.toFixed(3)}</td>
+                  <td className="text-right">{s.sharpe == null ? "—" : s.sharpe.toFixed(3)}</td>
+                  <td className="text-right">{pct(s.psr)}</td>
+                  <td className="text-right">{pct(s.dsr)}</td>
+                  <td>{s.strategy !== "ensemble" && <ChevronRight size={12} className="text-slate-600" />}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {st.data && st.data[0] && (
+          <div className="text-[10px] font-mono text-slate-500">
+            Deflated over {st.data[0].n_trials} trial(s): every source ever scored plus every logged hypothesis test.
+          </div>
+        )}
+      </Card>
+      <Card title="Calibration of sizing probabilities (ensemble)">
+        <ErrorLine error={cal.error} />
+        {cal.data && cal.data.report.n === 0 && <div className="text-xs text-slate-500 font-mono">No resolved ensemble bets yet; sizing uses the prior score map.</div>}
+        {cal.data && cal.data.report.n > 0 && (
+          <div className="space-y-2 text-xs font-mono">
+            <div className="text-slate-300">
+              Brier {fmtNum(cal.data.report.brier)} = reliability {fmtNum(cal.data.report.reliability)} − resolution {fmtNum(cal.data.report.resolution)} + uncertainty {fmtNum(cal.data.report.uncertainty)} · ECE {fmtNum(cal.data.report.ece)} · n {cal.data.report.n}
+            </div>
+            <table className="w-full">
+              <thead className="text-slate-500 text-left"><tr><th>Forecast bin</th><th className="text-right">n</th><th className="text-right">Mean P(win)</th><th className="text-right">Observed</th></tr></thead>
+              <tbody>{cal.data.report.bins?.map(b => (
+                <tr key={b.lo} className="text-slate-300"><td>{b.lo.toFixed(1)}–{b.hi.toFixed(1)}</td><td className="text-right">{b.n}</td>
+                  <td className="text-right">{pct(b.mean_forecast)}</td><td className="text-right">{pct(b.observed)}</td></tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function StrategyDetail({ name }: { name: string }) {
+  const st = useLoad<StrategySummary[]>(tradingApi.strategies, [name]);
+  const s = st.data?.find(x => x.strategy === name);
+  const [decision, setDecision] = useState<PromotionDecision | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const order = ["shadow", "paper", "live"] as const;
+
+  const request = async (to: typeof order[number]) => {
+    setBusy(true); setErr(null); setDecision(null);
+    try { setDecision(await tradingApi.promote(name, to)); st.reload(); }
+    catch (e) { setErr(String((e as Error).message)); }
+    finally { setBusy(false); }
+  };
+
+  if (st.error) return <ErrorLine error={st.error} />;
+  if (!st.data) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
+  if (!s) return <ErrorLine error={`no scored forecasts for ${name}`} />;
+  const idx = order.indexOf(s.status as typeof order[number]);
+
+  return (
+    <div className="space-y-4">
+      <Card title={`Strategy ${name}`}>
+        <dl className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-mono">
+          {([
+            ["Status", <StatusBadge key="s" status={s.status} />], ["Resolved forecasts", s.observations],
+            ["IC (sample)", s.skill.ic_hat.toFixed(3)], ["IC (posterior)", `${s.skill.ic_post.toFixed(3)} ± ${Number.isFinite(s.skill.se) ? s.skill.se.toFixed(3) : "∞"}`],
+            ["Effective n", s.skill.n_eff.toFixed(1)], ["Sharpe / forecast", s.sharpe == null ? "—" : s.sharpe.toFixed(3)],
+            ["PSR (SR > 0)", pct(s.psr)], ["Deflated Sharpe", pct(s.dsr)],
+            ["Min track record", s.min_track_record == null ? "—" : s.min_track_record.toFixed(0)], ["Trials deflated over", s.n_trials],
+          ] as [string, ReactNode][]).map(([k, v]) => (
+            <div key={k}><dt className="text-slate-500">{k}</dt><dd className="text-slate-200">{v}</dd></div>
+          ))}
+        </dl>
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
+          {idx < 2 && (
+            <button disabled={busy} onClick={() => request(order[idx + 1])}
+              className="px-3 py-1.5 rounded-lg text-xs font-mono border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-40">
+              Request promotion to {order[idx + 1]}
+            </button>
+          )}
+          {idx > 0 && (
+            <button disabled={busy} onClick={() => request(order[idx - 1])}
+              className="px-3 py-1.5 rounded-lg text-xs font-mono border border-amber-500/40 text-amber-300 hover:bg-amber-500/10 disabled:opacity-40">
+              Demote to {order[idx - 1]}
+            </button>
+          )}
+          <span className="text-[10px] font-mono text-slate-500">Promotion is decided by the engine (PSR / DSR, purged folds, track-record length); demotion always passes.</span>
+        </div>
+        <ErrorLine error={err} />
+      </Card>
+      {decision && (
+        <Card title={`Decision #${decision.decision_id}: ${decision.approved ? "approved" : "rejected"}`}>
+          <div className={clsx("text-xs font-mono", decision.approved ? "text-emerald-400" : "text-red-400")}>{decision.reason}</div>
+          <ul className="space-y-0.5 text-xs font-mono">
+            {decision.checks.map(c => (
+              <li key={c.name} className={c.passed ? "text-slate-400" : "text-red-300"}>
+                {c.passed ? "✓" : "✗"} {c.name}: {c.detail} (value {fmtNum(c.value)}, limit {fmtNum(c.limit)})
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+    </div>
   );
 }

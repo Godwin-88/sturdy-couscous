@@ -63,7 +63,9 @@ class ExecutionAgent:
                 client_order_id=oms.client_order_id(cycle, ticker, n),
                 sector=order.get("sector"),
                 meta={k: order.get(k) for k in ("strategy", "score", "kelly_fraction", "var_contribution",
-                                                "kraken_pair") if order.get(k) is not None},
+                                                "kraken_pair", "win_prob", "agreement", "rationale",
+                                                "components", "calibration_evidence", "regime")
+                      if order.get(k) is not None},
             )
             res = await self.executor.submit(intent, returns_history=returns_history)
             logger.info(f"{res.client_order_id}: {res.state} ({res.reason or 'ok'})")

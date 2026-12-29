@@ -1,13 +1,20 @@
 """
 Signal Agent
 Generates trading signals from active strategies.
-Queries graph for formulas, runs quant models, fuses with LLM sentiment.
+Queries graph for formulas and runs quant models. Each strategy's score is
+its own forecast; combining it with other sources (KG formulas, headline
+sentiment) happens in agent/agency/combiner.py, weighted by measured skill.
+
+The former 30% "LLM sentiment" term asked the model for a number given only
+the regime and strategy name: no prices, no news, no date. It carried no
+information about the market, so it is gone; grounded sentiment (scored
+headlines from NewsAgent) enters the ensemble as its own source and earns
+weight only through its track record.
 """
 
 import os
 from typing import Any
 
-import httpx
 import numpy as np
 import pandas as pd
 from alpaca_data import provider
@@ -15,9 +22,7 @@ from arch import arch_model
 from common.graph import get_db
 from loguru import logger
 
-LLM_URL = os.getenv("GROQ_BASE_URL", os.getenv("FEATHERLESS_BASE_URL", "https://api.groq.com/openai/v1"))
-LLM_KEY = os.getenv("GROQ_API_KEY", os.getenv("FEATHERLESS_API_KEY", ""))
-LLM_MODEL = os.getenv("GROQ_MODEL", os.getenv("FEATHERLESS_MODEL", "llama-3.3-70b-versatile"))
+ENTRY_THRESHOLD = float(os.getenv("FUSION_THRESHOLD", os.getenv("SELL_THRESHOLD", "0.2")))
 
 # xStocks available on Kraken — extend as needed
 TICKER_MAP = {
@@ -49,10 +54,7 @@ class SignalAgent:
             try:
                 formula = self._get_strategy_formula(strategy["name"])
                 quant   = self._compute_quant_signal(strategy, prices, formula)
-                sentiment = await self._get_sentiment(strategy["name"], regime)
-
-                # Weighted fusion: 70% quant, 30% LLM sentiment
-                fused_score = 0.70 * quant["score"] + 0.30 * sentiment["score"]
+                score   = float(np.clip(quant["score"], -1.0, 1.0))
 
                 # Pull CONTRADICTED_BY edges — if contradicted, block signal
                 contradictions = self._check_contradictions(strategy["name"])
@@ -64,15 +66,17 @@ class SignalAgent:
                 signal = {
                     "strategy":         strategy["name"],
                     "ticker":           quant["ticker"],
-                    "direction":        "sell" if fused_score < -0.2 else
-                                        "buy"  if fused_score > 0.2 else "hold",
-                    "score":            fused_score,
+                    "direction":        "sell" if score < -ENTRY_THRESHOLD else
+                                        "buy"  if score > ENTRY_THRESHOLD else "hold",
+                    "score":            score,
                     "quant_score":      quant["score"],
-                    "sentiment_score":  sentiment["score"],
+                    "sentiment_score":  0.0,
                     "graph_path":       formula.get("graph_path", []),
                     "regime":           regime,
                 }
-                if signal["direction"] != "hold":
+                # Weak scores are kept: they are forecasts too, and the ensemble
+                # and the skill tracker need them (no bet is decided here).
+                if score != 0.0:
                     signals.append(signal)
 
             except Exception as e:
@@ -301,39 +305,3 @@ class SignalAgent:
             "score":  score,
             "reasoning": f"Momentum 12-1 on {ticker}: {mom_12_1:.1%}"
         }
-
-    # ── LLM sentiment (Groq primary, Featherless fallback) ───────────────────
-    async def _get_sentiment(self, strategy_name: str, regime: str) -> dict:
-        if not LLM_KEY:
-            return {"score": 0.0, "reasoning": "LLM key not set"}
-        prompt = (
-            f"Current market regime: {regime}. "
-            f"Active trading strategy: {strategy_name}. "
-            "Given current macroeconomic conditions, provide a sentiment score "
-            "from -1.0 (strongly bearish, reduce exposure) to +1.0 "
-            "(strongly bullish, increase exposure). "
-            "Reply with a single float only, no explanation."
-        )
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                r = await client.post(
-                    f"{LLM_URL}/chat/completions",
-                    json={
-                        "model": LLM_MODEL,
-                        "messages": [{"role": "user", "content": prompt}],
-                        "max_tokens": 8,
-                        "temperature": 0.1,
-                    },
-                    headers={"Authorization": f"Bearer {LLM_KEY}"},
-                )
-                payload = r.json()
-                choices = payload.get("choices") if isinstance(payload, dict) else None
-                if not choices:
-                    msg = payload.get("error", {}).get("message") if isinstance(payload, dict) else ""
-                    raise ValueError(f"no choices in LLM response: {msg or payload}")
-                raw = choices[0]["message"]["content"].strip()
-                score = float(raw)
-                return {"score": float(np.clip(score, -1, 1)), "reasoning": raw}
-        except Exception as e:
-            logger.warning(f"LLM sentiment error: {e}")
-            return {"score": 0.0, "reasoning": f"error: {e}"}

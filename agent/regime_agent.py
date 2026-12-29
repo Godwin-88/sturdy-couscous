@@ -16,6 +16,8 @@ Design notes (logic-correction pass):
 """
 from __future__ import annotations
 
+import os
+
 from typing import Any
 
 import numpy as np
@@ -279,10 +281,17 @@ class RegimeAgent:
         return float(np.clip(0.35 + self._persistence_days * 0.05, 0.0, 1.0))
 
     def _query_active_strategies(self, regime: str) -> list:
+        # A strategy is dropped from a regime once the learned skill on its
+        # ACTIVATED_BY edge (agent/agency/feedback.py) shows, with enough
+        # evidence, that it loses money there.
+        min_n = float(os.getenv("AGENCY_KG_MIN_N_EFF", "30"))
         query = f"""
-        MATCH (r:Regime {{name: '{regime}'}})<-[:ACTIVATED_BY]-(s:Strategy)
+        MATCH (r:Regime {{name: '{regime}'}})<-[e:ACTIVATED_BY]-(s:Strategy)
         WHERE s.status = 'active'
+          AND NOT (coalesce(e.skill_n_eff, 0) >= {min_n} AND coalesce(e.skill_ic, 0) < 0)
         RETURN s.name AS name,
+               e.skill_ic AS skill_ic,
+               e.skill_n_eff AS skill_n_eff,
                s.strategy_type AS type,
                s.signal_method AS signal_method,
                s.param_sell_threshold AS sell_threshold,

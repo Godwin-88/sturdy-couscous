@@ -4,7 +4,7 @@ Validates signals, sizes positions (half-Kelly), checks VaR, enforces
 concentration limits, and returns only risk-approved orders.
 """
 
-from common.schema_validator import validate_order
+from common.schema_validator import get_order_schema, validate_order
 
 import os
 from typing import Any
@@ -53,6 +53,12 @@ def _quant():
             raise
         from trading import quant
     return quant
+
+
+def order_contract(order: dict) -> dict:
+    """The approved-order schema's own fields of an order dict."""
+    props = get_order_schema().get("properties", {})
+    return {k: order[k] for k in props if k in order}
 
 
 class RiskAgent:
@@ -148,7 +154,11 @@ class RiskAgent:
                 "mode": os.getenv("KRAKEN_TRADING_MODE", "paper"),
             }
             try:
-                validate_order(order)
+                # Validate the approved-order contract itself. The order dict also
+                # carries the signal's fields (strategy, score, rationale, ...) for
+                # the executor and audit; validating the whole dict against a
+                # schema with additionalProperties=false rejected every order.
+                validate_order(order_contract(order))
             except ValueError:
                 self._write_shadow(cycle_id, sig, {"action": "reject", "reason": "schema_validation"}, nav)
                 continue
@@ -239,15 +249,19 @@ class RiskAgent:
     # ── Kelly criterion ───────────────────────────────────────────────────────
     def _kelly_fraction(self, signal: dict) -> float:
         """
-        Half-Kelly from the Rust engine: the score (clipped to [-1, 1]) maps the
-        win probability from breakeven 1/(1+b) at 0 (no edge, no bet) to 0.75 at
-        ±1; odds b = 1.5, f* = (p·b − (1 − p)) / b, halved, scaled by the KG
-        `risk_weight` (single source of truth in Neo4j) and capped at 1.
+        Half-Kelly from the Rust engine. With a calibrated `win_prob` (ensemble
+        signals, agent/agency) Kelly uses it directly; otherwise the score
+        (clipped to [-1, 1]) maps the win probability from breakeven 1/(1+b) at
+        0 (no edge, no bet) to 0.75 at ±1. Odds b = 1.5, f* = (p(1+b) − 1)/b,
+        halved, scaled by the KG `risk_weight` and capped at 1.
         """
         rw = signal.get("risk_weight")
         rw = float(rw) if isinstance(rw, (int, float)) else None
+        wp = signal.get("win_prob")
+        wp = float(wp) if isinstance(wp, (int, float)) else None
         sized = _quant().size_position(float(signal.get("score") or 0.0), nav=1.0, price=1.0,
-                                       risk_weight=rw, max_position_pct=1.0, min_quantity=0.0)
+                                       risk_weight=rw, max_position_pct=1.0, min_quantity=0.0,
+                                       win_prob=wp)
         return sized.kelly_fraction
 
     # ── Correlation breakdown ────────────────────────────────────────────────

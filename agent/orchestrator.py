@@ -101,6 +101,7 @@ class Orchestrator:
         self.portfolio_peak  = 0.0
         self.halted          = False
         self._tick           = 0
+        self._last_news: dict = {}   # NewsAgent runs every NEWS_EVERY ticks; reuse between runs
 
     async def _get_portfolio_state(self) -> dict:
         """Read portfolio state from PostgreSQL (simplified, no RiskAgent dependency)."""
@@ -254,23 +255,12 @@ class Orchestrator:
                 active_strategies=regime_result["active_strategies"]
             )
 
-            # Merge KG formula signals into the main signal list
+            # Merge KG formula signals into the main signal list. Each signal is
+            # one source's forecast; nothing is sized from it directly.
             signals = signals + kg_signals
-
-            # Schema v1 injection: stamp every signal with canonical fields
             signals = self._inject_schema_v1(signals, cycle_id, timestamp)
-
-            # Apply news sentiment boost/penalty to overlapping tickers
-            if news_result.get("ticker_sentiment"):
-                signals = self._apply_news_overlay(signals, news_result["ticker_sentiment"])
-
-            # Apply pre-event size reduction if macro event is imminent
-            if macro_result.get("pre_event_signals"):
-                signals = self._apply_macro_overlay(signals, macro_result["pre_event_signals"])
-
-            # Schema v1 injection (final): stamp canonical fields before publishing
-            signals = self._inject_schema_v1(signals, cycle_id, timestamp)
-
+            if news_result.get("ticker_sentiment") is not None:
+                self._last_news = news_result
             audit["signals"] = signals
             audit["steps"].append({"agent": "SignalAgent", "status": "ok",
                                    "signal_count": len(signals)})
@@ -283,15 +273,37 @@ class Orchestrator:
             # Publish signals on the Redis feed (UI / downstream consumers)
             publish_task = asyncio.create_task(self._publish_signals(signals, cycle_id))
 
+            # ── Step 3b: Agency — score past forecasts, weigh sources by skill,
+            # one calibrated bet per instrument (agent/agency, Rust alpha layer).
+            # Fail closed: if the agency store is unavailable nothing is sized.
+            ensemble: list[dict] = []
+            try:
+                ensemble, agency_audit = await asyncio.to_thread(
+                    self._agency_step, signals, regime, regime_result, cycle_id
+                )
+                audit["agency"] = agency_audit
+                audit["steps"].append({"agent": "Agency", "status": "ok", **agency_audit})
+            except Exception as e:
+                logger.exception(f"Agency step failed, no orders this cycle: {e}")
+                audit["steps"].append({"agent": "Agency", "status": "error", "error": str(e)})
+
+            # Imminent macro events cut size (a risk weight, not a score change).
+            if macro_result.get("pre_event_signals"):
+                ensemble = self._apply_macro_overlay(ensemble, macro_result["pre_event_signals"])
+            audit["ensemble"] = [{k: e.get(k) for k in ("ticker", "score", "direction", "win_prob",
+                                                       "agreement", "rationale", "risk_weight")}
+                                 for e in ensemble]
+            tradable = [e for e in ensemble if e.get("direction") in ("buy", "sell")]
+
             # ── Step 4: Risk sizing (Python + Rust quant_engine) ──────────────
             from risk_agent import RiskAgent
             risk_agent = RiskAgent()
-            approved_orders = await risk_agent.run(signals=signals, cycle_id=cycle_id)
+            approved_orders = await risk_agent.run(signals=tradable, cycle_id=cycle_id)
             audit["sized_orders"] = approved_orders
             audit["steps"].append({"agent": "RiskAgent", "status": "ok",
                                    "approved": len(approved_orders),
-                                   "rejected": len(signals) - len(approved_orders)})
-            logger.info(f"Risk sizing: {len(approved_orders)}/{len(signals)} signals sized")
+                                   "rejected": len(tradable) - len(approved_orders)})
+            logger.info(f"Risk sizing: {len(approved_orders)}/{len(tradable)} ensemble signals sized")
 
             # Persist cycle status for the /agent/status API endpoint
             await self._write_status(
@@ -462,49 +474,79 @@ class Orchestrator:
 
     # ── Signal overlay helpers ─────────────────────────────────────────────────
 
-    def _apply_news_overlay(
-        self, signals: list[dict], ticker_sentiment: dict[str, float]
-    ) -> list[dict]:
-        """Boost or penalise signal scores based on news sentiment alignment."""
-        out = []
-        for sig in signals:
-            tk   = sig.get("ticker", "")
-            sent = ticker_sentiment.get(tk, 0.0)
-            if sent == 0.0:
-                out.append(sig)
-                continue
-            direction_sign = 1 if sig.get("direction") == "long" else -1
-            # Aligned sentiment amplifies; opposing sentiment dampens
-            alignment = sent * direction_sign
-            boost     = round(alignment * 0.20, 3)   # up to ±20% adjustment
-            new_sig   = dict(sig)
-            new_sig["signal_score"] = round(
-                max(-1.0, min(1.0, sig.get("signal_score", 0.0) + boost)), 3
-            )
-            new_sig["news_sentiment"] = round(sent, 3)
-            out.append(new_sig)
-        return out
-
     def _apply_macro_overlay(
         self, signals: list[dict], pre_event_signals: dict[str, float]
     ) -> list[dict]:
-        """Reduce position sizing for signals exposed to imminent macro events."""
+        """Cut position size ahead of imminent macro events.
+
+        The most restrictive modifier m ∈ (−1, 0) scales each signal's risk
+        weight by (1 + m); Kelly sizing multiplies the fraction by it. (The old
+        overlay edited a `signal_score` field the sizer never read.)
+        """
         if not pre_event_signals:
             return signals
-        # Take most restrictive modifier across all pre-event concepts
-        max_reduction = min(pre_event_signals.values())   # most negative value
-        if max_reduction >= 0:
+        max_reduction = min(pre_event_signals.values())
+        if not (-1.0 < max_reduction < 0):
             return signals
         out = []
         for sig in signals:
             new_sig = dict(sig)
-            new_sig["signal_score"] = round(
-                sig.get("signal_score", 0.0) * (1 + max_reduction), 3
-            )
+            rw = sig.get("risk_weight")
+            base = float(rw) if isinstance(rw, (int, float)) and 0 < rw <= 1 else 1.0
+            new_sig["risk_weight"] = round(base * (1 + max_reduction), 6)
             new_sig["macro_reduction"] = round(max_reduction, 3)
             out.append(new_sig)
-        logger.info(f"MacroOverlay: applied {max_reduction:.0%} size reduction")
+        logger.info(f"MacroOverlay: {max_reduction:.0%} size reduction")
         return out
+
+    def _agency_step(self, signals: list[dict], regime: str, regime_result: dict,
+                     cycle_id: str) -> tuple[list[dict], dict]:
+        """Resolve due forecasts, weigh sources by skill, build the ensemble, record it."""
+        try:
+            from agent.agency import combiner, feedback, store
+            from agent.trading.db import connect
+        except ModuleNotFoundError as e:
+            if e.name not in ("agent", "agent.agency", "agent.trading"):
+                raise
+            from agency import combiner, feedback, store
+            from trading.db import connect
+        from datetime import timezone
+
+        now = datetime.now(timezone.utc)
+        tickers = sorted({s["ticker"] for s in signals if s.get("ticker")})
+        prices: dict[str, float] = {}
+
+        def price(tk: str):
+            if tk not in prices:
+                try:
+                    ser = provider.get_close_series(tk, days=10)
+                    prices[tk] = float(ser.dropna().iloc[-1]) if ser is not None and len(ser.dropna()) else None
+                except Exception as exc:
+                    logger.warning(f"Agency price for {tk} unavailable: {exc}")
+                    prices[tk] = None
+            return prices[tk]
+
+        news = (self._last_news or {}).get("ticker_sentiment") or {}
+        sources = {s["strategy"] for s in signals if s.get("strategy")} | {"news_sentiment"}
+        with connect() as conn:
+            resolved = store.resolve_due(conn, now, price)
+            states = store.skill_states(conn, sources, regime)
+            buckets = store.calibration_buckets(conn)
+            statuses = store.statuses(conn)
+        ensemble = combiner.build_ensemble(
+            signals, regime, skill_states=states, calibration_buckets=buckets, statuses=statuses,
+            mode=TRADING_MODE, news_sentiment=news, regime_confidence=regime_result.get("confidence"),
+        )
+        raw = [(c["source"], e["ticker"], c["score"]) for e in ensemble for c in e["components"]]
+        with connect() as conn:
+            recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, price)
+        skills = {src: combiner.skill_for(src, regime, states) for src in sources}
+        kg_written = feedback.write_skills(self.regime_agent.db, regime, skills, now.isoformat())
+        for e in ensemble:
+            logger.info(f"Ensemble {e['ticker']}: {e['rationale']}")
+        return ensemble, {"tickers": len(tickers), "ensemble": len(ensemble), "resolved": resolved,
+                          "recorded": recorded, "kg_skills_written": kg_written,
+                          "calibration_evidence": sum(b["n"] for b in buckets)}
 
     # ── Background cycles ──────────────────────────────────────────────────────
 

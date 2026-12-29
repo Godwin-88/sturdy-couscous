@@ -369,3 +369,4 @@ CREATE TABLE IF NOT EXISTS user_risk_prefs (
 
 -- ── Trading core (gate, orders, controls) ───────────────────────────────
 \ir migrations/002_trading_core.sql
+\ir migrations/003_agency.sql

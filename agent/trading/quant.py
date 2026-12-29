@@ -12,6 +12,7 @@ from typing import Mapping, Optional, Sequence
 
 try:
     from quant_engine import pricing as _pricing
+    from quant_engine import alpha  # noqa: F401  (re-exported: forecast combination, skill, calibration)
     from quant_engine.risk import gateway
 except ImportError as exc:  # pragma: no cover - exercised only when missing
     raise ImportError(

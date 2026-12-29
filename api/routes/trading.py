@@ -172,3 +172,52 @@ def replay(decision_id: int):
 @router.get("/limits/defaults")
 def default_limits():
     return gateway.default_limits()
+
+
+# ── Agency: strategy status, promotion and calibration ───────────────────────
+
+
+class PromotionReq(BaseModel):
+    requested: str = Field(..., pattern="^(shadow|paper|live)$")
+    thresholds: Optional[Dict[str, Any]] = None
+
+
+@router.get("/strategies")
+def strategies() -> List[Dict[str, Any]]:
+    """Every scored signal source: status, measured skill, track record and deflated Sharpe."""
+    from agent.agency import promotion
+
+    with connect() as conn:
+        return promotion.summary(conn)
+
+
+@router.post("/strategies/{strategy}/promote")
+def promote(strategy: str, req: PromotionReq, who: str = Depends(require_admin)):
+    """Promote or demote a strategy. Promotion must pass the Rust gate (PSR/DSR, purged
+    folds, track record length); demotion is always allowed. Every decision is stored."""
+    from agent.agency import promotion
+
+    if strategy == "ensemble":
+        raise HTTPException(400, "the ensemble is not a strategy")
+    with connect() as conn:
+        return promotion.decide_and_apply(conn, strategy, req.requested, who, req.thresholds)
+
+
+@router.get("/strategies/promotions/{decision_id}/replay")
+def replay_promotion(decision_id: int):
+    from agent.agency import promotion
+
+    with connect() as conn:
+        try:
+            return promotion.replay(conn, decision_id)
+        except KeyError:
+            raise HTTPException(404, "no such promotion decision")
+
+
+@router.get("/calibration")
+def calibration():
+    """How well the sizing probabilities match outcomes: Brier, Murphy decomposition, reliability."""
+    from agent.agency import store
+
+    with connect() as conn:
+        return {"report": store.calibration_report(conn), "buckets": store.calibration_buckets(conn)}

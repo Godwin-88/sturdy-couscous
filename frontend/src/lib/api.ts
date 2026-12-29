@@ -1766,6 +1766,17 @@ export interface TradingOrder {
   avg_fill_price: number | null;
   fees: number;
   reason: string | null;
+  payload?: {
+    strategy?: string;
+    score?: number;
+    win_prob?: number;
+    agreement?: number;
+    rationale?: string;
+    regime?: string;
+    calibration_evidence?: number;
+    components?: { source: string; score: number; weight: number; status: string; ic_post: number; n_eff: number }[];
+    [k: string]: unknown;
+  };
   created_at: string;
   updated_at: string;
   requested_at?: string;
@@ -1824,6 +1835,35 @@ async function adminFetch<T>(path: string, init: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export interface StrategySummary {
+  strategy: string;
+  status: "shadow" | "paper" | "live" | "n/a";
+  observations: number;
+  skill: { ic_hat: number; ic_post: number; n_eff: number; se: number; weight: number; n_obs: number };
+  sharpe: number | null;
+  psr: number | null;
+  dsr: number | null;
+  min_track_record: number | null;
+  n_trials: number;
+}
+
+export interface PromotionDecision {
+  approved: boolean;
+  reason: string;
+  decision_id: number;
+  n_trials: number;
+  observations: number;
+  checks: { name: string; passed: boolean; value: number; limit: number; detail: string }[];
+  psr: number | null;
+  dsr: number | null;
+}
+
+export interface CalibrationReport {
+  report: { n: number; brier?: number; reliability?: number; resolution?: number; uncertainty?: number; ece?: number;
+            bins?: { lo: number; hi: number; n: number; mean_forecast: number; observed: number }[] };
+  buckets: { wins: number; n: number }[];
+}
+
 export const tradingApi = {
   controls: () => apiFetch<TradingControlsState>("/trading/controls"),
   orders: (state?: string, limit = 200) =>
@@ -1844,4 +1884,10 @@ export const tradingApi = {
       method: "PUT", body: JSON.stringify({ level, max_auto_notional, enabled }),
     }),
   reconcile: () => adminFetch<Record<string, unknown>>("/trading/reconcile", { method: "POST" }),
+  strategies: () => apiFetch<StrategySummary[]>("/trading/strategies"),
+  calibration: () => apiFetch<CalibrationReport>("/trading/calibration"),
+  promote: (strategy: string, requested: "shadow" | "paper" | "live") =>
+    adminFetch<PromotionDecision>(`/trading/strategies/${encodeURIComponent(strategy)}/promote`, {
+      method: "POST", body: JSON.stringify({ requested }),
+    }),
 };
