@@ -19,3 +19,8 @@ tqdm==4.66.4
 feedparser==6.0.11         # RSS feed parsing for NewsAgent
 websockets>=13.0           # required by yfinance live module
 jsonschema>=4.0.0          # Schema v1 validation
+
+# Rust pricing & risk engine (Godwin-88/psychic-invention release wheels). CI builds it
+# from a pinned commit instead; see .github/workflows/ci.yml.
+--find-links https://github.com/Godwin-88/psychic-invention/releases/expanded_assets/v0.2.0
+quant_engine==0.2.0

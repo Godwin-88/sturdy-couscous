@@ -58,6 +58,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./infra/postgres/migrations:/docker-entrypoint-initdb.d/migrations:ro
     ports:
       - "5432:5432"
     healthcheck:
@@ -100,7 +101,6 @@ services:
       - ./common:/app/common        # shared graph helper
       - ./tests:/app/tests          # pytest runs inside the container
       - ./schemas:/app/schemas      # JSON schema contracts (signal/order v1)
-      - ./cpp-risk:/app/cpp-risk    # C++ adapters (tests + provenance)
       - ./infra:/app/infra          # infra fixtures (postgres init, prometheus)
       - ./docs:/app/docs            # P8 architecture/parity/runbook docs
       - ./docker-compose.yml:/app/docker-compose.yml
@@ -170,34 +170,6 @@ services:
       start_period: 60s
     restart: unless-stopped
     profiles: ["ibkr"]
-
-  # ── C++ Risk & Execution Engine ─────────────────────────────────────────────
-  risk-engine:
-    build:
-      context: .
-      dockerfile: cpp-risk/Dockerfile
-    container_name: graphalpha-risk-engine
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    env_file: .env
-    environment:
-      POSTGRES_HOST: postgres
-      POSTGRES_DB: ${POSTGRES_DB:-graphalpha}
-      POSTGRES_USER: ${POSTGRES_USER:-graphalpha}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      REDIS_SUBSCRIBE: "1"
-      REDIS_SIGNALS_CHANNEL: "graphalpha:signals:v1"
-      SHADOW_COMPARE: ${SHADOW_MODE:-false}
-      IBKR_HOST: ib-gateway
-      IBKR_PORT: 4002
-      IBKR_CLIENT_ID: ${IBKR_CLIENT_ID:-1}
-    volumes:
-      - ./tests/fixtures:/workspace/tests/fixtures:ro
 
   # ── Monitoring ────────────────────────────────────────────────────────────────
   prometheus:

@@ -124,23 +124,11 @@ graphalpha/
 │   ├── universe.py                 # Asset universe
 │   ├── event_engine.py             # Event-driven simulation
 │   ├── kg_backtest.py              # KG-grounded backtest variant
-│   ├── replay_export.py            # Deterministic replay for C++ parity
+│   ├── replay_export.py            # Deterministic replay
 │   └── cli.py                      # CLI entry point
 │
-├── cpp-risk/                       # C++ risk engine (parity with Python)
-│   ├── src/
-│   │   ├── RiskEngine.cpp          # Core risk calculations
-│   │   ├── kraken_adapter.cpp      # Kraken API (paper + live)
-│   │   ├── ibkr_adapter.cpp        # IBKR API stub
-│   │   ├── execution_engine.cpp    # Order execution
-│   │   ├── PortfolioLoader.cpp     # Portfolio state loader
-│   │   ├── Signal.cpp              # Signal model
-│   │   ├── ApprovedOrder.cpp       # Approved order model
-│   │   ├── Config.cpp              # Configuration
-│   │   ├── audit_log.cpp           # Audit logging
-│   │   └── event_publisher.cpp     # Redis event publishing
-│   ├── include/                    # Headers
-│   └── tests/test_parity.cpp       # Python↔C++ parity tests
+├── agent/trading/                  # Trading core: single pre-trade gate (Rust quant_engine),
+│                                   #   OMS, kill switch, autonomy L0-L3, approvals, reconciliation
 │
 ├── common/                         # Shared Python library
 │   ├── schema_validator.py         # JSON schema validation
@@ -855,14 +843,11 @@ The orchestrator runs every 300 seconds by default. The frontend dashboard updat
 
 ```bash
 make up                  # Build + start all services + load KG
-make up-risk-engine      # Start risk-engine (P5) alongside other services  
-make up-all              # Build + start all services including risk-engine
+make up-all              # Build + start all services
 make down                # Stop and remove containers
 make logs                # Follow API + agent logs
 make logs-agent          # Follow agent worker only
 make test                # Run API tests
-make test-cpp            # Run C++ parity tests
-make build-cpp           # Build C++ risk-engine locally
 make load-graph          # Reload master.cypher into running Memgraph
 make verify-graph        # Print node/edge counts from Memgraph
 make shell-memgraph      # Open mgconsole Cypher shell
