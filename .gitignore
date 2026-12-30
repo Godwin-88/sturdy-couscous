@@ -141,3 +141,7 @@ api/.credentials_key
 # Reference materials (huge, external, never committed)
 REF/
 stellcasp/
+
+# Mount points Docker Compose creates for the nested file mounts in docker-compose.yml (api service)
+api/.env.example
+api/docker-compose.yml
