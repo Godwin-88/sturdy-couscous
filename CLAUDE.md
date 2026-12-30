@@ -12,9 +12,9 @@ second risk implementation.
 ```
 agents (signals, RiskAgent sizing)  ─┐
 UI / API routes (AlpacaClient.place_*)├─► agent/trading/executor.py ─► gate.check (Rust gateway)
-hedge agent confirm                  ─┘         │  autonomy L0–L3, approvals, kill switch
+hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, approvals, kill switch
                                                 ▼
-                                   OMS (Postgres) ─► broker (Simulated / Alpaca / Kraken)
+                  OMS (Postgres) ─► broker (Simulated / Alpaca / Kraken / DreamDEX relay)
                                                 ▲
                                    fills (exactly once) ─► ledger ─► reconciliation
 ```
@@ -28,16 +28,28 @@ hedge agent confirm                  ─┘         │  autonomy L0–L3, appro
 | `agent/trading/controls.py` | Kill switch, versioned risk-limit overrides, agent autonomy levels |
 | `agent/trading/reconcile.py` | Ledger vs broker positions; a break trips the kill switch |
 | `agent/trading/manual.py` | Gated path for `AlpacaClient.place_*` (UI, hedge agent) |
+| `agent/trading/packages.py` | Multi-leg options: one gate decision for the package, one broker order, a row and booked fills per leg |
+| `agent/trading/events.py` | DreamDEX event contracts: `EC:<hash>:U|D` symbols, relay quotes (Trading markets only), `DreamdexBroker` |
+| `agent/trading/external.py` | Admin bookings outside the OMS: `adopt` broker-only positions (transfer), `settle` expiries/resolutions |
+| `agent/trading/monitor.py` | Every cycle: portfolio breaker latches the kill switch; strategy breaker (Bonferroni t-test, net of costs) demotes to shadow |
 | `agent/trading/evidence.py` | EvidenceChain store in Postgres (hash-chained decisions) |
-| `api/routes/trading.py` | `/trading/*`: controls, approvals, orders, reconcile, replay (admin key) |
+| `api/routes/trading.py` | `/trading/*`: controls, approvals, orders, reconcile, replay, `positions/adopt` (dry-run first), `positions/settle` (admin key) |
 | `infra/postgres/migrations/002_trading_core.sql` | Trading tables |
+| `infra/postgres/migrations/004_tier1.sql` | Settlement fills at 0; `signal_outcomes.cost` and `.excluded` (apply by hand to an existing database) |
 
 **Invariants (do not break):**
 - Nothing calls `AlpacaClient._submit_*` or a broker except the executor and the
-  gated multi-leg path in `manual.py`.
-- Known exception: `api/routes/dreamdex.py` `/order` (on-chain prediction-market relay)
-  has its own freeze flag (`DREAMDEX_FROZEN`) and relay-side checks, and does not yet
-  honour the trading kill switch or the gate.
+  gated multi-leg path in `packages.py`. `/dreamdex/order` is an executor venue
+  (`DREAMDEX_FROZEN` still refuses first); `tests/trading_core/test_tier1_execution.py`
+  fails if it bypasses the gate.
+- A held event contract needs a relay quote for every later order: settle resolved
+  markets (`/trading/positions/settle`) or the gate refuses new risk (fail closed).
+- Sizing is Kelly net of costs (`size_with_costs`); track records, promotion and the
+  strategy breaker are net of each prediction's recorded cost; IC and calibration
+  are gross (the sizer charges costs once).
+- A risk screen never draws defaults: `/agent/risk` returns 503 with the reason.
+- Tool output is untrusted data in `fe_agent`: it is enveloped and neutralised,
+  and `prefill_order` needs a user trade request on a ticker the user named.
 - Live trading needs both `ALPACA_LIVE=true` and `TRADING_ALLOW_LIVE=true`.
 - Every decision is stored with its full request and must replay identically.
 - Unknown agents are L0 (advisory); `manual` is L3; `orchestrator` is L1 by default.
@@ -100,8 +112,8 @@ change all three together and run the full suite.
 Env: `TRADING_ADMIN_KEYS` (admin API), `TRADING_HALT_ON_RECON_BREAK` (default true),
 `ALPACA_PAPER_REAL_FILLS`, `OPTION_STYLE` (american), `OPTION_DIVIDEND_YIELD`.
 
-Ten test files under `tests/` fail at import on main (creditgraph / dreamdex / `routes`
-paths); CI lists them as ignored. Fix them rather than adding to that list.
+CI runs every file under `tests/` (`tests/conftest.py` sets the `api/` and `agent/`
+import roots as the Dockerfiles do). Do not add `--ignore`s; fix the test.
 
 ## Quant Engineering Standard (mandatory)
 
