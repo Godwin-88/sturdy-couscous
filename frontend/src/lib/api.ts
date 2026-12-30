@@ -8,7 +8,18 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
   });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} — ${path}`);
+  if (!res.ok) {
+    // Keep the server's reason (FastAPI `detail`) so a screen can say why, not just that it failed.
+    let detail = "";
+    try {
+      const body = await res.json();
+      const d = body?.detail;
+      detail = typeof d === "string" ? d : d ? JSON.stringify(d) : "";
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new Error(`${res.status} ${res.statusText} — ${path}${detail ? `: ${detail}` : ""}`);
+  }
   return res.json() as Promise<T>;
 }
 
@@ -250,6 +261,10 @@ export interface RiskMetrics {
   concentration:      { ticker: string; mkt_val: number; pct_nav: number; direction: string; pnl: number }[];
   n_positions:        number;
   halted:             boolean;
+  halt_reason?:       string | null;
+  daily_loss?:        number;
+  daily_loss_limit?:  number | null;
+  warnings?:          string[];
   exposure_source?:   string;
   option_book?: {
     symbol:      string;

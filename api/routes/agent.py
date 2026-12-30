@@ -20,12 +20,12 @@ def _redis():
 
 
 def _conn():
-    return psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "postgres"),
-        dbname=os.getenv("POSTGRES_DB", "graphalpha"),
-        user=os.getenv("POSTGRES_USER", "graphalpha"),
-        password=os.getenv("POSTGRES_PASSWORD", ""),
-    )
+    """The trading ledger's database (DATABASE_URL, else POSTGRES_*), the one the gate reads."""
+    try:
+        from agent.trading.db import dsn
+    except ModuleNotFoundError:
+        from trading.db import dsn
+    return psycopg2.connect(dsn(), connect_timeout=int(os.getenv("POSTGRES_CONNECT_TIMEOUT", "5")))
 
 
 @router.get("/status")
@@ -58,13 +58,13 @@ def agent_risk():
     ``portfolio_state`` table when Alpaca is unconfigured, and finally to
     ``INITIAL_CAPITAL_USD`` if both sources are missing.
     """
-    r = _redis()
-    raw_status = r.get("graphalpha:agent_status")
-    status = json.loads(raw_status) if raw_status else {}
-
-    # Pull positions and portfolio from Postgres
+    # Pull positions and portfolio from Postgres. The risk screen fails
+    # closed: without the ledger there is nothing true to show, so say so
+    # (503) instead of drawing default numbers.
     positions = []
-    portfolio = {"nav": 10000, "cash": 10000, "drawdown_pct": 0.0, "halted": False}
+    portfolio = {"nav": 0.0, "cash": 0.0, "halted": False}
+    controls_state = {"kill_switch": False, "reason": None, "peak": None, "dd_limit": None,
+                      "dl_limit": None, "day_start": None}
     try:
         with _conn() as conn:
             with conn.cursor() as cur:
@@ -82,23 +82,38 @@ def agent_risk():
                 ]
 
                 cur.execute("""
-                    SELECT cash_balance, nav, drawdown_pct, halted
+                    SELECT cash_balance, nav, halted
                     FROM portfolio_state ORDER BY id DESC LIMIT 1
                 """)
                 row = cur.fetchone()
-                if row:
-                    portfolio = {"cash": float(row[0]), "nav": float(row[1]),
-                                 "drawdown_pct": float(row[2]), "halted": row[3]}
-    except Exception:
-        pass
+                if row is None:
+                    raise HTTPException(503, "risk unavailable: the ledger has no portfolio_state row")
+                portfolio = {"cash": float(row[0]), "nav": float(row[1]), "halted": bool(row[2]),
+                             "ledger_nav": float(row[1])}
+            # The gate's own view: kill switch, peak and day-start equity, limits.
+            try:
+                from agent.trading import controls as _controls, gate as _gate
+            except ModuleNotFoundError:
+                from trading import controls as _controls, gate as _gate
+            snap = _gate.snapshot(conn)
+            limits = _controls.load_limits(conn)
+            controls_state = {"kill_switch": bool(snap.kill_switch), "reason": snap.kill_switch_reason,
+                              "peak": snap.peak_equity, "day_start": snap.day_start_equity,
+                              "dd_limit": float(limits.max_drawdown_pct),
+                              "dl_limit": float(limits.max_daily_loss_pct)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, f"risk unavailable: ledger read failed ({type(exc).__name__}: {exc})")
 
     # Authoritative NAV = live Alpaca account equity when configured. This
     # eliminates the "Risk Engine vs Brokerage discrepancy" that previously
     # showed up in every chat response on the dashboard. The Alpaca client is
     # async, so we run it in a one-shot event loop (the risk endpoint itself
     # is sync and called from the FastAPI threadpool).
-    nav_source = "initial_capital"
-    nav = portfolio.get("nav") or float(os.getenv("INITIAL_CAPITAL_USD", "10000"))
+    nav_source = "ledger"
+    nav = portfolio["nav"]
+    warnings: list[str] = []
     broker_positions: list[dict] = []
     cash = portfolio.get("cash", 0)
     try:
@@ -114,9 +129,9 @@ def agent_risk():
                     loop.close()
             except RuntimeError:
                 # Already inside a running loop (e.g. when called from
-                # another async route). Skip the live read; nav_source stays
-                # at "initial_capital" rather than blocking the response.
+                # another async route). Skip the live read; NAV stays the ledger's.
                 acct = None
+                warnings.append("broker account not read (inside a running event loop); NAV is the ledger's")
             if isinstance(acct, dict):
                 equity = float(acct.get("equity") or 0)
                 if equity > 0:
@@ -125,8 +140,8 @@ def agent_risk():
                     nav_source = "alpaca"
                     portfolio["cash"] = cash
                     portfolio["nav"] = nav
-    except Exception:
-        pass
+    except Exception as exc:
+        warnings.append(f"broker account unavailable ({type(exc).__name__}); NAV and positions are the ledger's")
 
     # Concentration: % NAV per ticker
     concentration = []
@@ -200,33 +215,34 @@ def agent_risk():
         concentration.sort(key=lambda x: x["pct_nav"], reverse=True)
         option_book = []
 
-    # Drawdown limit (configurable via env, default 10%)
-    dd_limit = float(os.getenv("DRAWDOWN_LIMIT", "0.10"))
-    dd_current = portfolio.get("drawdown_pct", 0.0) or 0.0
+    # Drawdown and daily loss on the gate's equity series (portfolio_state), against
+    # the gate's limits: the same numbers the pre-trade breakers check.
+    peak = controls_state["peak"]
+    dd_limit = controls_state["dd_limit"] if controls_state["dd_limit"] is not None else 0.0
+    eq = portfolio["ledger_nav"]  # the gate's series, not broker equity: peak and NAV must match
+    dd_current = max(0.0, 1.0 - eq / peak) if (peak and peak > 0) else 0.0
     dd_remaining = max(0.0, dd_limit - dd_current)
+    day_start = controls_state["day_start"]
+    daily_loss = max(0.0, 1.0 - eq / day_start) if (day_start and day_start > 0) else 0.0
 
-    # Kelly criterion estimate from recent signals win rate
+    # Kelly actually used: the mean fraction the sizer gave recent orders (agent
+    # orders record it in their payload). None when no recent order was sized.
     kelly_fraction = None
     try:
         with _conn() as conn:
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT AVG(CASE WHEN signal_score > 0 THEN 1.0 ELSE 0.0 END) AS win_rate,
-                           AVG(ABS(signal_score)) AS avg_score
-                    FROM order_audit
+                    SELECT AVG((payload->>'kelly_fraction')::double precision)
+                    FROM orders
                     WHERE created_at > NOW() - INTERVAL '7 days'
+                      AND payload ? 'kelly_fraction'
+                      AND state IN ('accepted','submitted','partially_filled','filled','pending_approval')
                 """)
                 row = cur.fetchone()
                 if row and row[0] is not None:
-                    win_rate = float(row[0])
-                    avg_score = float(row[1]) if row[1] else 1.0
-                    # Simplified Kelly: f* = (bp - q) / b  where b=avg_score, p=win_rate, q=1-win_rate
-                    b = avg_score
-                    p = win_rate
-                    q = 1 - win_rate
-                    kelly_fraction = round(max(0.0, (b * p - q) / b), 4) if b > 0 else 0.0
-    except Exception:
-        pass
+                    kelly_fraction = round(float(row[0]), 4)
+    except Exception as exc:
+        warnings.append(f"kelly fraction unavailable ({type(exc).__name__})")
 
     return {
         "nav":              round(nav, 2),
@@ -241,7 +257,11 @@ def agent_risk():
         "kelly_fraction":   kelly_fraction,
         "concentration":    concentration,
         "n_positions":      len(merged_positions) if 'merged_positions' in dir() else len(positions),
-        "halted":           portfolio.get("halted", False),
+        "halted":           bool(controls_state["kill_switch"] or portfolio.get("halted", False)),
+        "halt_reason":      controls_state["reason"],
+        "daily_loss":       round(daily_loss, 4),
+        "daily_loss_limit": round(controls_state["dl_limit"], 4) if controls_state["dl_limit"] is not None else None,
+        "warnings":         warnings,
         "option_book":      option_book,
         "exposure_source":  "broker_book" if broker_positions else "internal_ledger",
     }

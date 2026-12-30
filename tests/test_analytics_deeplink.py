@@ -28,8 +28,17 @@ def _make_multindex_ohlcv():
 
 @pytest.fixture(autouse=True)
 def _no_network_yfinance(monkeypatch):
-    """Make yf.download return a MultiIndex frame (deterministic, no network)."""
+    """Make yf.download and yf.Ticker().history return a MultiIndex frame (deterministic, no network)."""
     monkeypatch.setattr("yfinance.download", lambda *a, **k: _make_multindex_ohlcv())
+
+    class _Ticker:
+        def __init__(self, *a, **k):
+            pass
+
+        def history(self, *a, **k):
+            return _make_multindex_ohlcv()
+
+    monkeypatch.setattr("yfinance.Ticker", _Ticker)
 
 
 def test_provider_flattens_yfinance_multindex(monkeypatch):

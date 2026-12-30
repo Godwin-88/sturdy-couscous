@@ -64,18 +64,6 @@ jobs:
           pip install -r api/requirements.txt -r agent/requirements.txt pytest
           pip install engine-wheel/quant_engine-*.whl
 
-      # The ignored files fail at import on main (module paths for creditgraph,
-      # dreamdex and `routes`); they are tracked separately, not part of this suite.
       - name: Tests (trading core on Postgres + hermetic suite)
         run: |
-          python -m pytest tests -q -W ignore \
-            --ignore=tests/test_analytics_deeplink.py \
-            --ignore=tests/test_credit_chat.py \
-            --ignore=tests/test_creditgraph_credit_risk.py \
-            --ignore=tests/test_creditgraph_evidence.py \
-            --ignore=tests/test_creditgraph_execution.py \
-            --ignore=tests/test_creditgraph_graphrag.py \
-            --ignore=tests/test_defi_routes.py \
-            --ignore=tests/test_dreamdex_chat.py \
-            --ignore=tests/test_fund_routes.py \
-            --ignore=tests/test_lending_pool.py
+          python -m pytest tests -q -W ignore

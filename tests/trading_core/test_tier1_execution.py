@@ -257,3 +257,37 @@ def test_ordinary_fill_at_zero_is_refused(db):
         coid = cur.fetchone()[0]
     with pytest.raises(ValueError):
         oms.record_fill(db, coid, "x", 1, 0.0)
+
+
+# ── T1.5 the risk screen shows the ledger or says it cannot ──────────────────
+
+def test_risk_endpoint_reads_the_gate_view(db, monkeypatch):
+    import routes.agent as agent_routes
+
+    import agent.alpaca_client as route_alpaca  # the module the route imports
+
+    monkeypatch.setattr(route_alpaca.alpaca, "is_configured", lambda: False)
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO portfolio_state (cash_balance, nav) VALUES (950000, 950000)")
+    controls.set_kill_switch(db, True, "drawdown latch", "breaker")
+    db.commit()
+    r = agent_routes.agent_risk()
+    assert r["halted"] and r["halt_reason"] == "drawdown latch"
+    assert r["nav"] == pytest.approx(950000) and r["nav_source"] == "ledger"
+    assert r["drawdown_current"] == pytest.approx(0.05)
+    assert r["drawdown_limit"] == pytest.approx(gateway.RiskLimits().max_drawdown_pct)
+
+
+def test_risk_endpoint_fails_closed_without_the_ledger(monkeypatch):
+    """Regression: a failed ledger read used to return NAV 10,000, not halted."""
+    from fastapi import HTTPException
+
+    import routes.agent as agent_routes
+
+    def broken():
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(agent_routes, "_conn", broken)
+    with pytest.raises(HTTPException) as e:
+        agent_routes.agent_risk()
+    assert e.value.status_code == 503 and "ledger" in e.value.detail

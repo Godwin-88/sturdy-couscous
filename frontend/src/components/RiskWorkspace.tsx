@@ -5,6 +5,7 @@ import {
 } from "recharts";
 import { agentApi, researchApi, optionsApi, RiskMetrics, AgentPerformance, ParityStatus, HedgeState } from "@/lib/api";
 import { usePolling } from "@/hooks/usePolling";
+import RiskUnavailable, { RiskWarnings } from "@/components/RiskUnavailable";
 import { getScreenContext } from "@/lib/screenContext";
 import { ShieldAlert, TrendingDown, Percent, Activity, GitCompare, FlaskConical, RefreshCw, Zap, Scale, Bot, Wallet, AlertTriangle, Shield, Clock, Link2, ArrowLeft, HelpCircle } from "lucide-react";
 import { fmt$, fmtPct } from "@/lib/utils";
@@ -70,7 +71,7 @@ function useOptionsRiskData(chainUnderlying?: string) {
 }
 
 export default function RiskWorkspace({ onNavigate }: { onNavigate?: (tab: string) => void }) {
-  const { data, loading } = usePolling<RiskMetrics>(agentApi.risk, 15_000);
+  const { data, loading, error, refresh } = usePolling<RiskMetrics>(agentApi.risk, 15_000);
   // Chain context shared by the Options panel — deep-link arrives with the
   // underlying/expiry of the chain the user was just looking at.
   const chainCtx = useMemo(() => getScreenContext("options"), []);
@@ -92,6 +93,7 @@ export default function RiskWorkspace({ onNavigate }: { onNavigate?: (tab: strin
     }
   }, [subTab]);
 
+  if (error) return <RiskUnavailable error={error} onRetry={refresh} />;
   if (loading || !data) return <Skeleton />;
 
   const ddPct = data.drawdown_current / (data.drawdown_limit || 1);
@@ -168,6 +170,7 @@ export default function RiskWorkspace({ onNavigate }: { onNavigate?: (tab: strin
                     <span className="ml-auto text-xs px-2 py-0.5 rounded-full bg-red-900 text-red-300 font-mono font-bold animate-pulse">HALTED</span>
                   )}
                 </div>
+                <RiskWarnings warnings={data.warnings} haltReason={data.halted ? data.halt_reason : null} />
 
                 {/* Exposure row */}
                 <div className="grid grid-cols-2 gap-3">
