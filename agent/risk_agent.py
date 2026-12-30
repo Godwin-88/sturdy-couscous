@@ -96,7 +96,19 @@ class RiskAgent:
         for sig in signals:
             ticker = sig["ticker"]
 
-            kelly_fraction = self._kelly_fraction(sig)
+            price = self._get_price(ticker, prices_cache)
+            if price <= 0:
+                logger.warning(f"Rejected {ticker}: no valid price")
+                self._write_shadow(cycle_id, sig, {"action": "reject", "reason": "no_price"}, nav)
+                continue
+
+            # Kelly net of what the trade costs (spread, impact, fees, borrow) over
+            # the signal's holding horizon; an edge smaller than the cost is no bet.
+            kelly_fraction, cost = self._net_kelly(sig, nav, price, position_cap_pct)
+            if kelly_fraction <= 0:
+                why = "no_edge_after_costs" if cost is not None else "no_edge"
+                self._write_shadow(cycle_id, sig, {"action": "reject", "reason": why}, nav)
+                continue
             target_notional = nav * kelly_fraction * position_cap_pct
 
             sector = SECTOR_MAP.get(ticker, "other")
@@ -115,12 +127,6 @@ class RiskAgent:
                 logger.warning(f"Rejected {ticker}: VaR contribution {var_contrib:.2f} "
                                f"> limit {nav * MAX_VAR_PCT:.2f}")
                 self._write_shadow(cycle_id, sig, {"action": "reject", "reason": "var_cap"}, nav)
-                continue
-
-            price = self._get_price(ticker, prices_cache)
-            if price <= 0:
-                logger.warning(f"Rejected {ticker}: no valid price")
-                self._write_shadow(cycle_id, sig, {"action": "reject", "reason": "no_price"}, nav)
                 continue
 
             qty = target_notional / price
@@ -143,6 +149,10 @@ class RiskAgent:
                 "quantity":        decision["quantity"],
                 "notional_usd":    decision["notional_usd"],
                 "kelly_fraction":  decision["kelly_fraction"],
+                "round_trip_cost": round(cost.round_trip, 6) if cost is not None else None,
+                "cost_detail":     ({"half_spread": cost.half_spread, "impact": cost.impact, "fees": cost.fees,
+                                     "borrow": cost.borrow, "participation": cost.participation}
+                                    if cost is not None else None),
                 "var_contribution": round(var_contrib, 2),
                 "var_contribution_pct": decision["var_contribution_pct"],
                 "price_estimate":  decision["price_estimate"],
@@ -263,6 +273,40 @@ class RiskAgent:
                                        risk_weight=rw, max_position_pct=1.0, min_quantity=0.0,
                                        win_prob=wp)
         return sized.kelly_fraction
+
+    def _net_kelly(self, signal: dict, nav: float, price: float, position_scale: float):
+        """Half-Kelly net of trading costs (Rust `size_with_costs`), for the signal's horizon.
+
+        Risk unit σ_d·√H with σ_d from the last 60 daily returns and H the
+        prediction horizon (SIGNAL_HORIZON_DAYS); ADV is the 20-day mean volume
+        (without it the engine charges impact at max participation). No
+        volatility estimate → no bet. Returns (fraction, cost or None).
+        """
+        rw = signal.get("risk_weight")
+        rw = float(rw) if isinstance(rw, (int, float)) else None
+        wp = signal.get("win_prob")
+        wp = float(wp) if isinstance(wp, (int, float)) else None
+        score = signal.get("score")
+        score = float(score) if isinstance(score, (int, float)) else 0.0
+        rets = self.last_returns_history.get(signal.get("ticker"), [])[-60:]
+        vol = float(np.std(rets, ddof=1)) if len(rets) >= 20 else None
+        horizon = float(signal.get("horizon_days") or os.getenv("SIGNAL_HORIZON_DAYS", "5"))
+        sized, cost = _quant().gateway.size_with_costs(
+            score, nav, price, daily_vol=vol, horizon_days=horizon, position_scale=position_scale,
+            adv=self._adv(signal.get("ticker")), risk_weight=rw, win_prob=wp,
+            opens_short=signal.get("opens_short"))
+        return sized.kelly_fraction, cost
+
+    def _adv(self, ticker) -> float | None:
+        """20-day mean daily volume in shares, or None if unavailable."""
+        try:
+            df = provider.get_ohlcv(ticker, days=40)
+            vol = df["Volume"].dropna().tail(20) if df is not None and "Volume" in df else None
+            v = float(vol.mean()) if vol is not None and len(vol) >= 5 else None
+            return v if v and v > 0 else None
+        except Exception as exc:
+            logger.debug(f"ADV unavailable for {ticker}: {exc}")
+            return None
 
     # ── Correlation breakdown ────────────────────────────────────────────────
     def _corr_breakdown(self, prices: dict) -> float:

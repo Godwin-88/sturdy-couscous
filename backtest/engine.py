@@ -17,15 +17,16 @@ _start_time = time.time()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "agent"))
 from metrics import summary
 try:  # sizing and pre-trade checks are the live ones (Rust engine)
-    from .risk_sim import BacktestGate, PortfolioState, SECTOR_MAP, size_signal
+    from .risk_sim import G, BacktestGate, PortfolioState, SECTOR_MAP, size_signal
 except ImportError:
-    from risk_sim import BacktestGate, PortfolioState, SECTOR_MAP, size_signal
+    from risk_sim import G, BacktestGate, PortfolioState, SECTOR_MAP, size_signal
 
 TICKERS       = os.getenv("BT_TICKERS", "SPY,QQQ,XLF,XLE,GLD").split(",")
 REBAL_FREQ    = 5
 TRAIN_WINDOW  = 252
 FEE_PCT       = 0.0010
 SLIP_PCT      = 0.0005
+VOLUMES       = pd.DataFrame()  # daily volume by ticker (shares / coins) when the source has it
 WF_TRAIN_DAYS = 252
 WF_TEST_DAYS  = 63
 BT_TRADE_THRESHOLD = float(os.getenv("BT_TRADE_THRESHOLD", "0.05"))
@@ -73,7 +74,9 @@ def _progress(r, pct, msg, window=None):
         logger.info(f"[{pct:3d}%] {msg}")
 
 def load_prices(start, end):
-    """Load price data with comprehensive error handling"""
+    """Load price data with comprehensive error handling. Volumes go to VOLUMES."""
+    global VOLUMES
+    VOLUMES = pd.DataFrame()
     extended = str(pd.Timestamp(start) - pd.DateOffset(years=1))[:10]
     logger.info(f"Loading prices for {TICKERS} from {extended} to {end}")
     
@@ -96,6 +99,8 @@ def load_prices(start, end):
                 raise ValueError("No equity data available")
             
             if isinstance(raw.columns, pd.MultiIndex):
+                if "Volume" in raw.columns.get_level_values(0):
+                    VOLUMES = raw["Volume"].copy()
                 raw = raw["Close"]
         
         # Fetch crypto data separately
@@ -118,6 +123,8 @@ def load_prices(start, end):
                         cl = [r[4] for r in data]
                         crypto_series = pd.Series(cl, index=ts).astype(float)
                         raw[ct] = crypto_series
+                        VOLUMES[ct] = pd.Series([r[5] for r in data],
+                                                index=ts.tz_convert(None).normalize()).astype(float)
                         logger.info(f"Loaded {len(crypto_series)} crypto candles for {ct}")
                 except Exception as e:
                     logger.warning(f"Coinbase fetch failed for {ct}: {e}; using synthetic data")
@@ -147,6 +154,31 @@ def load_prices(start, end):
     except Exception as e:
         logger.error(f"Failed to load prices: {e}")
         raise
+
+def adv_upto(ticker, today, window=20):
+    """Mean daily volume over the `window` days up to `today`, or None (no volume data)."""
+    if VOLUMES.empty or ticker not in VOLUMES.columns:
+        return None
+    v = VOLUMES[ticker]
+    try:
+        v = v[v.index <= today]
+    except TypeError:  # tz-aware vs naive index
+        v = v[v.index.tz_localize(None) <= pd.Timestamp(today).tz_localize(None)]
+    v = v.dropna().tail(window)
+    m = float(v.mean()) if len(v) >= 5 else 0.0
+    return m if m > 0 else None
+
+
+def fill_cost(price, qty, side, adv, hist, fee_pct, slip_pct):
+    """Fill price and fee from the live cost model (Rust): half-spread (slip_pct, or the
+    quote's when known) + k·σ_d·√(Q/ADV) impact, fees at fee_pct."""
+    r = hist.pct_change().dropna().tail(60) if hist is not None else pd.Series(dtype=float)
+    vol = float(r.std(ddof=1)) if len(r) >= 20 else None
+    c = G.transaction_cost(price, qty, side=side, adv=adv, daily_vol=vol,
+                           fee_bps=fee_pct * 1e4, default_half_spread_bps=slip_pct * 1e4)
+    sign = 1.0 if side == "buy" else -1.0
+    return price * (1 + sign * (c.half_spread + c.impact)), c
+
 
 def classify_regime(prices, idx):
     w   = prices.iloc[max(0, idx - 252):idx]
@@ -295,7 +327,8 @@ def run_period(prices, start_idx, end_idx, capital, use_graph,
             avg = sum(s for _, s in sigs) / len(sigs)
             if avg > BT_TRADE_THRESHOLD:
                 others = {k: v for k, v in book.items() if k != tk}
-                o = size_signal({"ticker": tk, "direction": "buy", "score": avg},
+                o = size_signal({"ticker": tk, "direction": "buy", "score": avg,
+                                 "adv": adv_upto(tk, today)},
                                 PortfolioState(nav=nav, cash=cash, positions=others,
                                                drawdown_from_peak=state.drawdown_from_peak),
                                 hist_prices)
@@ -321,10 +354,11 @@ def run_period(prices, start_idx, end_idx, capital, use_graph,
             if not decision.approved:
                 continue
             
-            fill    = price * (1 + slip_pct * np.sign(delta))
-            slip_cost = abs(fill - price) * abs(delta / fill)
+            fill, cost = fill_cost(price, abs(delta) / price, "buy" if delta > 0 else "sell",
+                                   adv_upto(tk, today), hist_prices.get(tk), fee_pct, slip_pct)
+            slip_cost = abs(fill - price) * abs(delta / fill)  # spread + impact paid
             qty_d   = delta / fill
-            fee     = abs(qty_d) * fill * fee_pct
+            fee     = abs(qty_d) * fill * cost.fees
             
             total_fees += fee
             total_slippage += slip_cost

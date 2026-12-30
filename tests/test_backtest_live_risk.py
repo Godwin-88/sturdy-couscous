@@ -101,3 +101,49 @@ def test_event_engine_fills_at_the_simulated_day_not_the_last_day(monkeypatch):
     # No cash accounting in this engine: the live gate is what stops pyramiding.
     rej = ee._risk_gate.summary()["rejections_by_check"]
     assert set(rej) <= {"concentration", "gross_exposure"} and rej
+
+
+# ── Costs (tier 1): the backtest pays what the live cost model says ──────────
+
+def _engine():
+    """backtest/engine.py runs from backtest/ (it imports `metrics` and `common` top-level)."""
+    root = Path(__file__).resolve().parents[1]
+    for p in (root / "backtest", root):
+        if str(p) not in sys.path:
+            sys.path.append(str(p))
+    import backtest.engine as eng
+
+    return eng
+
+
+def test_backtest_sizes_net_of_costs_like_live():
+    prices = _prices()
+    p = float(prices["SPY"].iloc[-1])
+    gross = risk_sim.kelly_fraction(0.6)
+    net, cost = risk_sim.net_kelly({"ticker": "SPY", "score": 0.6, "adv": 80_000_000}, 1e6, p, prices)
+    assert 0 < net < gross and cost.round_trip > 0
+    # Thin name, same edge: more impact, smaller bet.
+    thin, cthin = risk_sim.net_kelly({"ticker": "SPY", "score": 0.6, "adv": 20_000}, 1e6, p, prices)
+    assert thin < net and cthin.impact > cost.impact
+
+
+def test_backtest_fill_pays_spread_plus_square_root_impact():
+    eng = _engine()
+    hist = _prices()["SPY"]
+    px = float(hist.iloc[-1])
+    buy, c = eng.fill_cost(px, 1_000, "buy", 1_000_000, hist, 0.001, 0.0005)
+    sell, _ = eng.fill_cost(px, 1_000, "sell", 1_000_000, hist, 0.001, 0.0005)
+    assert buy > px > sell
+    assert buy / px - 1 == pytest.approx(c.half_spread + c.impact, rel=1e-12)
+    assert c.half_spread == pytest.approx(0.0005) and c.fees == pytest.approx(0.001)
+    _, c4 = eng.fill_cost(px, 4_000, "buy", 1_000_000, hist, 0.001, 0.0005)
+    assert c4.impact == pytest.approx(2 * c.impact, rel=1e-9)  # √(4Q) = 2√Q
+
+
+def test_backtest_adv_uses_only_volume_up_to_the_simulated_day(monkeypatch):
+    eng = _engine()
+    idx = pd.bdate_range("2024-01-01", periods=40)
+    vol = pd.DataFrame({"SPY": [1_000.0] * 20 + [1e9] * 20}, index=idx)
+    monkeypatch.setattr(eng, "VOLUMES", vol)
+    assert eng.adv_upto("SPY", idx[19]) == pytest.approx(1_000.0)  # the spike is in the future
+    assert eng.adv_upto("XYZ", idx[19]) is None

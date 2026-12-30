@@ -33,11 +33,15 @@ def record_predictions(
     ensemble: Iterable[Mapping[str, Any]],
     price: Callable[[str], Optional[float]],
     horizon_days: int = config.HORIZON_DAYS,
+    cost: Optional[Callable[[str, float, float], Optional[float]]] = None,
 ) -> int:
     """Store each (source, ticker, score) and each ensemble signal as a prediction.
 
     Rows without a valid entry price or with a zero score are skipped: they could
-    never be scored, and an unscorable prediction is not evidence.
+    never be scored, and an unscorable prediction is not evidence. `cost(ticker,
+    price, score)` gives the round-trip cost of trading the prediction (fraction
+    of notional); without it the row's cost is NULL and scoring charges
+    `config.LEGACY_ROUND_TRIP_COST`.
     """
     alpha = _quant().alpha
     rows = [(src, tk, float(z), None) for src, tk, z in raw]
@@ -49,20 +53,34 @@ def record_predictions(
             px = price(tk)
             if not z or z != z or abs(z) > 1 or not px or px <= 0:
                 continue
+            c = None
+            if cost is not None:
+                try:
+                    c = cost(tk, float(px), z)
+                except Exception:
+                    c = None
+                if c is not None and not (c == c and 0 <= c < 1):
+                    c = None
             cur.execute(
                 """INSERT INTO signal_outcomes (cycle_id, source, regime, ticker, score, win_prob, score_bin,
-                                                horizon_days, entry_price, created_at, due_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                                horizon_days, entry_price, created_at, due_at, cost)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (cycle_id, source, ticker) DO NOTHING""",
                 (cycle_id, src, regime, tk, z, p, alpha.bin_of(z, config.CALIB_BINS),
-                 horizon_days, float(px), now, due),
+                 horizon_days, float(px), now, due, c),
             )
             n += cur.rowcount
     return n
 
 
 def resolve_due(conn, now: datetime, price: Callable[[str], Optional[float]]) -> int:
-    """Score every prediction whose horizon has passed. No price → stays open."""
+    """Score every prediction whose horizon has passed. No price → stays open.
+
+    A horizon return that looks like an unadjusted split or a bad print (Rust
+    `probable_split`: e.g. −50% for 2-for-1) is recorded but `excluded` from
+    skill, calibration and promotion: it says nothing about the forecast.
+    """
+    gw = _quant().gateway
     with _db()(conn) as cur:
         cur.execute("SELECT id, ticker, score, entry_price FROM signal_outcomes "
                     "WHERE resolved_at IS NULL AND due_at <= %s ORDER BY id FOR UPDATE SKIP LOCKED", (now,))
@@ -78,6 +96,16 @@ def resolve_due(conn, now: datetime, price: Callable[[str], Optional[float]]) ->
             if not px or px <= 0:
                 continue
             ret = px / float(r["entry_price"]) - 1.0
+            hit = gw.probable_split([ret])
+            if hit is not None:
+                cur.execute(
+                    "UPDATE signal_outcomes SET exit_price = %s, fwd_return = %s, won = NULL, resolved_at = %s, "
+                    "excluded = %s WHERE id = %s",
+                    (float(px), ret if ret == ret else None, now,
+                     f"probable split or bad print: horizon return {ret:+.2%}", r["id"]),
+                )
+                n += 1
+                continue
             cur.execute(
                 "UPDATE signal_outcomes SET exit_price = %s, fwd_return = %s, won = %s, resolved_at = %s "
                 "WHERE id = %s",
@@ -96,7 +124,7 @@ def skill_states(conn, sources: Iterable[str], regime: str) -> Dict[Tuple[str, s
             cur.execute(
                 """SELECT score, fwd_return, regime FROM (
                        SELECT score, fwd_return, regime, resolved_at, id FROM signal_outcomes
-                       WHERE source = %s AND resolved_at IS NOT NULL
+                       WHERE source = %s AND resolved_at IS NOT NULL AND excluded IS NULL
                        ORDER BY resolved_at DESC, id DESC LIMIT %s) t
                    ORDER BY resolved_at, id""",
                 (src, config.HISTORY_LIMIT),
@@ -119,7 +147,7 @@ def calibration_buckets(conn) -> List[dict]:
         cur.execute(
             """SELECT score_bin, COUNT(*) AS n, COUNT(*) FILTER (WHERE won) AS wins
                FROM signal_outcomes WHERE source = 'ensemble' AND resolved_at IS NOT NULL
-                 AND score_bin IS NOT NULL GROUP BY score_bin"""
+                 AND excluded IS NULL AND score_bin IS NOT NULL GROUP BY score_bin"""
         )
         for r in cur.fetchall():
             if 0 <= r["score_bin"] < len(buckets):
@@ -134,18 +162,25 @@ def statuses(conn) -> Dict[str, str]:
 
 
 def track_record(conn, source: str) -> List[float]:
-    """Directional return of each resolved prediction, oldest first: sign(score)·fwd_return."""
+    """Net directional return of each resolved prediction, oldest first:
+    sign(score)·fwd_return − round-trip cost. Money is measured after costs, so a
+    strategy is promoted (or stopped) on what it would have earned trading.
+    Skill (IC) and calibration stay gross: they measure information, and the
+    sizer charges costs separately, so charging them there too would count twice.
+    """
     with _db()(conn) as cur:
-        cur.execute("SELECT score, fwd_return FROM signal_outcomes WHERE source = %s AND resolved_at IS NOT NULL "
-                    "ORDER BY created_at, id", (source,))
-        return [(1.0 if r["score"] > 0 else -1.0) * r["fwd_return"] for r in cur.fetchall()]
+        cur.execute("SELECT score, fwd_return, cost FROM signal_outcomes WHERE source = %s "
+                    "AND resolved_at IS NOT NULL AND excluded IS NULL ORDER BY created_at, id", (source,))
+        return [(1.0 if r["score"] > 0 else -1.0) * r["fwd_return"]
+                - (r["cost"] if r["cost"] is not None else config.LEGACY_ROUND_TRIP_COST)
+                for r in cur.fetchall()]
 
 
 def calibration_report(conn) -> dict:
     """Brier score, Murphy decomposition and reliability of the sizing probabilities."""
     with _db()(conn) as cur:
         cur.execute("SELECT win_prob, won FROM signal_outcomes WHERE source = 'ensemble' "
-                    "AND resolved_at IS NOT NULL AND win_prob IS NOT NULL AND won IS NOT NULL")
+                    "AND resolved_at IS NOT NULL AND excluded IS NULL AND win_prob IS NOT NULL AND won IS NOT NULL")
         rows = cur.fetchall()
     if not rows:
         return {"n": 0}

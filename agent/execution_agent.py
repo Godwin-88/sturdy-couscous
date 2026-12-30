@@ -64,7 +64,8 @@ class ExecutionAgent:
                 sector=order.get("sector"),
                 meta={k: order.get(k) for k in ("strategy", "score", "kelly_fraction", "var_contribution",
                                                 "kraken_pair", "win_prob", "agreement", "rationale",
-                                                "components", "calibration_evidence", "regime")
+                                                "components", "calibration_evidence", "regime",
+                                                "round_trip_cost", "cost_detail")
                       if order.get(k) is not None},
             )
             res = await self.executor.submit(intent, returns_history=returns_history)

@@ -82,6 +82,31 @@ def kelly_fraction(score: float, risk_weight: Optional[float] = None) -> float:
                            min_quantity=0.0).kelly_fraction
 
 
+def net_kelly(signal: Mapping[str, Any], nav: float, price: float, prices: Mapping[str, pd.Series]):
+    """Half-Kelly net of trading costs, the live rule (RiskAgent._net_kelly).
+
+    σ_d from the last 60 daily returns up to the simulated day, horizon
+    SIGNAL_HORIZON_DAYS, ADV from `signal["adv"]` when the loader has volume
+    (otherwise impact at max participation: conservative). Returns (fraction, cost).
+    """
+    try:
+        score = float(signal.get("score", 0.0))
+    except (TypeError, ValueError):
+        return 0.0, None
+    series = prices.get(signal.get("ticker"))
+    vol = None
+    if series is not None:
+        r = pd.Series(series).pct_change().replace([np.inf, -np.inf], np.nan).dropna().tail(60)
+        vol = float(r.std(ddof=1)) if len(r) >= 20 else None
+    if not (price and price > 0):
+        return kelly_fraction(score, signal.get("risk_weight")), None  # the price check rejects it later
+    sized, cost = G.size_with_costs(
+        score, nav, price, daily_vol=vol, horizon_days=float(os.getenv("SIGNAL_HORIZON_DAYS", "5")),
+        position_scale=MAX_POSITION_PCT, adv=signal.get("adv"), risk_weight=signal.get("risk_weight"),
+        kelly_multiplier=KELLY_FRACTION, opens_short=signal.get("direction") == "sell")
+    return sized.kelly_fraction, cost
+
+
 def target_notional(score: float, nav: float, risk_weight: Optional[float] = None) -> float:
     """Live position size for a signal: nav x half-Kelly x position cap."""
     return nav * kelly_fraction(score, risk_weight) * MAX_POSITION_PCT
@@ -221,8 +246,8 @@ def size_signal(
             rejection_reason="circuit_breaker_halt",
         )
 
-    # ── 2. Half-Kelly sizing (Rust engine, as RiskAgent) ───────────────────
-    kelly  = kelly_fraction(signal.get("score", 0.0), signal.get("risk_weight"))
+    # ── 2. Half-Kelly net of costs (Rust engine, as RiskAgent) ──────────────
+    kelly, _cost = net_kelly(signal, portfolio.nav, _get_price(ticker, prices), prices)
     target = portfolio.nav * kelly * MAX_POSITION_PCT
 
     # ── 3. Sector cap ─────────────────────────────────────────────────────
