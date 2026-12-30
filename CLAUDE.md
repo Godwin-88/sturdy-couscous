@@ -96,6 +96,9 @@ Every menu is a URL and every level below it is a path segment:
 ## Commands
 
 ```bash
+# Whole stack in Docker (Linux): checks, .env, build, databases, migrations, graph, apps
+./start.sh                  # --with dreamdex,monitoring | --rebuild | stop | status | logs | reset
+
 # Tests (trading core needs Postgres; other suites are hermetic)
 TEST_DATABASE_URL=postgresql://postgres@localhost:5432/postgres python -m pytest tests -q
 REQUIRE_POSTGRES_TESTS=1 ...   # make missing Postgres a failure (CI sets this)
@@ -111,6 +114,11 @@ change all three together and run the full suite.
 
 Env: `TRADING_ADMIN_KEYS` (admin API), `TRADING_HALT_ON_RECON_BREAK` (default true),
 `ALPACA_PAPER_REAL_FILLS`, `OPTION_STYLE` (american), `OPTION_DIVIDEND_YIELD`.
+
+`start.sh` applies every file in `infra/postgres/migrations/` on each start, so a
+migration must be idempotent (`IF NOT EXISTS`, guarded `ALTER`s). Graph files must be
+too: `MERGE` a constrained node on its key only and set the rest with `ON CREATE SET`
+(a `MERGE` with extra properties fails on the uniqueness constraint when the node exists).
 
 CI runs every file under `tests/` (`tests/conftest.py` sets the `api/` and `agent/`
 import roots as the Dockerfiles do). Do not add `--ignore`s; fix the test.

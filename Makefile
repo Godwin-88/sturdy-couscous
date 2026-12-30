@@ -1,16 +1,14 @@
-.PHONY: up down logs load-graph verify shell-neo4j shell-api test backtest deploy
+.PHONY: up stop status down logs load-graph verify shell-neo4j shell-api test backtest deploy
 
 # ── Local development ─────────────────────────────────────────────────────────
 up:
-	@echo "Building and starting all services..."
-	docker compose up -d --build neo4j postgres redis api agent-worker
-	@echo "Waiting for graph loader..."
-	@docker compose run --rm graph-loader
-	@echo ""
-	@echo "GraphAlpha is running:"
-	@echo "  Frontend     : http://localhost:5173"
-	@echo "  API          : http://localhost:8000/docs"
-	@echo "  Neo4j        : http://localhost:7474"
+	./start.sh
+
+stop:
+	./start.sh stop
+
+status:
+	./start.sh status
 
 up-all:
 	@echo "Building and starting all services..."

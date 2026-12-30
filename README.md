@@ -148,7 +148,8 @@ graphalpha/
 ├── docker-compose.prod.yml         # Production overrides
 ├── Makefile                        # Build/test/deploy commands
 ├── .env.example                    # Environment template
-└── dev.sh                          # Local dev launcher
+├── start.sh                        # One-command local stack (Docker)
+└── dev.sh                          # API + frontend on the host, databases in Docker
 ```
 
 ---
@@ -784,34 +785,49 @@ VITE_API_URL=http://localhost:8000
 
 ## Quick Start (Local Docker)
 
-### Prerequisites
+### Prerequisites (Linux)
 
-- Docker Desktop or Docker Engine + Compose plugin
-- 8 GB RAM minimum (16 GB recommended)
-- Ports 5173, 8000, 7687, 3000, 5432, 6379 available
+- Docker Engine with the Compose v2 plugin (`docker compose version`), daemon running,
+  and your user in the `docker` group (or run with `sudo`)
+- 8 GB RAM minimum (16 GB recommended); Neo4j alone is capped at 4 GB
+- Ports 5173, 8000, 7474, 7687, 5432, 6379 free
 
-### 1. Clone and configure
+### One command
 
 ```bash
-git clone <your-repo-url> graphalpha
+git clone https://github.com/Godwin-88/sturdy-couscous graphalpha
 cd graphalpha
-cp .env.example .env
+./start.sh
 ```
 
-### 2. Boot everything
+`start.sh` does everything and stops with the reason if a step fails:
+1. Checks Docker, Compose, the daemon, RAM and that the ports are free
+2. Creates `.env` from `.env.example` on first run, with generated database
+   passwords and a `TRADING_ADMIN_KEYS` key (an existing `.env` is never
+   overwritten; only missing keys are added)
+3. Builds the images; the first build compiles the Rust `quant_engine` at
+   `QUANT_ENGINE_REF` (several minutes, cached afterwards)
+4. Starts Neo4j, Postgres and Redis and waits for their health checks
+5. Applies every Postgres migration (all idempotent, so an existing database is
+   brought up to date)
+6. Loads the knowledge graph if it is empty
+7. Starts the API, agent worker and frontend, waits for `/health`, and checks
+   the API imports the Rust engine
 
 ```bash
-make up
+./start.sh --with dreamdex,monitoring   # optional: dreamdex, monitoring, creditgraph, web3, ibkr
+./start.sh --rebuild                    # after QUANT_ENGINE_REF or requirements change
+./start.sh status                       # containers, health
+./start.sh logs api                     # follow one service
+./start.sh stop                         # stop, keep data
+./start.sh reset                        # delete all data volumes (asks first)
 ```
 
-This command:
-1. Builds all Docker images (agent, api, frontend)
-2. Starts Memgraph, PostgreSQL, Redis
-3. Waits for health checks to pass
-4. Runs the graph-loader one-shot container (loads all 7,200+ lines of `master.cypher`)
-5. Starts the API, agent worker, and frontend dev server
+Add your API keys (Alpaca paper, LLM provider) to `.env`; without them the stack
+runs in simulated mode. `make up` still works and calls `./start.sh`. `dev.sh`
+runs the API and frontend on the host instead, with only the databases in Docker.
 
-**Access points after `make up`:**
+**Access points after `./start.sh`:**
 
 | Service | URL |
 |---|---|
@@ -842,7 +858,7 @@ The orchestrator runs every 300 seconds by default. The frontend dashboard updat
 ## Makefile Reference
 
 ```bash
-make up                  # Build + start all services + load KG
+make up                  # ./start.sh: build, start, migrate, load KG
 make up-all              # Build + start all services
 make down                # Stop and remove containers
 make logs                # Follow API + agent logs
