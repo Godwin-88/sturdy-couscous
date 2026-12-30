@@ -223,8 +223,10 @@ def hedge_state(underlying: str = "SPY") -> dict:
 def portfolio() -> dict:
     risk = _http_get("/agent/risk")
     alp = _http_get("/alpaca/portfolio")
-    return {"ok": True, "result": {"risk": risk or {},
-                                   "alpaca_account": alp or {}}}
+    # Never hand the model an empty book as if it were flat: say what is missing.
+    return {"ok": risk is not None,
+            "result": {"risk": risk if risk is not None else {"error": "risk unavailable: ledger not readable"},
+                       "alpaca_account": alp if alp is not None else {"error": "broker account unavailable"}}}
 
 
 # ── Tool 9: prefill_order (draft ONLY — never executes) ───────────────────────

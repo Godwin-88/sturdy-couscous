@@ -325,6 +325,9 @@ class Orchestrator:
             try:
                 synced = await self.execution_agent.sync_open_orders()
                 recon = await self.execution_agent.reconcile()
+                # Kill switches: a portfolio breaker latches the kill switch; a
+                # strategy losing money after costs (Bonferroni t-test) is demoted.
+                audit["breakers"] = self._run_breakers()
                 if recon is not None:
                     audit["reconciliation"] = {"ok": recon["ok"], "breaks": len(recon["breaks"]),
                                                "halted": recon["halted"]}
@@ -499,6 +502,24 @@ class Orchestrator:
         logger.info(f"MacroOverlay: {max_reduction:.0%} size reduction")
         return out
 
+    def _run_breakers(self) -> dict:
+        try:
+            from agent.trading import monitor
+            from agent.trading.db import connect
+        except ModuleNotFoundError as e:
+            if e.name not in ("agent", "agent.trading"):
+                raise
+            from trading import monitor
+            from trading.db import connect
+        try:
+            with connect() as conn:
+                return monitor.run(conn)
+        except Exception as exc:
+            # The breakers could not run: say so loudly. Orders still pass the
+            # gate, which checks drawdown and daily loss itself.
+            logger.exception(f"breaker monitor failed: {exc}")
+            return {"error": str(exc)}
+
     def _agency_step(self, signals: list[dict], regime: str, regime_result: dict,
                      cycle_id: str) -> tuple[list[dict], dict]:
         """Resolve due forecasts, weigh sources by skill, build the ensemble, record it."""
@@ -526,6 +547,30 @@ class Orchestrator:
                     prices[tk] = None
             return prices[tk]
 
+        market: dict[str, tuple] = {}
+
+        def cost(tk: str, px: float, score: float):
+            """Round-trip cost of trading the prediction at the reference size (Rust cost model)."""
+            if tk not in market:
+                vol = adv = None
+                try:
+                    df = provider.get_ohlcv(tk, days=90)
+                    if df is not None and "Close" in df:
+                        r = df["Close"].pct_change().dropna().tail(60)
+                        vol = float(r.std(ddof=1)) if len(r) >= 20 else None
+                    if df is not None and "Volume" in df:
+                        v = df["Volume"].dropna().tail(20)
+                        adv = float(v.mean()) if len(v) >= 5 and float(v.mean()) > 0 else None
+                except Exception as exc:
+                    logger.debug(f"cost inputs for {tk} unavailable: {exc}")
+                market[tk] = (vol, adv)
+            vol, adv = market[tk]
+            agency_config = store.config
+            c = combiner._quant().gateway.transaction_cost(
+                px, agency_config.COST_REF_NOTIONAL / px, side="buy" if score > 0 else "sell",
+                adv=adv, daily_vol=vol, holding_days=agency_config.HORIZON_DAYS, opens_short=score < 0)
+            return c.round_trip
+
         news = (self._last_news or {}).get("ticker_sentiment") or {}
         sources = {s["strategy"] for s in signals if s.get("strategy")} | {"news_sentiment"}
         with connect() as conn:
@@ -539,7 +584,7 @@ class Orchestrator:
         )
         raw = [(c["source"], e["ticker"], c["score"]) for e in ensemble for c in e["components"]]
         with connect() as conn:
-            recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, price)
+            recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, price, cost=cost)
         skills = {src: combiner.skill_for(src, regime, states) for src in sources}
         kg_written = feedback.write_skills(self.regime_agent.db, regime, skills, now.isoformat())
         for e in ensemble:

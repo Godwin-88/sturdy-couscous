@@ -23,6 +23,12 @@ PAYOFF_ODDS = float(os.getenv("AGENCY_PAYOFF_ODDS", "1.5"))
 MAX_WIN_PROB = float(os.getenv("AGENCY_MAX_WIN_PROB", "0.75"))
 CALIB_PRIOR_N = float(os.getenv("AGENCY_CALIB_PRIOR_N", "20"))
 CALIB_BINS = int(os.getenv("AGENCY_CALIB_BINS", "5"))
+# Costs. A prediction is scored as if traded at COST_REF_NOTIONAL (USD) and held
+# its horizon: round-trip half-spread + square-root impact + fees (+ borrow for a
+# short), from the Rust cost model. Rows recorded before costs were kept are
+# charged LEGACY_ROUND_TRIP_COST so old track records are not flattered.
+COST_REF_NOTIONAL = float(os.getenv("AGENCY_COST_REF_NOTIONAL", "10000"))
+LEGACY_ROUND_TRIP_COST = float(os.getenv("AGENCY_LEGACY_ROUND_TRIP_COST", "0.002"))
 # Knowledge-graph deactivation: enough evidence that a strategy loses money in a regime.
 KG_MIN_N_EFF = float(os.getenv("AGENCY_KG_MIN_N_EFF", "30"))
 

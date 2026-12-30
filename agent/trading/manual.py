@@ -2,8 +2,8 @@
 
 Single-leg orders go through the full executor (order row, Rust risk gate,
 autonomy, broker with client_order_id, fill booking). Multi-leg option
-orders are checked leg by leg: every leg must pass the gate before the
-combined order is sent.
+orders go through `packages`: the gate charges the spread as one book
+change, and each leg gets an order row and booked fills.
 """
 
 from __future__ import annotations
@@ -89,27 +89,22 @@ async def gated_place(
 
 async def _place_multileg(client, agent_name, coid, symbol, side, qty, order_type, limit_price,
                           position_intent, order_class, legs):
+    """A spread as one package: one gate decision, one broker order, a booked row per leg."""
+    from . import packages
+
     ex = Executor(broker=AlpacaBroker(client))
-    failures = []
-    with connect() as conn:
-        for i, leg in enumerate(legs):
-            leg_side = str(leg.get("side", "buy")).lower()
-            intent = OrderIntent(agent_name, str(leg["symbol"]), leg_side, float(leg.get("qty", 1) or 1) * float(qty),
-                                 "option", client_order_id=f"{coid}:leg{i}")
-            quotes = await ex._quotes(conn, intent, ex.broker_for("alpaca"))
-            d = gate.check(conn, intent.proposal(), quotes, client_order_id=f"{coid}:leg{i}")
-            if not d.approved:
-                failures.append(f"leg {i} {leg['symbol']}: {d.reason}")
-    if failures:
+    out = await packages.place(ex, client, agent_name=agent_name, pkg=coid, symbol=symbol, side=side, qty=qty,
+                               order_type=order_type, limit_price=limit_price, position_intent=position_intent,
+                               order_class=order_class, legs=list(legs))
+    if out["state"] != "submitted":
+        code = {"risk_rejected": 422, "invalid": 400, "advisory": 403, "submit_failed": 400}.get(out["state"], 502)
         return _result(client, order_id="error", symbol=symbol, side=side, qty=float(qty), filled_qty=0,
                        filled_avg_price=0.0, status="error",
-                       raw={"error": "risk_rejected: " + " | ".join(failures), "client_order_id": coid},
-                       http_status=422)
-    try:
-        res = await client._submit_option(symbol, int(qty), side, position_intent or "buy_to_open", order_type,
-                                          limit_price, order_class, legs, client_order_id=coid)
-    except LiveTradingNotAllowed as exc:
-        return _result(client, order_id="error", symbol=symbol, side=side, qty=float(qty), filled_qty=0,
-                       filled_avg_price=0.0, status="error", raw={"error": str(exc)}, http_status=403)
-    logger.info(f"multi-leg {coid} passed the gate leg by leg; broker status {res.status}")
+                       raw={"error": f"{out['state']}: {out['reason']}", "client_order_id": coid,
+                            "state": out["state"]},
+                       http_status=code)
+    res = out["broker"]
+    res.raw = {**(res.raw or {}), "client_order_id": coid,
+               "legs_booked": [{"client_order_id": r["client_order_id"], "symbol": r["symbol"],
+                                "state": r["state"], "filled_qty": float(r["filled_qty"])} for r in out["legs"]]}
     return res

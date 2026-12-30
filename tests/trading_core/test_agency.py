@@ -101,7 +101,11 @@ def test_risk_agent_orders_pass_schema_validation(monkeypatch):
     async def portfolio():
         return {"nav": 100_000.0, "positions": {}}
 
-    prices = pd.Series([100.0 + 0.1 * i for i in range(90)])
+    import numpy as np
+
+    rng = np.random.default_rng(7)
+    prices = pd.Series(100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, 90))))  # σ_d ≈ 1%
+    monkeypatch.setattr(agent, "_adv", lambda t: 50_000_000.0)
     monkeypatch.setattr(agent, "get_portfolio_state", portfolio)
     monkeypatch.setattr(agent, "_fetch_recent_prices", lambda: {"SPY": prices})
     monkeypatch.setattr(agent, "_marginal_var", lambda *a, **k: 0.0)
@@ -110,7 +114,9 @@ def test_risk_agent_orders_pass_schema_validation(monkeypatch):
     assert len(orders) == 1
     o = orders[0]
     assert o["rationale"] == e["rationale"] and o["win_prob"] == e["win_prob"]
-    assert o["kelly_fraction"] == pytest.approx(round(kelly(0.7, e["win_prob"]), 4))
+    # Sized net of costs (Rust size_with_costs); below the cost-free Kelly, never above.
+    assert 0 < o["kelly_fraction"] <= round(kelly(0.7, e["win_prob"]), 4)
+    assert o["round_trip_cost"] > 0
 
 
 # ── Outcome loop on Postgres ─────────────────────────────────────────────────
@@ -163,7 +169,50 @@ def test_resolution_scores_direction_and_waits_for_price(agency_db):
         cur.execute("SELECT ticker, won, fwd_return FROM signal_outcomes "
                     "WHERE resolved_at IS NOT NULL ORDER BY ticker")
         assert cur.fetchall() == [("QQQ", True, pytest.approx(-0.01)), ("SPY", True, pytest.approx(0.01))]
-    assert store.track_record(agency_db, "m") == [pytest.approx(0.01), pytest.approx(0.01)]
+    # Net of costs: no cost was recorded, so the legacy charge applies.
+    net = 0.01 - config.LEGACY_ROUND_TRIP_COST
+    assert store.track_record(agency_db, "m") == [pytest.approx(net), pytest.approx(net)]
+
+
+def test_track_record_is_net_of_the_recorded_cost_and_skill_is_gross(agency_db):
+    raw = [("m", "SPY", 0.5)]
+    store.record_predictions(agency_db, "c", "Trending", T0, raw, [], lambda t: 100.0, horizon_days=5,
+                             cost=lambda tk, px, z: 0.004)
+    store.resolve_due(agency_db, T0 + timedelta(days=5), lambda t: 101.0)
+    assert store.track_record(agency_db, "m") == [pytest.approx(0.01 - 0.004)]
+    with agency_db.cursor() as cur:
+        cur.execute("SELECT won, fwd_return, cost FROM signal_outcomes")
+        assert cur.fetchone() == (True, pytest.approx(0.01), pytest.approx(0.004))  # direction gross
+
+
+def test_edge_smaller_than_cost_is_a_losing_track_record(agency_db):
+    """A source right 60% of the time on ±0.3% moves earns 0.06% gross per call,
+    less than a 0.2% round trip: net mean must be negative."""
+    rng = __import__("random").Random(3)
+    for k in range(200):
+        win = rng.random() < 0.6
+        store.record_predictions(agency_db, f"c{k}", "Trending", T0, [("tiny", "SPY", 0.5)], [],
+                                 lambda t: 100.0, horizon_days=1, cost=lambda tk, px, z: 0.002)
+        store.resolve_due(agency_db, T0 + timedelta(days=1), lambda t, w=win: 100.3 if w else 99.7)
+    r = store.track_record(agency_db, "tiny")
+    assert len(r) == 200 and sum(r) / len(r) < 0
+
+
+def test_unadjusted_split_is_excluded_from_skill_and_track_record(agency_db):
+    """Regression for data quality: a 2-for-1 split read as a −50% return would
+    score a correct long as a catastrophic loss."""
+    store.record_predictions(agency_db, "c", "Trending", T0, [("m", "SPY", 0.5), ("m", "QQQ", 0.5)], [],
+                             lambda t: 100.0, horizon_days=5)
+    px = {"SPY": 50.4, "QQQ": 101.0}  # SPY split 2-for-1, unadjusted
+    assert store.resolve_due(agency_db, T0 + timedelta(days=5), px.get) == 2
+    with agency_db.cursor() as cur:
+        cur.execute("SELECT ticker, excluded, won FROM signal_outcomes ORDER BY ticker")
+        rows = cur.fetchall()
+    assert rows[0][0] == "QQQ" and rows[0][1] is None
+    assert rows[1][0] == "SPY" and "split" in rows[1][1] and rows[1][2] is None
+    assert len(store.track_record(agency_db, "m")) == 1
+    states = store.skill_states(agency_db, ["m"], "Trending")
+    assert states[("m", "*")] is not None
 
 
 def test_calibration_learns_from_ensemble_outcomes(agency_db):

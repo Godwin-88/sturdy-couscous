@@ -3,13 +3,15 @@ import {
 } from "recharts";
 import { agentApi, RiskMetrics } from "@/lib/api";
 import { usePolling } from "@/hooks/usePolling";
+import RiskUnavailable, { RiskWarnings } from "@/components/RiskUnavailable";
 import { ShieldAlert, TrendingDown, Percent } from "lucide-react";
 import { fmt$, fmtPct } from "@/lib/utils";
 import clsx from "clsx";
 
 export default function RiskPanel() {
-  const { data, loading } = usePolling<RiskMetrics>(agentApi.risk, 15_000);
+  const { data, loading, error, refresh } = usePolling<RiskMetrics>(agentApi.risk, 15_000);
 
+  if (error) return <RiskUnavailable error={error} onRetry={refresh} />;
   if (loading || !data) return <Skeleton />;
 
   const ddPct      = data.drawdown_current / (data.drawdown_limit || 1);
@@ -27,6 +29,7 @@ export default function RiskPanel() {
           </span>
         )}
       </div>
+      <RiskWarnings warnings={data.warnings} haltReason={data.halted ? data.halt_reason : null} />
 
       {/* Exposure row */}
       <div className="grid grid-cols-2 gap-3">

@@ -1,0 +1,81 @@
+"""Kill switches on Postgres: the portfolio breaker latches the kill switch, the
+strategy breaker demotes a strategy that loses money after costs."""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from agency import promotion, store
+from trading import controls, monitor
+
+T0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def agency_db(db):
+    with db.cursor() as cur:
+        cur.execute("TRUNCATE signal_outcomes, strategy_status, strategy_promotions RESTART IDENTITY")
+    db.commit()
+    return db
+
+
+def nav(db, *values):
+    with db.cursor() as cur:
+        for v in values:
+            cur.execute("INSERT INTO portfolio_state (cash_balance, nav) VALUES (%s, %s)", (v, v))
+
+
+def test_drawdown_breaker_latches_the_kill_switch(db):
+    nav(db, 1_100_000, 980_000)  # −10.9% from the peak
+    out = monitor.portfolio(db)
+    assert out["trip"] and out["latched"]
+    ks = controls.get_kill_switch(db)
+    assert ks.on and "portfolio breaker" in ks.reason
+    # Recovery does not unlatch: a person must.
+    nav(db, 1_050_000)
+    again = monitor.portfolio(db)
+    assert controls.get_kill_switch(db).on and not again["latched"]
+
+
+def test_book_exactly_at_the_limit_trips(db):
+    """Regression (float boundary): 1 − 90/100 = 0.0999…98 read as under 10%."""
+    with db.cursor() as cur:
+        cur.execute("TRUNCATE portfolio_state")
+    nav(db, 100.0, 90.0)
+    assert monitor.portfolio(db)["trip"]
+
+
+def test_healthy_book_does_not_trip(db):
+    nav(db, 1_010_000)
+    out = monitor.portfolio(db)
+    assert not out["trip"] and not controls.get_kill_switch(db).on
+
+
+def _record(db, source, k, ret, cost=0.001):
+    store.record_predictions(db, f"c{source}{k}", "Trending", T0 + timedelta(days=k), [(source, "SPY", 0.5)],
+                             [], lambda t: 100.0, horizon_days=1, cost=lambda tk, px, z: cost)
+    store.resolve_due(db, T0 + timedelta(days=k + 1), lambda t: 100.0 * (1 + ret))
+
+
+def test_losing_strategy_is_demoted_and_the_demotion_replays(agency_db):
+    import random
+
+    rng = random.Random(11)
+    for k in range(60):
+        _record(agency_db, "loser", k, rng.gauss(-0.004, 0.005))   # loses after costs
+        _record(agency_db, "winner", k, rng.gauss(0.006, 0.005))   # earns after costs
+    out = monitor.strategies(agency_db)
+    assert out["monitored"] == 2
+    assert [t["strategy"] for t in out["tripped"]] == ["loser"]
+    assert store.statuses(agency_db)["loser"] == "shadow"
+    assert store.statuses(agency_db).get("winner", "paper") == "paper"
+    r = promotion.replay(agency_db, out["tripped"][0]["decision_id"])
+    assert r["identical"]
+    # Demoted strategies are no longer monitored (they no longer trade).
+    assert monitor.strategies(agency_db)["monitored"] == 1
+
+
+def test_few_observations_never_trip(agency_db):
+    for k in range(10):
+        _record(agency_db, "new", k, -0.02)
+    assert monitor.strategies(agency_db)["tripped"] == []

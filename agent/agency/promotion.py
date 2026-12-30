@@ -71,12 +71,44 @@ def decide_and_apply(conn, strategy: str, requested: str, who: str,
     return {**d, "decision_id": decision_id, "n_trials": req["n_trials"], "observations": len(req["returns"])}
 
 
+def demote_by_breaker(conn, strategy: str, request: dict, decision: dict, who: str = "breaker") -> dict:
+    """Move a strategy to shadow on a strategy-breaker trip; stored like a promotion.
+
+    The row's request carries `breaker` (the returns and parameters), so replay
+    re-runs the breaker instead of the promotion rule.
+    """
+    q = _quant()
+    current = current_status(conn, strategy)
+    req = {"strategy": strategy, "current": current, "requested": "shadow", "breaker": request}
+    d = {"approved": True, "reason": f"strategy breaker: {decision['reason']}", "breaker": decision}
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO strategy_promotions (strategy, current_status, requested, approved, reason, request,
+                                                decision, engine_version, requested_by)
+               VALUES (%s, %s, 'shadow', TRUE, %s, %s, %s, %s, %s) RETURNING id""",
+            (strategy, current, d["reason"], json.dumps(req), json.dumps(d), q.engine_version(), who),
+        )
+        decision_id = cur.fetchone()[0]
+        cur.execute(
+            """INSERT INTO strategy_status (strategy, status, changed_by, decision_id) VALUES (%s, 'shadow', %s, %s)
+               ON CONFLICT (strategy) DO UPDATE SET status = 'shadow', changed_by = EXCLUDED.changed_by,
+                   changed_at = NOW(), decision_id = EXCLUDED.decision_id""",
+            (strategy, who, decision_id),
+        )
+    return {**d, "decision_id": decision_id}
+
+
 def replay(conn, decision_id: int) -> dict:
     with conn.cursor() as cur:
         cur.execute("SELECT request, decision FROM strategy_promotions WHERE id = %s", (decision_id,))
         row = cur.fetchone()
     if row is None:
         raise KeyError(decision_id)
+    if "breaker" in row[0]:  # a demotion by the strategy breaker
+        b = row[0]["breaker"]
+        again_b = _quant().gateway.strategy_breaker(b["returns"], **b["params"])
+        return {"decision_id": decision_id, "identical": again_b == row[1]["breaker"],
+                "recorded": row[1], "replayed": again_b}
     again = _quant().alpha.promotion(row[0])
     return {"decision_id": decision_id, "identical": again == row[1], "recorded": row[1], "replayed": again}
 

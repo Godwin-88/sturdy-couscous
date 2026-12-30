@@ -1,0 +1,74 @@
+"""Portfolio and strategy kill switches, run every cycle (Rust `risk::breakers`).
+
+Portfolio breaker. Drawdown from peak and loss since the day started, on the
+ledger's equity series (`portfolio_state`), against the gate's limits. A trip
+*latches* the persisted kill switch with the reason: the gate already refuses
+new risk past a limit order by order, but a latch also stops everything after
+the book recovers a little, until a person has looked and turned it off.
+
+Strategy breaker. For every source trading on paper or live, a one-sided
+t-test of its net track record (sign·return − cost) against zero edge, with a
+Bonferroni correction across the m strategies monitored: trips when
+z ≤ −Φ⁻¹(1 − α/m). A trip demotes the strategy to shadow (it keeps being
+scored, it stops trading); the decision is stored and replays.
+
+The false-alarm rate per cycle is at most α across all strategies
+(Bonferroni); a strategy needs `min_obs` resolved predictions before it can
+trip, so a new strategy cannot be stopped by a few unlucky draws.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Dict, Optional
+
+from loguru import logger
+
+from . import controls, gate
+from .quant import gateway
+
+ALPHA = float(os.getenv("STRATEGY_BREAKER_ALPHA", "0.01"))
+MIN_OBS = int(os.getenv("STRATEGY_BREAKER_MIN_OBS", "30"))
+
+
+def portfolio(conn) -> Dict[str, Any]:
+    snap = gate.snapshot(conn)
+    limits = controls.load_limits(conn)
+    d = gateway.portfolio_breaker(snap.equity, snap.peak_equity, snap.day_start_equity,
+                                  limits.max_drawdown_pct, limits.max_daily_loss_pct)
+    latched = False
+    if d["trip"] and not snap.kill_switch:
+        controls.trip_kill_switch(conn, f"portfolio breaker: {d['reason']}", "breaker")
+        latched = True
+        logger.critical(f"portfolio breaker tripped, kill switch latched: {d['reason']}")
+    return {**d, "latched": latched, "kill_switch": bool(snap.kill_switch or latched)}
+
+
+def strategies(conn, who: str = "breaker") -> Dict[str, Any]:
+    from ._compat import agent_module
+
+    store = agent_module("agency.store")
+    promotion = agent_module("agency.promotion")
+    statuses = store.statuses(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT source FROM signal_outcomes WHERE source <> 'ensemble'")
+        sources = sorted(r[0] for r in cur.fetchall())
+    default = store.config.DEFAULT_STATUS
+    trading = [s for s in sources if statuses.get(s, default) in ("paper", "live")]
+    m = max(1, len(trading))
+    out: Dict[str, Any] = {"monitored": len(trading), "tripped": []}
+    for s in trading:
+        req = {"returns": store.track_record(conn, s),
+               "params": {"alpha": ALPHA, "n_strategies": m, "min_obs": MIN_OBS, "expected_edge": 0.0}}
+        d = gateway.strategy_breaker(req["returns"], alpha=ALPHA, n_strategies=m, min_obs=MIN_OBS,
+                                     expected_edge=0.0)
+        if d["trip"]:
+            res = promotion.demote_by_breaker(conn, s, req, d, who)
+            out["tripped"].append({"strategy": s, "reason": d["reason"], "decision_id": res["decision_id"]})
+            logger.warning(f"strategy breaker: {s} demoted to shadow ({d['reason']})")
+    return out
+
+
+def run(conn) -> Dict[str, Any]:
+    """Both breakers. A failure is reported, never swallowed: the cycle logs it."""
+    return {"portfolio": portfolio(conn), "strategies": strategies(conn)}

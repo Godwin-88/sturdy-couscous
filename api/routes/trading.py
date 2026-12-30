@@ -159,6 +159,52 @@ async def reconcile_now(who: str = Depends(require_admin)):
     return r
 
 
+class AdoptReq(BaseModel):
+    symbols: Optional[List[str]] = Field(default=None, description="breaks to adopt; all when omitted")
+    dry_run: bool = True
+
+
+@router.post("/positions/adopt")
+async def adopt_positions(req: AdoptReq, who: str = Depends(require_admin)):
+    """Book broker positions the ledger does not know, so reconciliation is clean.
+
+    Dry-run by default: returns the plan (difference and price per symbol). With
+    dry_run=false each difference is booked as a filled `adopt` order at the
+    broker's average entry price (a transfer: cash does not move). The kill
+    switch a break tripped stays on; turn it off once the plan is booked.
+    """
+    from agent.execution_agent import ExecutionAgent
+    from agent.trading import external
+
+    broker = ExecutionAgent().executor.broker_for("alpaca")
+    if not broker.real or getattr(broker, "name", "") != "alpaca":
+        raise HTTPException(409, "adopt needs a real broker (Alpaca paper or live)")
+    raw = await broker.client.get_positions()
+    with connect() as conn:
+        return external.adopt(conn, raw, who, symbols=req.symbols, dry_run=req.dry_run)
+
+
+class SettleReq(BaseModel):
+    symbol: str = Field(min_length=1, max_length=32)
+    price: float = Field(ge=0)
+    reason: str = Field(min_length=3, max_length=200)
+
+
+@router.post("/positions/settle")
+def settle_position(req: SettleReq, who: str = Depends(require_admin)):
+    """Close a position at its settlement price: an option expiry, an event contract
+    resolving (0 or 1), an assignment. Booked as a filled `settle` order."""
+    from agent.trading import external
+
+    with connect() as conn:
+        try:
+            return external.settle(conn, req.symbol, req.price, who, req.reason)
+        except KeyError:
+            raise HTTPException(404, f"no open position in {req.symbol}")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+
 @router.get("/decisions/{decision_id}/replay")
 def replay(decision_id: int):
     """Re-run a stored risk decision; `identical` proves the gate is deterministic."""

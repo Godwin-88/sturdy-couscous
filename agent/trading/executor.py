@@ -53,7 +53,7 @@ class OrderIntent:
             out.append(f"quantity must be a positive finite number, got {self.quantity!r}")
         if self.side not in ("buy", "sell"):
             out.append(f"side must be buy or sell, got {self.side!r}")
-        if self.asset_class not in ("equity", "option", "crypto"):
+        if self.asset_class not in ("equity", "option", "crypto", "event"):
             out.append(f"unsupported asset class {self.asset_class!r}")
         if self.order_type not in ("market", "limit"):
             out.append(f"unsupported order type {self.order_type!r}")
@@ -97,15 +97,30 @@ def default_broker(venue: str, mode: str) -> Broker:
         return AlpacaBroker()
     if venue == "kraken" and mode == "live":
         return KrakenBroker()
+    if venue == "dreamdex":  # the relay itself is paper (DRY_RUN) or live
+        from .events import DreamdexBroker
+
+        return DreamdexBroker()
     return SimulatedBroker()
 
 
 async def default_quotes(symbols: Mapping[str, str], broker: Broker) -> Dict[str, "gateway.Quote"]:
-    from . import quotes
+    """Quotes for every symbol the gate needs; event contracts always come from the relay book."""
+    from . import events, quotes
 
-    if broker.real:
-        return quotes.alpaca_quotes(symbols)
-    return quotes.close_proxy_quotes(symbols)
+    ev = [s for s, ac in symbols.items() if ac == "event"]
+    rest = {s: ac for s, ac in symbols.items() if ac != "event"}
+    out: Dict[str, gateway.Quote] = events.event_quotes(ev) if ev else {}
+    if rest:
+        if broker.name == "dreamdex":  # held stocks/options: broker quotes if configured, else the close proxy
+            got = quotes.alpaca_quotes(rest)
+            missing = [s for s in rest if s not in got]
+            out.update(got)
+            if missing:
+                out.update(quotes.close_proxy_quotes(missing))
+        else:
+            out.update(quotes.alpaca_quotes(rest) if broker.real else quotes.close_proxy_quotes(rest))
+    return out
 
 
 def evidence_chain_recorder(kind: str, payload: Dict[str, Any]) -> None:
