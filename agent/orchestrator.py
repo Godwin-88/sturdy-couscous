@@ -325,6 +325,9 @@ class Orchestrator:
             try:
                 synced = await self.execution_agent.sync_open_orders()
                 recon = await self.execution_agent.reconcile()
+                # Kill switches: a portfolio breaker latches the kill switch; a
+                # strategy losing money after costs (Bonferroni t-test) is demoted.
+                audit["breakers"] = self._run_breakers()
                 if recon is not None:
                     audit["reconciliation"] = {"ok": recon["ok"], "breaks": len(recon["breaks"]),
                                                "halted": recon["halted"]}
@@ -498,6 +501,24 @@ class Orchestrator:
             out.append(new_sig)
         logger.info(f"MacroOverlay: {max_reduction:.0%} size reduction")
         return out
+
+    def _run_breakers(self) -> dict:
+        try:
+            from agent.trading import monitor
+            from agent.trading.db import connect
+        except ModuleNotFoundError as e:
+            if e.name not in ("agent", "agent.trading"):
+                raise
+            from trading import monitor
+            from trading.db import connect
+        try:
+            with connect() as conn:
+                return monitor.run(conn)
+        except Exception as exc:
+            # The breakers could not run: say so loudly. Orders still pass the
+            # gate, which checks drawdown and daily loss itself.
+            logger.exception(f"breaker monitor failed: {exc}")
+            return {"error": str(exc)}
 
     def _agency_step(self, signals: list[dict], regime: str, regime_result: dict,
                      cycle_id: str) -> tuple[list[dict], dict]:
