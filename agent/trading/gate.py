@@ -27,6 +27,8 @@ OrderProposal = gateway.OrderProposal
 
 def instrument_for(symbol: str, asset_class: str = "equity", sector: Optional[str] = None) -> "gateway.Instrument":
     """Instrument from a ledger/broker symbol. Options are parsed from the OCC symbol."""
+    if asset_class == "event" or str(symbol).startswith("EC:"):
+        return gateway.event_contract(symbol)
     if asset_class == "option" or (asset_class not in ("equity", "crypto") and _looks_like_option(symbol)):
         try:
             from ._compat import agent_module
@@ -50,6 +52,8 @@ def _looks_like_option(symbol: str) -> bool:
 
 def _ledger_asset_class(raw: Optional[str], symbol: str) -> str:
     raw = (raw or "").lower()
+    if raw == "event" or str(symbol).startswith("EC:"):
+        return "event"
     if "option" in raw:
         return "option"
     if "crypto" in raw or "/" in symbol or symbol.upper().endswith("-USD"):
@@ -125,8 +129,10 @@ def check(
     returns_history: Optional[Mapping[str, Sequence[float]]] = None,
     sectors: Optional[Mapping[str, str]] = None,
     now: Optional[float] = None,
+    legs: Sequence["gateway.OrderProposal"] = (),
 ) -> "gateway.RiskDecision":
-    """Run the gateway on one order and store the decision. Never raises for a bad order."""
+    """Run the gateway on one order, or a package (`order` + `legs`, e.g. a spread,
+    charged as one book change), and store the decision. Never raises for a bad order."""
     now = now if now is not None else time.time()
     # Savepoints keep the caller's transaction (e.g. the new order row) usable after an error.
     with conn.cursor() as cur:
@@ -139,7 +145,7 @@ def check(
         with conn.cursor() as cur:
             cur.execute("ROLLBACK TO SAVEPOINT gate_check")
         return _rejected("controls_unavailable", str(exc))
-    request = gateway.build_request(order, snap, quotes, limits, now)
+    request = gateway.build_request(order, snap, quotes, limits, now, legs=list(legs))
     decision = gateway.evaluate_request(request)
     try:
         _store(conn, client_order_id, request, decision)

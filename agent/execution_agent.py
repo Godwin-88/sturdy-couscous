@@ -20,14 +20,14 @@ from typing import Any, Mapping, Sequence
 from loguru import logger
 
 try:  # imported as agent.execution_agent (API) or execution_agent (agent container)
-    from agent.trading import oms, reconcile
+    from agent.trading import oms, packages, reconcile
     from agent.trading.db import connect
     from agent.trading.executor import Executor, OrderIntent
     from agent.trading.live import trading_mode
 except ModuleNotFoundError as _e:
     if _e.name not in ("agent", "agent.trading"):
         raise
-    from trading import oms, reconcile
+    from trading import oms, packages, reconcile
     from trading.db import connect
     from trading.executor import Executor, OrderIntent
     from trading.live import trading_mode
@@ -80,8 +80,16 @@ class ExecutionAgent:
         with connect() as conn:
             open_orders = oms.list_orders(conn, ["submitted", "partially_filled", "unknown"], limit=500)
         updated = 0
+        packages_seen = set()
         for o in open_orders:
             coid = o["client_order_id"]
+            pkg = (o.get("payload") or {}).get("package")
+            if pkg:  # a spread leg: the broker knows the package, which reports every leg
+                if pkg in packages_seen:
+                    continue
+                packages_seen.add(pkg)
+                updated += await self._sync_package(broker, pkg)
+                continue
             try:
                 info = await broker.client.get_order_by_client_id(coid)
             except Exception as exc:
@@ -106,6 +114,23 @@ class ExecutionAgent:
                     oms.transition(conn, coid, end, {"sync": info["status"]})
                     updated += 1
         return updated
+
+    async def _sync_package(self, broker, pkg: str) -> int:
+        try:
+            info = await broker.client.get_order_by_client_id(pkg)
+        except Exception as exc:
+            logger.warning(f"package sync failed for {pkg}: {exc}")
+            return 0
+        with connect() as conn:
+            if info is None:
+                n = 0
+                for r in packages.leg_rows(conn, pkg):
+                    if r["state"] == "unknown":
+                        oms.transition(conn, r["client_order_id"], "submit_failed",
+                                       {"sync": "not found at broker"}, reason="not found at broker")
+                        n += 1
+                return n
+            return packages.book_broker_legs(conn, pkg, info)
 
     async def reconcile(self) -> dict[str, Any] | None:
         """Compare the ledger with the broker; a break trips the kill switch. Real brokers only."""

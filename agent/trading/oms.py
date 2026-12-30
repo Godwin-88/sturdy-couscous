@@ -196,14 +196,17 @@ def _apply_to_ledger(conn, order: Dict[str, Any], qty: float, price: float, fee:
 
 
 def record_fill(
-    conn, coid: str, fill_id: str, quantity: float, price: float, fee: float = 0.0
+    conn, coid: str, fill_id: str, quantity: float, price: float, fee: float = 0.0,
+    *, settlement: bool = False,
 ) -> Tuple[Dict[str, Any], bool]:
     """Record one fill exactly once and apply it to the ledger.
 
-    Returns (order, applied); applied is False for a duplicate fill_id.
+    Returns (order, applied); applied is False for a duplicate fill_id. Only a
+    settlement (an option expiring worthless, an event contract resolving
+    against us) may book at a price of 0.
     """
-    if not (quantity > 0 and price > 0):
-        raise ValueError("fill quantity and price must be positive")
+    if not (quantity > 0 and (price > 0 or (settlement and price == 0))):
+        raise ValueError("fill quantity must be positive and price positive (0 only for a settlement)")
     order = get_order(conn, coid, for_update=True)
     if order is None:
         raise InvalidTransition(f"no order {coid}")
@@ -221,7 +224,7 @@ def record_fill(
     if filled > total * (1 + 1e-9):
         raise InvalidTransition(f"{coid}: fills ({filled}) exceed order quantity ({total})")
     avg_before = float(order["avg_fill_price"] or 0.0)
-    avg = (filled_before * avg_before + quantity * price) / filled
+    avg = (filled_before * avg_before + quantity * price) / filled if filled > 0 else 0.0
     _apply_to_ledger(conn, order, quantity, price, fee)
     state = "filled" if filled >= total * (1 - 1e-9) else "partially_filled"
     fees = float(order["fees"]) + fee

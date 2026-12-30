@@ -3,12 +3,14 @@
 Surfaces the DreamDEXAgent's cached markets/candidates plus relay state
 (positions, fills, claim sweep). Read-only except /claim (human-gated).
 Two-phase preview/confirm pattern mirrors /crypto (human-in-the-loop, U21).
+Orders go through the one executor and the Rust gate, like every other venue.
 """
 import json
 import os
 
 import redis
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from loguru import logger
 
 from agent.dreamdex_adapter import (
@@ -17,7 +19,6 @@ from agent.dreamdex_adapter import (
     get_fills,
     get_markets,
     get_balances,
-    place_order,
     claim as relay_claim,
 )
 
@@ -97,12 +98,14 @@ def status():
 
 
 @router.post("/order")
-def order(body: dict):
-    """Place a C-E-I order through the relay (two-phase confirmed at the UI).
+async def order(body: dict):
+    """Place an event-contract order through the one executor (two-phase confirmed at the UI).
 
-    Human gate: rejected while DREAMDEX_FROZEN=1 (U6 kill-switch). The relay
-    itself still enforces Trading-on-chain, ask-depth floor, qty bounds and
-    per-minute rate limit before any broadcast.
+    Like every order: an idempotent order row, the Rust pre-trade gate (kill
+    switch, quote fresh and not crossed, price in (0, 1), worst-case loss in the
+    VaR budget, loss breakers), the `manual` (person-confirmed) autonomy level, then the relay,
+    with the fill booked to the ledger. DREAMDEX_FROZEN=1 still refuses first.
+    The relay keeps its own on-chain, depth and rate checks.
     """
     if os.getenv("DREAMDEX_FROZEN", "0").lower() in ("1", "true", "yes"):
         raise HTTPException(status_code=423, detail="frozen — unfreeze first")
@@ -117,7 +120,24 @@ def order(body: dict):
         raise HTTPException(status_code=400, detail="qty must be an integer")
     if qty < 1:
         raise HTTPException(status_code=400, detail="qty must be >= 1")
-    return place_order(str(market_id), str(side), qty)
+    try:
+        from agent.trading.events import symbol_for
+        from agent.trading.executor import Executor, OrderIntent
+    except ModuleNotFoundError:  # flat layout (agent/ on sys.path)
+        from trading.events import symbol_for
+        from trading.executor import Executor, OrderIntent
+
+    symbol = symbol_for(str(market_id), side)
+    intent = OrderIntent("manual", symbol, "buy", float(qty), "event", venue="dreamdex",
+                         meta={"market_id": str(market_id), "outcome": side})
+    r = await Executor().submit(intent)
+    code = {"risk_rejected": 422, "invalid": 400, "advisory": 403, "broker_rejected": 400,
+            "submit_failed": 502, "unknown": 202, "pending_approval": 202}.get(r.state, 200)
+    body = {"ok": r.state in ("filled", "submitted", "partially_filled"), "state": r.state,
+            "reason": r.reason, "client_order_id": r.client_order_id, "symbol": symbol,
+            "marketId": str(market_id), "side": side, "qty": qty, "filled_qty": r.filled_qty,
+            "estPrice": r.avg_fill_price, "intentId": r.broker_order_id}
+    return JSONResponse(status_code=code, content=body)  # the panel reads ok/state/reason at top level
 
 
 @router.post("/claim")

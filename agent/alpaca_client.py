@@ -145,6 +145,11 @@ class AlpacaClient:
             "id": str(o.id), "status": o.status.value if o.status else "unknown",
             "filled_qty": float(o.filled_qty or 0),
             "filled_avg_price": float(o.filled_avg_price) if o.filled_avg_price else None,
+            # A multi-leg order reports each leg's own fill.
+            "legs": [{"symbol": str(l.symbol), "filled_qty": float(l.filled_qty or 0),
+                      "filled_avg_price": float(l.filled_avg_price) if l.filled_avg_price else None,
+                      "status": l.status.value if getattr(l, "status", None) else None}
+                     for l in (getattr(o, "legs", None) or [])],
         }
 
     async def _submit_equity(self, symbol: str, side: str, qty: float,
