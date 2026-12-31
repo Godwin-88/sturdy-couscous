@@ -17,13 +17,15 @@ an `external` payload naming who did it and why, and an EvidenceChain entry.
 
 from __future__ import annotations
 
+import math
 import time
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from loguru import logger
 
 from . import gate, oms, reconcile
-from .db import dict_cursor
+from .db import LEDGER, dict_cursor, lock
 from .live import trading_mode
 from .quant import gateway
 
@@ -60,6 +62,8 @@ def _book(conn, coid: str, who: str, kind: str, symbol: str, side: str, qty: flo
 def adopt(conn, broker_raw: Iterable[Mapping[str, Any]], who: str, venue: str = "alpaca",
           symbols: Optional[Iterable[str]] = None, dry_run: bool = False) -> Dict[str, Any]:
     """Book the broker-vs-ledger difference for the chosen breaks (all if `symbols` is None)."""
+    if not dry_run:
+        lock(conn, LEDGER)  # before the first read: the difference must still be true when it is booked
     raw = list(broker_raw)
     by_norm = {reconcile.norm_symbol(p["symbol"]): p for p in raw}
     result = gateway.reconcile(reconcile.ledger_positions(conn, venue), reconcile.broker_positions(raw),
@@ -93,12 +97,8 @@ def adopt(conn, broker_raw: Iterable[Mapping[str, Any]], who: str, venue: str = 
               venue, {"ledger_qty": item["ledger_qty"], "broker_qty": item["broker_qty"]})
         # A transfer, not a trade: put back the cash the fill moved, so NAV rises by the position's value.
         mult = oms.CONTRACT_MULTIPLIER.get(ac, 1.0)
-        with dict_cursor(conn) as cur:
-            cur.execute("SELECT cash_balance, nav FROM portfolio_state ORDER BY id DESC LIMIT 1 FOR UPDATE")
-            last = cur.fetchone()
-            back = diff * item["price"] * mult
-            cur.execute("INSERT INTO portfolio_state (cash_balance, nav) VALUES (%s, %s)",
-                        (round(float(last["cash_balance"]) + back, 2), round(float(last["nav"]) + back, 2)))
+        back = Decimal(str(diff)) * Decimal(str(item["price"])) * Decimal(str(mult))
+        oms.move_cash(conn, back, "transfer", coid=coid, fill_id="adopt-1", by=who, flow=back, state="flow")
         item["client_order_id"] = coid
         _evidence("position_adopted", {"client_order_id": coid, "by": who, **item})
         logger.warning(f"adopted {diff:+g} {sym} at {item['price']} ({who})")
@@ -116,6 +116,7 @@ def settle(conn, symbol: str, price: float, who: str, reason: str) -> Dict[str, 
         raise ValueError("an event contract settles at 0 or 1")
     if not str(reason or "").strip():
         raise ValueError("a settlement needs a reason (expiry, resolution, assignment, ...)")
+    lock(conn, LEDGER)
     with dict_cursor(conn) as cur:
         cur.execute("SELECT direction, quantity, venue, asset_class FROM positions "
                     "WHERE ticker = %s AND status = 'open'", (symbol,))
@@ -132,3 +133,22 @@ def settle(conn, symbol: str, price: float, who: str, reason: str) -> Dict[str, 
                                    "quantity": qty, "reason": reason})
     return {"client_order_id": coid, "symbol": symbol, "closed_qty": qty, "price": float(price),
             "state": row["state"]}
+
+
+def move_capital(conn, amount: float, who: str, reason: str) -> Dict[str, Any]:
+    """Money put in (> 0) or taken out (< 0). Not a profit or a loss: the high-water mark and
+    the day's start move with it."""
+    if not (isinstance(amount, (int, float)) and math.isfinite(amount) and amount != 0):
+        raise ValueError("the amount must be a finite number other than 0")
+    if not str(reason or "").strip():
+        raise ValueError("a deposit or withdrawal needs a reason")
+    lock(conn, LEDGER)
+    from . import marks
+
+    if marks.cash(conn) + amount < 0:
+        raise ValueError("the withdrawal is larger than the cash balance")
+    d = Decimal(str(amount))
+    oms.move_cash(conn, d, "deposit" if amount > 0 else "withdrawal", by=f"{who}: {reason}"[:200], flow=d, state="flow")
+    out = {"amount": amount, "cash": marks.cash(conn), "by": who, "reason": reason}
+    _evidence("capital_moved", out)
+    return out

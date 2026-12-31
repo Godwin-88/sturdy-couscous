@@ -36,11 +36,16 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/events.py` | DreamDEX event contracts: `EC:<hash>:U|D` symbols, relay quotes (Trading markets only), `DreamdexBroker` |
 | `agent/trading/external.py` | Admin bookings outside the OMS: `adopt` broker-only positions (transfer), `settle` expiries/resolutions |
 | `agent/trading/monitor.py` | Every cycle: portfolio breaker latches the kill switch; strategy breaker (Bonferroni t-test, net of costs) demotes to shadow |
+| `agent/trading/marks.py` | The book at market: exit prices from the gate's quotes, `position_marks`, net worth, high-water mark, day start |
+| `agent/trading/backups.py` | Replays restored decisions, backup alarms, no trading after a restore before a clean comparison |
+| `infra/postgres/backup/` | `archive.sh`, `backup.sh` (nightly, weekly restore test), `restore.sh`; see `docs/runbook_backups.md` |
 | `agent/trading/evidence.py` | EvidenceChain store in Postgres (hash-chained decisions) |
 | `api/routes/trading.py` | `/trading/*`: controls, approvals, orders, reconcile, replay, `positions/adopt` (dry-run first), `positions/settle` (admin key) |
 | `infra/postgres/migrations/002_trading_core.sql` | Trading tables |
 | `infra/postgres/migrations/005_evidence_once.sql` | One scored forecast per source, ticker and session |
 | `infra/postgres/migrations/006_owner_settings.sql` | Owner settings and a reason for every limit change |
+| `infra/postgres/migrations/007_marks_and_cash.sql` | Marks, `cash_entries` (their sum is the balance), `pending_fills`, reason and outside capital per `portfolio_state` row |
+| `infra/postgres/migrations/008_backups.sql` | `backup_runs` |
 | `infra/postgres/migrations/004_tier1.sql` | Settlement fills at 0; `signal_outcomes.cost` and `.excluded` (apply by hand to an existing database) |
 
 **Invariants (do not break):**
@@ -60,6 +65,13 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
   fails the build otherwise. `/graph/edit` needs an admin key.
 - Tool output is untrusted data in `fe_agent`: it is enveloped and neutralised,
   and `prefill_order` needs a user trade request on a ticker the user named.
+- Whoever changes positions or cash takes `lock(conn, LEDGER)` before the first read; order of locks:
+  order row, `GATE`, `LEDGER`. Cash moves only through `oms.move_cash`. A fill is never dropped
+  (`oms.book_reported`), and the broker is never asked twice.
+- The gate reads, decides and accepts in one short transaction under `GATE`. Quotes and history are loaded
+  before it (`Executor.quotes_for`), never inside. Orders on their way count at their worst combination.
+- An unknown net worth is never "no loss": no new risk, exits pass, the breaker waits.
+- Money put in or taken out is entered with `external.move_capital`, or it reads as profit or loss.
 - Live trading needs both `ALPACA_LIVE=true` and `TRADING_ALLOW_LIVE=true`.
 - Every decision is stored with its full request and must replay identically.
 - The gate loads its own market data (`market.context`). New risk is refused without

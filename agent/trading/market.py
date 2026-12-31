@@ -26,7 +26,7 @@ from loguru import logger
 from ._compat import agent_module
 from .quant import gateway
 
-RULES = 2  # version of the gate's rules, stored in every request
+RULES = 3  # version of the gate's rules, stored in every request
 WINDOW = 500
 MAX_STALE = 3
 VOLUME_DAYS = 20
@@ -39,6 +39,7 @@ SECTOR_FUND = {
 }
 
 _bars: Dict[Tuple[str, date], pd.DataFrame] = {}
+_down: List[str] = []  # not empty: the last download raised, and what is missing is not known
 _interest: Dict[Tuple[str, date], float] = {}
 
 
@@ -111,11 +112,14 @@ def fetch_open_interest(symbol: str) -> Optional[float]:
     return float(oi) if oi is not None else None
 
 
-def bars(symbols: Mapping[str, str], now: float) -> Dict[str, pd.DataFrame]:
+def bars(symbols: Mapping[str, str], now: float, fetch: bool = True) -> Dict[str, pd.DataFrame]:
     """Bars on finished sessions, by date; a download that failed is tried again next time."""
     s, end = _sessions(), last_session(now)
     want = {k: c for k, c in symbols.items() if (k, end) not in _bars}
-    if want:
+    if want and not fetch and _down:
+        raise ConnectionError(_down[-1])
+    if want and fetch:
+        _down.append("the last download failed")
         for k in [k for k in _bars if k[1] != end]:
             del _bars[k]
         for k, f in fetch_bars(want, s.add(end, -(WINDOW + 1)), end).items():
@@ -124,6 +128,7 @@ def bars(symbols: Mapping[str, str], now: float) -> Dict[str, pd.DataFrame]:
             f = f[[d <= end and s.is_session(d) for d in f.index]]
             if len(f):
                 _bars[(k, end)] = f[~f.index.duplicated(keep="last")].sort_index()
+        _down.clear()
     return {k: _bars[(k, end)] for k in symbols if (k, end) in _bars}
 
 
@@ -140,13 +145,13 @@ def _judge(f: Optional[pd.DataFrame], end: date) -> Optional[str]:
 
 
 def histories(names: Mapping[str, str], sectors: Mapping[str, Optional[str]], now: float,
-              min_history: int) -> Tuple[Dict[str, List[float]], Dict[str, List[float]], Dict[str, str]]:
+              min_history: int, fetch: bool = True) -> Tuple[Dict[str, List[float]], Dict[str, List[float]], Dict[str, str]]:
     """(returns by name on common dates, stand-in returns by name, reasons for the rest)."""
     if not names:
         return {}, {}, {}
     end = last_session(now)
     funds = {u: SECTOR_FUND.get(sectors.get(u) or "", MARKET) for u in names}
-    frames = bars({**{f: "equity" for f in [*funds.values(), MARKET]}, **names}, now)
+    frames = bars({**{f: "equity" for f in [*funds.values(), MARKET]}, **names}, now, fetch)
     why = {k: r for k in {*names, *funds.values(), MARKET} if (r := _judge(frames.get(k), end))}
     full = {k: frames[k]["Close"] for k in frames if k not in why and len(frames[k]) > min_history}
     keep = [u for u in names if u in full]
@@ -188,8 +193,10 @@ def daily_vol(symbol: str, now: float, asset_class: str = "equity") -> Optional[
     return sd if math.isfinite(sd) and sd > 0 else None
 
 
-def _open_interest(symbol: str, now: float) -> Optional[float]:
+def _open_interest(symbol: str, now: float, fetch: bool = True) -> Optional[float]:
     key = (symbol, last_session(now))
+    if key not in _interest and not fetch:
+        return None
     if key not in _interest:
         try:
             oi = fetch_open_interest(symbol)
@@ -203,8 +210,9 @@ def _open_interest(symbol: str, now: float) -> Optional[float]:
 
 
 def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gateway.Holding"], now: float,
-            limits: "gateway.RiskLimits") -> Tuple[Dict[str, List[float]], Dict[str, Any]]:
-    """(returns_history, context) for the engine request."""
+            limits: "gateway.RiskLimits", fetch: bool = True) -> Tuple[Dict[str, List[float]], Dict[str, Any]]:
+    """(returns_history, context) for the engine request. With `fetch` False only what an earlier
+    call has loaded is used, and the rest is missing: the gate downloads nothing under its lock."""
     ordered = [o.instrument for o in orders]
     names: Dict[str, str] = {}
     sectors: Dict[str, Optional[str]] = {}
@@ -217,8 +225,8 @@ def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gatew
     ctx: Dict[str, Any] = {"rules": RULES, "proxies": {}, "no_history": {}, "volume": {}, "open_interest": {},
                            "sessions_to_expiry": {}}
     try:
-        returns, ctx["proxies"], ctx["no_history"] = histories(names, sectors, now, int(limits.min_history))
-        frames = bars({i.symbol: names[i.symbol] for i in ordered if i.symbol in names}, now)
+        returns, ctx["proxies"], ctx["no_history"] = histories(names, sectors, now, int(limits.min_history), fetch)
+        frames = bars({i.symbol: names[i.symbol] for i in ordered if i.symbol in names}, now, fetch)
     except Exception as exc:  # nothing is known: the engine refuses new risk
         logger.error(f"gate: price history unavailable: {exc}")
         returns, frames = {}, {}
@@ -226,7 +234,7 @@ def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gatew
     for i in ordered:
         if i.option:
             ctx["sessions_to_expiry"][i.symbol] = sessions_until(i.option.expiry, now)
-            oi = _open_interest(i.symbol, now)
+            oi = _open_interest(i.symbol, now, fetch)
             if oi is not None:
                 ctx["open_interest"][i.symbol] = oi
         elif i.symbol in frames and "Volume" in frames[i.symbol]:

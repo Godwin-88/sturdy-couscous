@@ -87,7 +87,8 @@ class ExecutionAgent:
         return n > 0 and age < (n + 1) * (option_orders.STEP_SECONDS + 10)
 
     async def sync_open_orders(self) -> int:
-        """Poll the broker for orders still open and book new fills (real brokers only)."""
+        """Book fills that waited for the ledger, then poll the broker for orders still open."""
+        oms.book_pending(self.executor.connect)
         broker = self.executor.broker_for(self.venue)
         if not broker.real or getattr(broker, "name", "") != "alpaca":
             return 0
@@ -111,25 +112,33 @@ class ExecutionAgent:
             except Exception as exc:
                 logger.warning(f"order sync failed for {coid}: {exc}")
                 continue
-            with connect() as conn:
-                row = oms.get_order(conn, coid, for_update=True)
-                if info is None:
-                    if row["state"] == "unknown":  # the broker never got it
-                        oms.transition(conn, coid, "submit_failed", {"sync": "not found at broker"},
-                                       reason="not found at broker")
-                        updated += 1
-                    continue
-                if row["state"] == "unknown":
-                    row = oms.transition(conn, coid, "submitted", {"sync": info["status"]},
-                                         broker_order_id=info["id"])
-                if info["filled_qty"] > float(row["filled_qty"]) and info["filled_avg_price"]:
-                    row, applied = oms.record_cumulative_fill(conn, coid, info["filled_qty"], info["filled_avg_price"])
-                    updated += int(applied)
-                end = _ALPACA_TERMINAL.get(info["status"])
-                if end and row["state"] in ("submitted", "partially_filled"):
-                    oms.transition(conn, coid, end, {"sync": info["status"]})
-                    updated += 1
+            try:
+                updated += self._book(coid, info)
+            except Exception as exc:  # the broker reports it again next cycle; the others go on
+                logger.error(f"fill of {coid} not booked: {exc}")
         return updated
+
+    @staticmethod
+    def _book(coid: str, info: dict | None) -> int:
+        with connect() as conn:
+            row = oms.get_order(conn, coid, for_update=True)
+            if info is None:
+                if row["state"] != "unknown":
+                    return 0
+                oms.transition(conn, coid, "submit_failed", {"sync": "not found at broker"},
+                               reason="not found at broker")  # the broker never got it
+                return 1
+            updated = 0
+            if row["state"] == "unknown":
+                row = oms.transition(conn, coid, "submitted", {"sync": info["status"]}, broker_order_id=info["id"])
+            if info["filled_qty"] > float(row["filled_qty"]) and info["filled_avg_price"]:
+                row, applied = oms.record_cumulative_fill(conn, coid, info["filled_qty"], info["filled_avg_price"])
+                updated += int(applied)
+            end = _ALPACA_TERMINAL.get(info["status"])
+            if end and row["state"] in ("submitted", "partially_filled"):
+                oms.transition(conn, coid, end, {"sync": info["status"]})
+                updated += 1
+            return updated
 
     async def _sync_package(self, broker, pkg: str, attempts: int = 1) -> int:
         try:
@@ -146,7 +155,16 @@ class ExecutionAgent:
                                        {"sync": "not found at broker"}, reason="not found at broker")
                         n += 1
                 return n
-            return packages.book_broker_legs(conn, pkg, info)
+            try:
+                return packages.book_broker_legs(conn, pkg, info)
+            except Exception as exc:
+                conn.rollback()
+                logger.error(f"fills of package {pkg} not booked: {exc}")
+                return 0
+
+    async def mark_book(self) -> dict[str, Any]:
+        """Net worth at today's prices, before anything is decided (plan JR1)."""
+        return await self.executor.mark_book(self.venue)
 
     async def reconcile(self) -> dict[str, Any] | None:
         """Compare the ledger with the broker; a break trips the kill switch. Real brokers only."""

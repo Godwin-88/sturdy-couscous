@@ -105,8 +105,11 @@ class Orchestrator:
         self._last_news: dict = {}   # NewsAgent runs every NEWS_EVERY ticks; reuse between runs
 
     async def _get_portfolio_state(self) -> dict:
-        """Read portfolio state from PostgreSQL (simplified, no RiskAgent dependency)."""
+        """Open positions and net worth at the last marks."""
         try:
+            from risk_agent import _marks
+
+            marks = _marks()
             import psycopg2
             conn_str = (
                 f"host={os.getenv('POSTGRES_HOST', 'postgres')} "
@@ -115,31 +118,7 @@ class Orchestrator:
                 f"password={os.getenv('POSTGRES_PASSWORD', '')}"
             )
             with psycopg2.connect(conn_str) as conn:
-                with conn.cursor() as cur:
-                    # NUMERIC arrives as Decimal, which cannot be mixed with the float
-                    # sizing and drawdown arithmetic: cast here, at the boundary.
-                    cur.execute("""
-                        SELECT ticker, direction, quantity::float8, avg_entry_price::float8,
-                               current_price::float8, (quantity * current_price)::float8 AS notional
-                        FROM positions WHERE status = 'open'
-                    """)
-                    rows = cur.fetchall()
-                    cols = ["ticker", "direction", "quantity",
-                            "avg_entry_price", "current_price", "notional"]
-                    positions = {r[0]: dict(zip(cols, r)) for r in rows}
-                    total_notional = sum(p["notional"] for p in positions.values())
-
-                    cur.execute("SELECT cash_balance::float8 FROM portfolio_state ORDER BY id DESC LIMIT 1")
-                    row = cur.fetchone()
-                    cash = row[0] if row else float(os.getenv("INITIAL_CAPITAL_USD", 10000))
-
-                    nav = cash + total_notional
-                    pnl = sum(
-                        p["quantity"] * (p["current_price"] - p["avg_entry_price"])
-                        * (1 if p["direction"] == "buy" else -1)
-                        for p in positions.values()
-                    )
-                    return {"nav": nav, "cash": cash, "positions": positions, "unrealised_pnl_usd": pnl}
+                return marks.portfolio(conn)
         except Exception as e:
             logger.error(f"Portfolio state error: {e}")
             nav = float(os.getenv("INITIAL_CAPITAL_USD", 10000))
@@ -152,6 +131,10 @@ class Orchestrator:
         audit = {"timestamp": datetime.utcnow().isoformat(), "steps": [], "tick": self._tick}
         cycle_id = "unassigned"
         signals: list[dict] = []
+
+        # ── Step 0: What the book is worth now, and the loss limits ───────────
+        # Before anything can fail or be decided: a loss counts even when nothing trades.
+        await self._mark_and_check(audit)
 
         try:
             # ── Step 1: Regime classification ─────────────────────────────────
@@ -328,9 +311,6 @@ class Orchestrator:
             try:
                 synced = await self.execution_agent.sync_open_orders()
                 recon = await self.execution_agent.reconcile()
-                # Kill switches: a portfolio breaker latches the kill switch; a
-                # strategy losing money after costs (Bonferroni t-test) is demoted.
-                audit["breakers"] = self._run_breakers()
                 if recon is not None:
                     audit["reconciliation"] = {"ok": recon["ok"], "breaks": len(recon["breaks"]),
                                                "halted": recon["halted"]}
@@ -383,9 +363,11 @@ class Orchestrator:
             pnl       = portfolio.get("unrealised_pnl_usd", 0.0)
             PNL_GAUGE.set(pnl)
 
-            if portfolio["nav"] > self.portfolio_peak:
-                self.portfolio_peak = portfolio["nav"]
-            drawdown = (self.portfolio_peak - portfolio["nav"]) / max(self.portfolio_peak, 1)
+            # The breaker's own figures: the high-water mark survives a restart, and a deposit
+            # or withdrawal is neither a gain nor a loss.
+            book = (audit.get("breakers") or {}).get("portfolio") or {}
+            self.portfolio_peak = book.get("peak") or 0.0
+            drawdown = book.get("drawdown") or 0.0
             DRAWDOWN_GAUGE.set(drawdown)
 
             if drawdown > MAX_DRAWDOWN and not self.halted:
@@ -504,7 +486,31 @@ class Orchestrator:
         logger.info(f"MacroOverlay: {max_reduction:.0%} size reduction")
         return out
 
-    def _run_breakers(self) -> dict:
+    async def _mark_and_check(self, audit: dict) -> None:
+        """Book waiting fills, price the holdings, then the kill switches: the portfolio breaker
+        latches the kill switch, and a strategy losing money after costs is demoted."""
+        try:
+            await self.execution_agent.sync_open_orders()
+        except Exception as exc:
+            logger.error(f"fills not synced before the valuation: {exc}")
+        try:
+            valuation = await self.execution_agent.mark_book()
+        except Exception as exc:
+            logger.exception(f"the book could not be valued: {exc}")
+            valuation = {"equity": None, "unknown": f"valuation failed: {exc}"}
+        audit["valuation"] = {k: valuation.get(k) for k in ("equity", "unknown")}
+        audit["breakers"] = self._run_breakers(valuation)
+        try:
+            from trading import backups
+            from trading.db import connect
+
+            with connect() as conn:
+                audit["backups"] = backups.check(conn)
+        except Exception as exc:
+            logger.critical(f"the backups could not be checked: {exc}")
+            audit["backups"] = {"error": str(exc)}
+
+    def _run_breakers(self, valuation: dict | None = None) -> dict:
         try:
             from agent.trading import monitor
             from agent.trading.db import connect
@@ -515,7 +521,7 @@ class Orchestrator:
             from trading.db import connect
         try:
             with connect() as conn:
-                return monitor.run(conn)
+                return monitor.run(conn, valuation)
         except Exception as exc:
             # The breakers could not run: say so loudly. Orders still pass the
             # gate, which checks drawdown and daily loss itself.

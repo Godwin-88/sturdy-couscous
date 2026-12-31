@@ -6,6 +6,10 @@ limits and kill switch from `risk_config` / `trading_controls`, price history,
 volume and open interest from `market`, the checks from the Rust engine. The full engine request is stored with the decision in
 `risk_decisions`, so any decision can be replayed bit-for-bit.
 
+One decision at a time (plan PGR2): the gate's lock is held from reading the book until the
+caller's transaction ends, and orders on their way count in every limit, so two orders at
+once cannot pass a limit that has room for one. The same quotes value the book (`marks`).
+
 Fail closed: if the controls or ledger cannot be read, the order is rejected.
 """
 
@@ -17,8 +21,8 @@ from typing import Any, Dict, Mapping, Optional, Sequence
 
 from loguru import logger
 
-from . import controls, market, oms
-from .db import dict_cursor, jsonb
+from . import controls, market, marks, oms
+from .db import GATE, Busy, dict_cursor, jsonb, lock
 from .quant import engine_version, gateway
 
 Quote = gateway.Quote
@@ -61,6 +65,20 @@ def _ledger_asset_class(raw: Optional[str], symbol: str) -> str:
     return "equity"
 
 
+def open_orders(conn, sectors: Optional[Mapping[str, str]] = None) -> list:
+    """Orders on their way, for the gateway. An option resting on its price ladder counts at the
+    far end; the legs of a package carry its net price, so they count at their own quotes."""
+    out = []
+    for r in oms.on_the_way(conn):
+        payload = r["payload"] or {}
+        pkg, prices = payload.get("package"), payload.get("ladder") or []
+        limit = None if pkg else (prices[-1] if prices else r["limit_price"])
+        sector = (sectors or {}).get(r["symbol"]) or payload.get("sector")
+        out.append(gateway.OpenOrder(r["client_order_id"], instrument_for(r["symbol"], r["asset_class"], sector),
+                                     r["side"], float(r["left_qty"]), float(limit) if limit else None, pkg))
+    return out
+
+
 def snapshot(conn, now: Optional[float] = None, sectors: Optional[Mapping[str, str]] = None) -> "gateway.PortfolioSnapshot":
     """Portfolio snapshot for the gateway, read from the ledger in this transaction."""
     sectors = sectors or {}
@@ -74,32 +92,19 @@ def snapshot(conn, now: Optional[float] = None, sectors: Optional[Mapping[str, s
             ac = _ledger_asset_class(r["asset_class"], sym)
             q = float(r["quantity"]) * (1 if r["direction"] == "buy" else -1)
             holdings.append(gateway.Holding(instrument_for(sym, ac, sectors.get(sym)), q))
-        cur.execute("SELECT nav FROM portfolio_state ORDER BY id DESC LIMIT 1")
-        row = cur.fetchone()
-        nav = float(row["nav"]) if row else 0.0
-        cur.execute("SELECT MAX(nav) AS peak FROM portfolio_state")
-        peak = cur.fetchone()["peak"]
-        cur.execute(
-            "SELECT nav FROM portfolio_state WHERE updated_at < date_trunc('day', NOW() AT TIME ZONE 'UTC') "
-            "AT TIME ZONE 'UTC' ORDER BY id DESC LIMIT 1"
-        )
-        r2 = cur.fetchone()
-        if r2 is None:
-            cur.execute(
-                "SELECT nav FROM portfolio_state WHERE updated_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') "
-                "AT TIME ZONE 'UTC' ORDER BY id ASC LIMIT 1"
-            )
-            r2 = cur.fetchone()
+    now = now or time.time()
+    series = marks.equity_series(conn, now)
     ks = controls.get_kill_switch(conn)
     return gateway.PortfolioSnapshot(
-        equity=nav,
+        equity=series["last"] or 0.0,
         holdings=holdings,
-        peak_equity=float(peak) if peak is not None else None,
-        day_start_equity=float(r2["nav"]) if r2 else None,
+        peak_equity=series["peak"],
+        day_start_equity=series["day_start"],
         recent_order_times=oms.recent_order_times(conn),
         kill_switch=ks.on,
         kill_switch_reason=ks.reason,
-        today=datetime.fromtimestamp(now or time.time(), tz=timezone.utc).date(),
+        today=datetime.fromtimestamp(now, tz=timezone.utc).date(),
+        open_orders=open_orders(conn, sectors),
     )
 
 
@@ -127,24 +132,37 @@ def check(
     sectors: Optional[Mapping[str, str]] = None,
     now: Optional[float] = None,
     legs: Sequence["gateway.OrderProposal"] = (),
+    loaded: bool = False,
 ) -> "gateway.RiskDecision":
     """Run the gateway on one order, or a package (`order` + `legs`, e.g. a spread,
-    charged as one book change), and store the decision. Never raises for a bad order."""
+    charged as one book change), and store the decision. Never raises for a bad order.
+
+    The gate's lock is held until the caller's transaction ends: commit soon after. `loaded`
+    says that `market.context` was called before, so nothing is downloaded while others wait."""
     now = now if now is not None else time.time()
     # Savepoints keep the caller's transaction (e.g. the new order row) usable after an error.
     with conn.cursor() as cur:
         cur.execute("SAVEPOINT gate_check")
     try:
+        lock(conn, GATE)
+        valuation = marks.value(conn, quotes, now)
         snap = snapshot(conn, now, sectors)
+        snap.value_unknown = valuation["unknown"]
         limits = controls.load_limits(conn)
+    except Busy as exc:
+        with conn.cursor() as cur:
+            cur.execute("ROLLBACK TO SAVEPOINT gate_check")
+        return _rejected("busy", str(exc))
     except Exception as exc:
         logger.error(f"gate: cannot read controls/ledger, rejecting: {exc}")
         with conn.cursor() as cur:
             cur.execute("ROLLBACK TO SAVEPOINT gate_check")
         return _rejected("controls_unavailable", str(exc))
     # The gate looks up history, volume and open interest itself: no caller can leave a risk out.
-    snap.returns_history, context = market.context([order, *legs], snap.holdings, now, limits)
+    snap.returns_history, context = market.context(
+        [order, *legs], [*snap.holdings, *snap.open_orders], now, limits, fetch=not loaded)
     request = gateway.build_request(order, snap, quotes, limits, now, legs=list(legs), context=context)
+    request["valuation"] = valuation["request"]
     decision = gateway.evaluate_request(request)
     try:
         _store(conn, client_order_id, request, decision)
@@ -164,9 +182,13 @@ def replay(conn, decision_id: int) -> Dict[str, Any]:
     if row is None:
         raise KeyError(decision_id)
     again = gateway.evaluate_request(row["request"]).to_dict()
+    same_value = True
+    if "valuation" in row["request"]:
+        v, p = gateway.value_book(row["request"]["valuation"]), row["request"]["portfolio"]
+        same_value = abs(v["equity"] - p["equity"]) < 0.01 and v["unknown"] == p.get("value_unknown")
     return {
         "decision_id": decision_id,
-        "identical": again == row["decision"],
+        "identical": again == row["decision"] and same_value,
         "recorded_engine_version": row["engine_version"],
         "engine_version": engine_version(),
         "recorded": row["decision"],

@@ -26,11 +26,11 @@ class FakeAlpaca(ac.AlpacaClient):
 
 @pytest.fixture
 def fixed_quotes(monkeypatch):
-    async def fake(self, conn, intent, broker):
-        return {intent.symbol: gateway.Quote(199.95, 200.05, ts=__import__("time").time())}
+    async def fake(need, broker):
+        return {i: gateway.Quote(199.95, 200.05, ts=__import__("time").time()) for i in need}
 
-    monkeypatch.setattr(manual.Executor, "_quotes", fake)
-    monkeypatch.setattr(ac._trading().Executor, "_quotes", fake)  # same module under agent.trading
+    monkeypatch.setattr("trading.executor.default_quotes", fake)
+    monkeypatch.setattr("agent.trading.executor.default_quotes", fake)  # same module under agent.trading
 
 
 def test_ui_order_is_gated_and_sent_with_client_order_id(db, fixed_quotes):

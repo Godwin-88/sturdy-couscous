@@ -70,11 +70,14 @@ def agent_risk():
             with conn.cursor() as cur:
                 cur.execute("""
                     SELECT ticker, direction, quantity, avg_entry_price, current_price,
-                           quantity * (current_price - avg_entry_price) AS unrealised_pnl
+                           CASE WHEN asset_class = 'option' THEN 100 ELSE 1 END AS multiplier,
+                           quantity * (current_price - avg_entry_price)
+                             * CASE WHEN direction = 'buy' THEN 1 ELSE -1 END
+                             * CASE WHEN asset_class = 'option' THEN 100 ELSE 1 END AS unrealised_pnl
                     FROM positions WHERE status = 'open'
                 """)
                 cols = ["ticker", "direction", "quantity", "avg_entry_price",
-                         "current_price", "unrealised_pnl"]
+                        "current_price", "multiplier", "unrealised_pnl"]
                 positions = [
                     {k: (float(v) if k not in ("ticker", "direction") else v)
                      for k, v in zip(cols, row)}
@@ -82,14 +85,15 @@ def agent_risk():
                 ]
 
                 cur.execute("""
-                    SELECT cash_balance, nav, halted
+                    SELECT cash_balance, nav, halted, reason, updated_at
                     FROM portfolio_state ORDER BY id DESC LIMIT 1
                 """)
                 row = cur.fetchone()
                 if row is None:
                     raise HTTPException(503, "risk unavailable: the ledger has no portfolio_state row")
                 portfolio = {"cash": float(row[0]), "nav": float(row[1]), "halted": bool(row[2]),
-                             "ledger_nav": float(row[1])}
+                             "ledger_nav": float(row[1]), "value_unknown": row[3] == "unknown",
+                             "valued_at": row[4].isoformat() if row[4] else None}
             # The gate's own view: kill switch, peak and day-start equity, limits.
             try:
                 from agent.trading import controls as _controls, gate as _gate
@@ -114,6 +118,8 @@ def agent_risk():
     nav_source = "ledger"
     nav = portfolio["nav"]
     warnings: list[str] = []
+    if portfolio["value_unknown"]:
+        warnings.append("the value of the book is not known (no good price for a holding): new risk is refused")
     broker_positions: list[dict] = []
     cash = portfolio.get("cash", 0)
     try:
@@ -155,7 +161,7 @@ def agent_risk():
             "qty": float(p["quantity"]) * (1 if p["direction"] == "buy" else -1),
             "avg_entry_price": float(p["avg_entry_price"]),
             "current_price": float(p["current_price"]),
-            "market_value": abs(float(p["quantity"]) * float(p["current_price"])),
+            "market_value": abs(float(p["quantity"]) * float(p["current_price"]) * p["multiplier"]),
             "side": p["direction"],
             "unrealised_pnl": float(p.get("unrealised_pnl") or 0),
         }
@@ -200,7 +206,7 @@ def agent_risk():
     except Exception:
         # fall back to old internal-only aggregation (hermetic tests)
         for p in positions:
-            mkt_val = abs(p["quantity"] * p["current_price"])
+            mkt_val = abs(p["quantity"] * p["current_price"] * p["multiplier"])
             pct_nav = mkt_val / nav if nav else 0
             sign = 1 if p["direction"] == "buy" else -1
             gross_exposure += mkt_val

@@ -164,13 +164,13 @@ class SpreadAlpaca(ac.AlpacaClient):
 def option_quotes(monkeypatch):
     prices = {CALL_LO: 9.0, CALL_HI: 5.0, "AAPL": 200.0}
 
-    async def fake(self, conn, intent, broker):
+    async def fake(need, broker):
         import time
 
         return {s: gateway.Quote(p - 0.05, p + 0.05, ts=time.time()) for s, p in prices.items()}
 
-    monkeypatch.setattr(manual.Executor, "_quotes", fake)
-    monkeypatch.setattr(ac._trading().Executor, "_quotes", fake)
+    monkeypatch.setattr("trading.executor.default_quotes", fake)
+    monkeypatch.setattr("agent.trading.executor.default_quotes", fake)
 
 
 SPREAD = [{"symbol": CALL_LO, "side": "buy", "qty": 1, "position_intent": "buy_to_open"},

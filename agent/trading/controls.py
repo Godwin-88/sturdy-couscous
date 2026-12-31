@@ -36,6 +36,12 @@ def get_kill_switch(conn) -> KillSwitch:
 def set_kill_switch(conn, on: bool, reason: Optional[str], changed_by: str) -> KillSwitch:
     if on and not (reason or "").strip():
         raise ValueError("a reason is required to turn the kill switch on")
+    if not on:
+        from . import backups
+
+        if backups.comparison_missing(conn):
+            raise ValueError("the database was restored from a backup: trading stays off until a comparison with "
+                             "the broker is clean (POST /trading/reconcile)")
     with conn.cursor() as cur:
         cur.execute(
             """INSERT INTO trading_controls (id, kill_switch, kill_switch_reason, changed_by, changed_at)

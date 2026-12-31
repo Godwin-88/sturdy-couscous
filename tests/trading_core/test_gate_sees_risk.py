@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -112,11 +113,11 @@ def test_thirty_straddles_are_refused_from_every_entry_point(db, monkeypatch):
                              order_class="mleg", legs=STRADDLES))
     assert out["state"] == "risk_rejected" and "var_budget" in out["reason"], out
 
-    async def q(self, conn, intent, broker):
+    async def q(need, broker):
         return await quotes(PRICES)
 
     for mod in (manual, ac._trading()):
-        monkeypatch.setattr(mod.Executor, "_quotes", q)
+        monkeypatch.setattr(sys.modules[mod.Executor.__module__], "default_quotes", q)
         monkeypatch.setattr(mod.Executor, "__init__", _clocked(mod.Executor.__init__))
     r = run(cli.place_option_order(CALL, 30, "sell", order_class="mleg", legs=STRADDLES))
     assert r.status == "error" and "var_budget" in r.raw["error"]
@@ -435,7 +436,7 @@ def test_decisions_carry_their_rules_and_old_ones_still_replay(db):
         cur.execute("SELECT id, request FROM risk_decisions")
         rows = cur.fetchall()
     for i, request in rows:
-        assert request["context"]["rules"] == 2
+        assert request["context"]["rules"] == 3
         assert gate.replay(db, i)["identical"]
     # A decision from before the new rules has no context and none of the new limits.
     old = json.loads(json.dumps(rows[1][1]))

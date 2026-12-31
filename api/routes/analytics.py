@@ -218,7 +218,7 @@ def _fetch_system_series(
 
 
 def _fetch_portfolio_nav(start_date: Optional[str] = None, end_date: Optional[str] = None) -> pd.DataFrame:
-    """Fetch portfolio NAV history from portfolio_state."""
+    """Net worth at the end of each day (the ledger holds a row per valuation)."""
     conditions: list[str] = []
     params: list[Any] = []
     if start_date:
@@ -232,10 +232,11 @@ def _fetch_portfolio_nav(start_date: Optional[str] = None, end_date: Optional[st
         with _conn() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute(f"""
-                    SELECT updated_at, nav, cash_balance, drawdown_pct, halted
+                    SELECT DISTINCT ON ((updated_at AT TIME ZONE 'UTC')::date)
+                           updated_at, nav, cash_balance, drawdown_pct, halted
                     FROM portfolio_state
                     {where}
-                    ORDER BY updated_at ASC LIMIT 10000
+                    ORDER BY (updated_at AT TIME ZONE 'UTC')::date, updated_at DESC, id DESC LIMIT 10000
                 """, params)
                 rows = cur.fetchall()
         if not rows:

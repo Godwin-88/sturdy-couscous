@@ -37,6 +37,31 @@ def connect() -> Iterator["psycopg2.extensions.connection"]:
         conn.close()
 
 
+# Order of locks, always: order row, then GATE, then LEDGER. Both end with the transaction.
+GATE, LEDGER = 72_000_001, 72_000_002
+LOCK_SECONDS = {GATE: 3.0, LEDGER: 2.0}
+
+
+class Busy(RuntimeError):
+    """A lock was not granted in time. Nothing was changed."""
+
+
+def lock(conn, key: int) -> None:
+    """One transaction at a time from here to its end. What is read afterwards includes every
+    booking before it (each statement sees all commits so far)."""
+    with conn.cursor() as cur:
+        cur.execute("SAVEPOINT get_lock")
+        cur.execute("SELECT set_config('lock_timeout', %s, TRUE)", (f"{int(LOCK_SECONDS[key] * 1000)}ms",))
+        try:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+        except (psycopg2.errors.LockNotAvailable, psycopg2.errors.DeadlockDetected) as exc:
+            cur.execute("ROLLBACK TO SAVEPOINT get_lock")
+            name = "gate" if key == GATE else "ledger"
+            raise Busy(f"the {name} was busy for {LOCK_SECONDS[key]:g} s") from exc
+        cur.execute("SELECT set_config('lock_timeout', '0', TRUE)")
+        cur.execute("RELEASE SAVEPOINT get_lock")
+
+
 def dict_cursor(conn):
     return conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
 

@@ -1082,13 +1082,15 @@ def post_risk_stress_test(req: StressTestRequest):
         with _conn() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute("""
-                    SELECT ticker, direction, quantity, avg_entry_price, current_price
+                    SELECT ticker, direction, quantity, avg_entry_price,
+                           current_price * CASE WHEN direction = 'buy' THEN 1 ELSE -1 END
+                             * CASE WHEN asset_class = 'option' THEN 100 ELSE 1 END AS unit_value
                     FROM positions WHERE status = 'open'
                 """)
                 positions = cur.fetchall()
 
                 cur.execute("""
-                    SELECT cash_balance, nav, drawdown_pct, halted
+                    SELECT cash_balance AS cash, nav, drawdown_pct, halted
                     FROM portfolio_state ORDER BY id DESC LIMIT 1
                 """)
                 portfolio = cur.fetchone()
@@ -1098,7 +1100,7 @@ def post_risk_stress_test(req: StressTestRequest):
 
         nav = float(portfolio["nav"]) or 10000
         cash = float(portfolio["cash"]) or 10000
-        current_dd = float(portfolio["drawdown_pct"]) or 0.0
+        current_dd = float(portfolio["drawdown_pct"] or 0.0)
 
         # Build shock map
         shock_map: dict[str, float] = {}
@@ -1113,14 +1115,14 @@ def post_risk_stress_test(req: StressTestRequest):
         for p in positions:
             ticker = p["ticker"]
             shock = shock_map.get(ticker, 0.0)
-            mkt_val = float(p["quantity"]) * float(p["current_price"])
+            mkt_val = float(p["quantity"]) * float(p["unit_value"])
             impact = mkt_val * shock
             total_impact += impact
 
             # Check if position breaches cap (e.g., > 25% NAV after shock)
             new_mkt_val = mkt_val + impact
             new_pct_nav = new_mkt_val / nav if nav else 0
-            if new_pct_nav > 0.25:
+            if abs(new_pct_nav) > 0.25:
                 breaching.append(ticker)
 
         nav_impact_pct = total_impact / nav if nav else 0.0
@@ -1272,13 +1274,14 @@ def get_portfolio_rebalance():
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute("""
                     SELECT ticker, direction, quantity, avg_entry_price, current_price,
-                           quantity * current_price AS notional
+                           quantity * current_price
+                             * CASE WHEN asset_class = 'option' THEN 100 ELSE 1 END AS notional
                     FROM positions WHERE status = 'open'
                 """)
                 positions = cur.fetchall()
 
                 cur.execute("""
-                    SELECT cash_balance, nav FROM portfolio_state ORDER BY id DESC LIMIT 1
+                    SELECT cash_balance AS cash, nav FROM portfolio_state ORDER BY id DESC LIMIT 1
                 """)
                 portfolio = cur.fetchone()
 

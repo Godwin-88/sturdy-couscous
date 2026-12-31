@@ -24,9 +24,12 @@ cash exactly once.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .db import dict_cursor, jsonb
+from loguru import logger
+
+from .db import LEDGER, Busy, dict_cursor, jsonb, lock
 
 TRANSITIONS: Dict[str, frozenset] = {
     "proposed": frozenset({"advisory", "risk_rejected", "pending_approval", "accepted"}),
@@ -41,6 +44,8 @@ TERMINAL = frozenset(
 )
 ALL_STATES = frozenset(TRANSITIONS) | TERMINAL
 # States that count toward the gateway's order-rate limit.
+# States in which an order may still fill: the gateway counts them in every limit.
+ON_THE_WAY = ("accepted", "submitted", "partially_filled", "unknown")
 RATE_COUNTED = ("accepted", "submitted", "partially_filled", "filled", "unknown", "cancelled", "broker_rejected")
 
 CONTRACT_MULTIPLIER = {"option": 100.0}
@@ -137,8 +142,26 @@ def transition(conn, coid: str, to_state: str, detail: Optional[Dict[str, Any]] 
     return new
 
 
-def _apply_to_ledger(conn, order: Dict[str, Any], qty: float, price: float, fee: float) -> None:
-    """Move the open position and cash by one fill (signed, supports shorts)."""
+def move_cash(conn, amount: Decimal, reason: str, *, coid: Optional[str] = None, fill_id: Optional[str] = None,
+              by: str = "ledger", flow: Decimal = Decimal(0), state: str = "fill") -> None:
+    """Book one cash movement: its own row, and the new balance with net worth. The caller holds the ledger lock."""
+    from . import marks
+
+    amount = amount.quantize(Decimal("1e-8"))
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO cash_entries (client_order_id, fill_id, amount, reason, created_by) "
+                    "VALUES (%s,%s,%s,%s,%s)", (coid, fill_id, amount, reason, by))
+        cur.execute("SELECT cash_balance FROM portfolio_state ORDER BY id DESC LIMIT 1")
+        row = cur.fetchone()
+    marks.write_state(conn, (row[0] if row else Decimal(0)) + amount, state, flow)
+
+
+def _apply_to_ledger(conn, order: Dict[str, Any], qty: float, price: float, fee: float, fill_id: str) -> None:
+    """Move the open position and cash by one fill (signed, supports shorts).
+
+    One booking at a time: the lock comes before the first read, or two fills at the same
+    moment would both start from the same balance and one would be lost (plan PGR1)."""
+    lock(conn, LEDGER)
     symbol = order["symbol"]
     asset_class = order["asset_class"]
     mult = CONTRACT_MULTIPLIER.get(asset_class, 1.0)
@@ -154,8 +177,8 @@ def _apply_to_ledger(conn, order: Dict[str, Any], qty: float, price: float, fee:
             if signed != 0:
                 cur.execute(
                     """INSERT INTO positions (ticker, direction, quantity, avg_entry_price, current_price,
-                                              venue, asset_class, status, opened_at)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, 'open', NOW())""",
+                                              venue, asset_class, status, opened_at, marked_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, 'open', NOW(), NOW())""",
                     (symbol, "buy" if signed > 0 else "sell", abs(signed), price, price, order["venue"], asset_class),
                 )
         else:
@@ -174,25 +197,14 @@ def _apply_to_ledger(conn, order: Dict[str, Any], qty: float, price: float, fee:
                 elif abs(new) > abs(old):  # added to the position
                     avg = (abs(old) * avg + abs(signed) * price) / abs(new)
                 cur.execute(
-                    "UPDATE positions SET direction = %s, quantity = %s, avg_entry_price = %s, current_price = %s "
+                    "UPDATE positions SET direction = %s, quantity = %s, avg_entry_price = %s, current_price = %s, "
+                    "marked_at = NOW(), doubt_price = NULL, doubt_at = NULL "
                     "WHERE id = %s",
                     ("buy" if new > 0 else "sell", abs(new), avg, price, pos["id"]),
                 )
-        # Cash moves by the traded value and the fee; NAV is re-marked at the fill price.
-        cur.execute("SELECT cash_balance FROM portfolio_state ORDER BY id DESC LIMIT 1 FOR UPDATE")
-        row = cur.fetchone()
-        cash = float(row["cash_balance"]) if row else 0.0
-        cash -= signed * price * mult + fee
-        cur.execute(
-            "SELECT COALESCE(SUM(quantity * current_price * CASE WHEN direction = 'buy' THEN 1 ELSE -1 END"
-            " * CASE WHEN asset_class = 'option' THEN 100 ELSE 1 END), 0) AS mv "
-            "FROM positions WHERE status = 'open'"
-        )
-        mv = float(cur.fetchone()["mv"])
-        cur.execute(
-            "INSERT INTO portfolio_state (cash_balance, nav) VALUES (%s, %s)",
-            (round(cash, 2), round(cash + mv, 2)),
-        )
+    # Cash moves by the traded value and the fee; net worth is re-marked at the fill price.
+    amount = -Decimal(str(signed)) * Decimal(str(price)) * Decimal(str(mult)) - Decimal(str(fee))
+    move_cash(conn, amount, "fill", coid=order["client_order_id"], fill_id=fill_id)
 
 
 def record_fill(
@@ -225,7 +237,7 @@ def record_fill(
         raise InvalidTransition(f"{coid}: fills ({filled}) exceed order quantity ({total})")
     avg_before = float(order["avg_fill_price"] or 0.0)
     avg = (filled_before * avg_before + quantity * price) / filled if filled > 0 else 0.0
-    _apply_to_ledger(conn, order, quantity, price, fee)
+    _apply_to_ledger(conn, order, quantity, price, fee, fill_id)
     state = "filled" if filled >= total * (1 - 1e-9) else "partially_filled"
     fees = float(order["fees"]) + fee
     new = transition(
@@ -252,6 +264,57 @@ def record_cumulative_fill(conn, coid: str, cumulative_qty: float, avg_price: fl
     # Price of the increment from the change in the average.
     px = (cumulative_qty * avg_price - before * prev_avg) / inc if before else avg_price
     return record_fill(conn, coid, f"cum:{cumulative_qty:.8f}", inc, px if px > 0 else avg_price, fee)
+
+
+def book_reported(connect, coid: str, cumulative_qty: float, avg_price: float, fee: float = 0.0,
+                  tries: int = 3) -> Optional[Dict[str, Any]]:
+    """Book what the broker reported, whole or not at all. If the ledger stays busy the report is
+    kept in `pending_fills` for the next cycle: a fill is never dropped, the broker never asked again."""
+    for n in range(tries):
+        try:
+            with connect() as conn:
+                return record_cumulative_fill(conn, coid, cumulative_qty, avg_price, fee)[0]
+        except Busy as exc:
+            logger.warning(f"fill of {coid} not booked yet ({exc}), try {n + 1} of {tries}")
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO pending_fills (client_order_id, cumulative_qty, avg_price, fee, attempts)
+               VALUES (%s,%s,%s,%s,%s) ON CONFLICT (client_order_id, cumulative_qty)
+               DO UPDATE SET attempts = pending_fills.attempts + EXCLUDED.attempts""",
+            (coid, cumulative_qty, avg_price, fee, tries))
+    logger.critical(f"fill of {coid} ({cumulative_qty:g} at {avg_price:g}) waits in pending_fills: the ledger is busy")
+    return None
+
+
+def book_pending(connect) -> int:
+    """Book the fills that waited. Fill ids make a second booking impossible."""
+    with connect() as conn, dict_cursor(conn) as cur:
+        cur.execute("SELECT * FROM pending_fills WHERE booked_at IS NULL ORDER BY id")
+        rows = cur.fetchall()
+    booked = 0
+    for r in rows:
+        try:
+            with connect() as conn:
+                record_cumulative_fill(conn, r["client_order_id"], float(r["cumulative_qty"]), float(r["avg_price"]),
+                                       float(r["fee"]))
+                with conn.cursor() as cur:
+                    cur.execute("UPDATE pending_fills SET booked_at = NOW() WHERE id = %s", (r["id"],))
+            booked += 1
+        except Exception as exc:
+            logger.critical(f"waiting fill of {r['client_order_id']} still not booked: {exc}")
+            with connect() as conn, conn.cursor() as cur:
+                cur.execute("UPDATE pending_fills SET attempts = attempts + 1 WHERE id = %s", (r["id"],))
+    return booked
+
+
+def on_the_way(conn) -> List[Dict[str, Any]]:
+    """Orders that may still fill, with what is left of them."""
+    with dict_cursor(conn) as cur:
+        cur.execute(
+            """SELECT client_order_id, symbol, asset_class, side, quantity - filled_qty AS left_qty, limit_price, payload
+               FROM orders WHERE state = ANY(%s) AND quantity > filled_qty ORDER BY client_order_id""",
+            (list(ON_THE_WAY),))
+        return [dict(r) for r in cur.fetchall()]
 
 
 def recent_order_times(conn, seconds: int = 60) -> List[float]:

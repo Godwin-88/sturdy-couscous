@@ -18,13 +18,14 @@ from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 
 from loguru import logger
 
-from . import assets, controls, gate, oms, option_orders
+from . import assets, controls, gate, market, marks, oms, option_orders
 from .brokers import AlpacaBroker, Broker, BrokerResult, KrakenBroker, SimulatedBroker
 from .db import connect
 from .live import LiveTradingNotAllowed, trading_mode
 from .quant import gateway
 
 QuoteFn = Callable[[Mapping[str, str]], Awaitable[Dict[str, "gateway.Quote"]]]
+CONFIRM_SECONDS = 31.0  # the engine wants the second reading at least 30 s after the first
 EvidenceFn = Callable[[str, Dict[str, Any]], None]
 
 
@@ -173,23 +174,45 @@ class Executor:
     def broker_for(self, venue: str) -> Broker:
         return self._broker or default_broker(venue, self.mode)
 
-    async def _quotes(self, conn, intent: OrderIntent, broker: Broker) -> Dict[str, "gateway.Quote"]:
-        """Quotes for the order, its underlying and every held instrument."""
-        need: Dict[str, str] = {intent.symbol: intent.asset_class}
-        inst = gate.instrument_for(intent.symbol, intent.asset_class)
-        if inst.option:
-            need[inst.underlying] = "equity"
-        with conn.cursor() as cur:
-            cur.execute("SELECT ticker, asset_class FROM positions WHERE status = 'open'")
-            for sym, ac in cur.fetchall():
-                ac = gate._ledger_asset_class(ac, sym)
-                need.setdefault(sym, ac)
-                held = gate.instrument_for(sym, ac)
-                if held.option:
-                    need.setdefault(held.underlying, "equity")
-        if self._quote_fn is not None:
-            return await self._quote_fn(need)
-        return await default_quotes(need, broker)
+    async def quotes_for(self, intents, broker: Broker) -> Dict[str, "gateway.Quote"]:
+        """Quotes for the orders, their underlyings, every holding and every order on its way.
+
+        Fetched with no transaction open, and the price history with them, so nobody waits for
+        the network behind the gate's lock. A failure gives no quotes, which the gate refuses."""
+        need: Dict[str, str] = {}
+
+        def add(sym: str, ac: str) -> None:
+            need.setdefault(sym, ac)
+            inst = gate.instrument_for(sym, ac)
+            if inst.option:
+                need.setdefault(inst.underlying, "equity")
+
+        for it in intents:
+            add(it.symbol, it.asset_class)
+        with self.connect() as conn:
+            snap = gate.snapshot(conn, self.clock())
+            limits = controls.load_limits(conn)
+        book = [*snap.holdings, *snap.open_orders]
+        for h in book:
+            add(h.instrument.symbol, h.instrument.asset_class)
+        try:
+            quotes = await (self._quote_fn(need) if self._quote_fn is not None else default_quotes(need, broker))
+        except Exception as exc:
+            logger.error(f"quotes unavailable: {exc}")
+            quotes = {}
+        market.context([it.proposal() for it in intents], book, self.clock(), limits)
+        return quotes
+
+    async def mark_book(self, venue: str = "alpaca") -> Dict[str, Any]:
+        """Price every holding now. A jump is read again after half a minute before it counts."""
+        for attempt in (0, 1):
+            quotes = await self.quotes_for([], self.broker_for(venue))
+            with self.connect() as conn:
+                v = marks.value(conn, quotes, self.clock())
+            if attempt or not any(m["status"] == "doubt" for m in v["marks"]):
+                return v
+            await asyncio.sleep(CONFIRM_SECONDS)
+        return v
 
     @staticmethod
     def _price_option(conn, intent: OrderIntent, quotes: Mapping[str, "gateway.Quote"], coid: str) -> None:
@@ -253,15 +276,18 @@ class Executor:
                              intent.asset_class, intent.order_type, intent.limit_price, intent.venue, self.mode,
                              intent.cycle_id, {**intent.meta, "sector": intent.sector}),
             )
-            if not created:
-                logger.info(f"order {coid} already exists in state {row['state']}: not resubmitted")
-                return ExecutionResult(coid, row["state"], False, reason="duplicate client_order_id", order=row)
-
+        if not created:
+            logger.info(f"order {coid} already exists in state {row['state']}: not resubmitted")
+            return ExecutionResult(coid, row["state"], False, reason="duplicate client_order_id", order=row)
+        quotes = await self.quotes_for([intent], broker)
+        # One short transaction: read the book and the orders on their way, decide, accept. The
+        # gate's lock is held until it commits, so the next order sees this one.
+        with self.connect() as conn:
             autonomy = controls.get_autonomy(conn, intent.agent_name)
-            quotes = await self._quotes(conn, intent, broker)
             self._price_option(conn, intent, quotes, coid)
-            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid, sectors={intent.symbol: intent.sector} if intent.sector else None,
-                                  now=self.clock())
+            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid,
+                                  sectors={intent.symbol: intent.sector} if intent.sector else None,
+                                  now=self.clock(), loaded=True)
             base = {"client_order_id": coid, "cycle_id": intent.cycle_id, "agent": intent.agent_name,
                     "symbol": intent.symbol, "side": intent.side, "quantity": float(intent.quantity),
                     "autonomy_level": autonomy.level, "approved": decision.approved, "reason": decision.reason}
@@ -314,8 +340,9 @@ class Executor:
             else:
                 row = oms.transition(conn, coid, "submitted", {"broker": broker.name},
                                      broker_order_id=res.broker_order_id)
-                if res.filled_qty > 0 and res.avg_price:
-                    row, _ = oms.record_cumulative_fill(conn, coid, res.filled_qty, res.avg_price, res.fee)
+        # "submitted" is committed first: the fill is booked on its own, and kept if the ledger is busy.
+        if row["state"] == "submitted" and res.filled_qty > 0 and res.avg_price:
+            row = oms.book_reported(self.connect, coid, res.filled_qty, res.avg_price, res.fee) or row
         self._follow(row, broker)
         self._record("order_" + row["state"], {"client_order_id": coid, "broker": broker.name,
                                                "broker_order_id": row.get("broker_order_id"),
@@ -328,20 +355,25 @@ class Executor:
     async def approve(self, coid: str, approver: str, note: Optional[str] = None) -> ExecutionResult:
         """A person approves a pending order. The gate runs again on current state first."""
         with self.connect() as conn:
-            row = oms.get_order(conn, coid, for_update=True)
+            row = oms.get_order(conn, coid)
             if row is None or row["state"] != "pending_approval":
                 raise oms.InvalidTransition(f"{coid} is not pending approval")
             intent = OrderIntent(row["agent_name"], row["symbol"], row["side"], float(row["quantity"]),
                                  row["asset_class"], row["order_type"],
                                  float(row["limit_price"]) if row["limit_price"] is not None else None,
                                  row["venue"], row["cycle_id"], coid, (row["payload"] or {}).get("sector"))
-            broker = self.broker_for(row["venue"])
-            quotes = await self._quotes(conn, intent, broker)
+        broker = self.broker_for(row["venue"])
+        quotes = await self.quotes_for([intent], broker)
+        with self.connect() as conn:
+            row = oms.get_order(conn, coid, for_update=True)
+            if row["state"] != "pending_approval":  # decided by someone else meanwhile
+                raise oms.InvalidTransition(f"{coid} is not pending approval")
             if (row["payload"] or {}).get("ladder"):  # an option sent without a price: priced again now
                 intent.order_type, intent.limit_price = "market", None
                 self._price_option(conn, intent, quotes, coid)
             decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid,
-                                  sectors={intent.symbol: intent.sector} if intent.sector else None, now=self.clock())
+                                  sectors={intent.symbol: intent.sector} if intent.sector else None, now=self.clock(),
+                                  loaded=True)
             with conn.cursor() as cur:
                 cur.execute(
                     "UPDATE order_approvals SET status = %s, decided_by = %s, decided_at = NOW(), note = %s "

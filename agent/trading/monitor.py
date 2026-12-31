@@ -21,7 +21,7 @@ trip, so a new strategy cannot be stopped by a few unlucky draws.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from loguru import logger
 
@@ -32,9 +32,16 @@ ALPHA = float(os.getenv("STRATEGY_BREAKER_ALPHA", "0.01"))
 MIN_OBS = int(os.getenv("STRATEGY_BREAKER_MIN_OBS", "30"))
 
 
-def portfolio(conn) -> Dict[str, Any]:
-    snap = gate.snapshot(conn)
+def portfolio(conn, valuation: Optional[Mapping[str, Any]] = None, now: Optional[float] = None) -> Dict[str, Any]:
+    """`valuation` is what `marks.value` just returned. Unknown is not "no loss": the breaker
+    waits, says so, and the gate refuses new risk until every holding has a price again."""
+    snap = gate.snapshot(conn, now)
     limits = controls.load_limits(conn)
+    seen = {"equity": snap.equity, "peak": snap.peak_equity, "day_start": snap.day_start_equity,
+            "drawdown": max(0.0, 1 - snap.equity / snap.peak_equity) if snap.peak_equity else None}
+    if valuation and valuation.get("unknown"):
+        return {"state": "unknown", "trip": False, "reason": valuation["unknown"], "latched": False,
+                "kill_switch": bool(snap.kill_switch), **seen}
     d = gateway.portfolio_breaker(snap.equity, snap.peak_equity, snap.day_start_equity,
                                   limits.max_drawdown_pct, limits.max_daily_loss_pct)
     latched = False
@@ -42,7 +49,7 @@ def portfolio(conn) -> Dict[str, Any]:
         controls.trip_kill_switch(conn, f"portfolio breaker: {d['reason']}", "breaker")
         latched = True
         logger.critical(f"portfolio breaker tripped, kill switch latched: {d['reason']}")
-    return {**d, "latched": latched, "kill_switch": bool(snap.kill_switch or latched)}
+    return {**d, "state": "ok", **seen, "latched": latched, "kill_switch": bool(snap.kill_switch or latched)}
 
 
 def strategies(conn, who: str = "breaker") -> Dict[str, Any]:
@@ -70,9 +77,9 @@ def strategies(conn, who: str = "breaker") -> Dict[str, Any]:
     return out
 
 
-def run(conn) -> Dict[str, Any]:
+def run(conn, valuation: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Both breakers, then the options in their last week. A breaker that fails is reported by the cycle."""
-    out = {"portfolio": portfolio(conn), "strategies": strategies(conn)}
+    out = {"portfolio": portfolio(conn, valuation), "strategies": strategies(conn)}
     try:
         out["expiry"] = expiry.report(conn)
     except Exception as exc:  # advice only: it must not undo the breakers above

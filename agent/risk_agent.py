@@ -71,6 +71,16 @@ def order_contract(order: dict) -> dict:
     return {k: order[k] for k in props if k in order}
 
 
+def _marks():
+    try:
+        from agent.trading import marks
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        from trading import marks
+    return marks
+
+
 class RiskAgent:
     def __init__(self):
         self._db_conn_str = (
@@ -229,41 +239,11 @@ class RiskAgent:
 
     # ── Portfolio state ───────────────────────────────────────────────────────
     async def get_portfolio_state(self) -> dict:
-        """Read open positions and NAV from PostgreSQL."""
+        """Open positions and net worth at the last marks (shorts count negative, options times 100)."""
         try:
+            marks = _marks()
             with psycopg2.connect(self._db_conn_str) as conn:
-                with conn.cursor() as cur:
-                    # NUMERIC arrives as Decimal, which cannot be mixed with the float
-                    # sizing and drawdown arithmetic: cast here, at the boundary.
-                    cur.execute("""
-                        SELECT ticker, direction, quantity::float8, avg_entry_price::float8,
-                               current_price::float8, (quantity * current_price)::float8 AS notional
-                        FROM positions WHERE status = 'open'
-                    """)
-                    rows = cur.fetchall()
-                    cols = ["ticker", "direction", "quantity",
-                            "avg_entry_price", "current_price", "notional"]
-                    positions = {
-                        r[0]: dict(zip(cols, r)) for r in rows
-                    }
-                    total_notional = sum(p["notional"] for p in positions.values())
-
-                    cur.execute("SELECT cash_balance::float8 FROM portfolio_state ORDER BY id DESC LIMIT 1")
-                    row = cur.fetchone()
-                    cash = row[0] if row else INITIAL_CAPITAL
-
-                    nav = cash + total_notional
-                    pnl = sum(
-                        p["quantity"] * (p["current_price"] - p["avg_entry_price"])
-                        * (1 if p["direction"] == "buy" else -1)
-                        for p in positions.values()
-                    )
-                    return {
-                        "nav":               nav,
-                        "cash":              cash,
-                        "positions":         positions,
-                        "unrealised_pnl_usd": pnl,
-                    }
+                return marks.portfolio(conn)
         except Exception as e:
             logger.error(f"Portfolio state error: {e}")
             return {

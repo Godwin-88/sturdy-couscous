@@ -68,6 +68,7 @@ def market(monkeypatch):
         mod = importlib.import_module(name)
         mod._bars.clear()
         mod._interest.clear()
+        mod._down.clear()
         monkeypatch.setattr(mod, "fetch_bars", m.bars)
         monkeypatch.setattr(mod, "fetch_open_interest", m.interest)
     return m
@@ -76,6 +77,7 @@ def market(monkeypatch):
 TABLES = [
     "fills", "order_approvals", "order_events", "risk_decisions", "orders", "reconciliation_runs",
     "trading_control_log", "evidence_store", "risk_config", "owner_settings", "agent_config", "positions", "portfolio_state",
+    "position_marks", "cash_entries", "pending_fills", "backup_runs",
 ]
 
 
@@ -88,6 +90,7 @@ def db(database_url, monkeypatch):
         cur.execute("TRUNCATE " + ", ".join(TABLES) + " RESTART IDENTITY CASCADE")
         cur.execute("UPDATE trading_controls SET kill_switch = FALSE, kill_switch_reason = NULL")
         cur.execute("INSERT INTO portfolio_state (cash_balance, nav) VALUES (1000000, 1000000)")
+        cur.execute("INSERT INTO cash_entries (amount, reason) VALUES (1000000, 'opening')")
         cur.execute("INSERT INTO risk_config (name, limits, changed_by) VALUES ('default', '{}', 'test')")
         cur.execute("INSERT INTO agent_config (agent_name, autonomy_level) VALUES ('manual', 3), ('orchestrator', 1)")
     conn.commit()

@@ -91,6 +91,15 @@ def put_limits(req: LimitsReq, who: str = Depends(require_admin)):
     return {"risk_limits": limits.to_dict(), "changed_by": who}
 
 
+@router.get("/backups")
+def backup_status():
+    """Last backups, the weekly restore test and what is wrong with them."""
+    from agent.trading import backups
+
+    with connect() as conn:
+        return backups.status(conn)
+
+
 @router.get("/settings")
 def get_settings() -> List[Dict[str, Any]]:
     """The owner's decisions: value, default, who changed it, when and why."""
@@ -249,6 +258,23 @@ class SettleReq(BaseModel):
     symbol: str = Field(min_length=1, max_length=32)
     price: float = Field(ge=0)
     reason: str = Field(min_length=3, max_length=200)
+
+
+class CapitalReq(BaseModel):
+    amount: float = Field(description="above 0: money put in; below 0: money taken out")
+    reason: str = Field(min_length=3, max_length=200)
+
+
+@router.post("/capital")
+def move_capital(req: CapitalReq, who: str = Depends(require_admin)):
+    """Record a deposit or withdrawal, so that it is not read as a profit or a loss."""
+    from agent.trading import external
+
+    with connect() as conn:
+        try:
+            return external.move_capital(conn, req.amount, who, req.reason)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
 
 
 @router.post("/positions/settle")
