@@ -1,6 +1,6 @@
 # P12: Quantitative Upgrade Plan
 
-**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built and tested (2026-12-31), but not running yet; next is OER1. Steps 1 to 4 are written and tested on a developer machine; they are on the branch `graphalpha-steps-1-4`, not merged and not running yet ([14.6](#146-steps-1-to-4-as-built)).
+**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31); next is OER1. Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
 **Architecture:** 12 domains, 43 epics, 92 features, 144 user stories and 291 acceptance criteria in [section 15](#15-solution-architecture).
 **Reading source:** `Strategic reading timetable.xlsx` (12 weeks from 2026-12-28).
 **Code:** GraphAlpha (`agent/`, `api/`, `backtest/`) and the Rust `quant_engine` (psychic-invention, `src/`).
