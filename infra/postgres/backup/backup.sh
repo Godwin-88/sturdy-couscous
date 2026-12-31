@@ -120,14 +120,23 @@ restore_test() {
   tar -xzf "$b/base.tar.gz" -C "$pg"
   pg_verifybackup -n -m "$b/backup_manifest" "$pg" >/dev/null
   touch "$pg/recovery.signal"
+  why_not() {  # the server's own reason, without the answers to our own questions
+    x=$(grep -E 'FATAL|PANIC' "$w/log" 2>/dev/null | grep -v 'not accepting connections\|is starting up' | tail -2) || true
+    echo "${x:-the restored copy stopped without a reason}" >&2
+  }
   # Recovery that ends before this point is an error in Postgres, not a shorter ledger.
   pg_ctl -D "$pg" -l "$w/log" -w -t "${RECOVERY_WAIT:-900}" -o "-c listen_addresses='' -c unix_socket_directories='$w/run' \
     -c port=$port -c archive_mode=off -c shared_buffers=32MB -c hot_standby=off -c recovery_target_lsn='$lsn' \
     -c recovery_target_action=promote -c recovery_target_timeline=latest \
-    -c restore_command='gzip -dc $c/wal/%f.gz > %p'" start >/dev/null || { grep -E 'FATAL|PANIC' "$w/log" | tail -2 >&2; return 1; }
+    -c restore_command='gzip -dc $c/wal/%f.gz > %p'" start >/dev/null 2>&1 || { why_not; return 1; }
   export PGUSER="${ADMIN_USER:-$PGUSER}"  # from here on inside the copy, except for the last record
   r() { PGHOST=$w/run PGPORT=$port q "$@"; }
-  i=0; until [ "$(r -c 'SELECT pg_is_in_recovery()')" = f ]; do i=$((i + 1)); [ $i -le 60 ]; sleep 1; done
+  # pg_ctl returns when recovery has begun, not when it is done: it can still fail, or take long.
+  i=0; until [ "$(r -c 'SELECT pg_is_in_recovery()' 2>/dev/null)" = f ]; do
+    pg_ctl -D "$pg" status >/dev/null || { why_not; return 1; }
+    i=$((i + 1)); [ $i -le "${RECOVERY_WAIT:-900}" ] || { echo "recovery not finished after $i seconds" >&2; return 1; }
+    sleep 1
+  done
   while read -r t n want; do
     got=$(r -c "$(print_of "$t" "$n")")
     [ "$got" = "$want" ] || { echo "$t differs after the restore: $got instead of $want" >&2; return 1; }
