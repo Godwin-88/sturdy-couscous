@@ -112,7 +112,7 @@ class ExecutionAgent:
                 updated += self._book(o["client_order_id"], _reported(o, await practice.PracticeBroker(o["venue"]).lookup(o)))
             except Exception as exc:  # asked again next cycle; the others go on
                 logger.warning(f"order sync failed for {o['client_order_id']}: {exc}")
-        broker = self._alpaca()
+        broker = next((b for b in self.executor.real_brokers(self.venue) if b.name == "alpaca"), None)
         if broker is None:
             return updated
         open_orders = [o for o in open_orders if o["venue"] not in (*PRACTICE, "simulated")]

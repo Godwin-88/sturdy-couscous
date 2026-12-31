@@ -211,3 +211,27 @@ def test_the_migration_keeps_old_runs_and_can_run_twice(database_url):
     finally:
         conn.rollback()
         conn.close()
+
+
+def test_a_fill_at_alpaca_reaches_the_ledger(db):
+    """The agent asked for its broker by a name that had been removed: every cycle failed and no fill was read."""
+    import execution_agent
+
+    class Slow(Alpaca):
+        async def submit(self, order, reference_price):
+            self.sent.append(order)
+            return BrokerResult("accepted", "b-1")
+    broker = Slow([])
+    result = order(broker, qty=2)
+    assert result.state == "submitted", result.reason
+
+    async def reported(coid):
+        assert coid == "c:SPY:0"
+        return {"id": "b-1", "status": "filled", "filled_qty": 2.0, "filled_avg_price": 500.0}
+    broker.client.get_order_by_client_id = reported
+    agent = execution_agent.ExecutionAgent(mode="paper", executor=Executor(broker=broker, quote_fn=quotes, mode="paper", evidence=None, clock=lambda: NOW))
+    assert asyncio.run(agent.sync_open_orders()) == 1
+    db.rollback()
+    with db.cursor() as cur:
+        cur.execute("SELECT o.state, p.quantity::float8 FROM orders o JOIN positions p ON p.ticker = o.symbol")
+        assert cur.fetchall() == [("filled", 2.0)]
