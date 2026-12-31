@@ -87,17 +87,15 @@ def _broker_list() -> Optional[List[Dict[str, Any]]]:
     client = agent_module("alpaca_client").alpaca
     if not client.is_configured():
         return None
-    from alpaca.trading.enums import AssetStatus
-    from alpaca.trading.requests import GetAssetsRequest
     out = []
-    for a in client.client.get_all_assets(GetAssetsRequest(status=AssetStatus.ACTIVE)):
-        cls = str(getattr(a.asset_class, "value", a.asset_class))
-        s = prices.canonical(a.symbol)
+    # As plain data: alpaca-py refuses the whole list when it holds one exchange it does not know (TXSE, 2026).
+    for a in client.client.get("/assets", {"status": "active"}):
+        cls, s = a.get("class"), prices.canonical(str(a.get("symbol") or ""))
         if cls not in ("us_equity", "crypto") or assets.classify(s)[0] != ("crypto" if cls == "crypto" else "equity"):
             continue
-        out.append({"symbol": s, "name": a.name or s, "class": "crypto" if cls == "crypto" else "stock", "exchange": str(getattr(a.exchange, "value", a.exchange)),
-                    "currency": "USD", "tradable": bool(a.tradable), "shortable": bool(a.shortable), "fractionable": bool(a.fractionable),
-                    "sector": "Crypto" if cls == "crypto" else None})
+        out.append({"symbol": s, "name": a.get("name") or s, "class": "crypto" if cls == "crypto" else "stock", "exchange": a.get("exchange"),
+                    "currency": "USD", "tradable": a.get("tradable") is True, "shortable": a.get("shortable") is True,
+                    "fractionable": a.get("fractionable") is True, "sector": "Crypto" if cls == "crypto" else None})
     return out
 
 
