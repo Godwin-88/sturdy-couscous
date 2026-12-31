@@ -8,9 +8,10 @@ services:
   neo4j:
     image: neo4j:5-community
     container_name: graphalpha-neo4j
+    restart: unless-stopped
     ports:
-      - "7687:7687"   # Bolt protocol (agents connect here)
-      - "7474:7474"   # Neo4j Browser UI (dev only)
+      - "127.0.0.1:7687:7687"   # Bolt protocol (agents connect here)
+      - "127.0.0.1:7474:7474"   # Neo4j Browser UI (dev only)
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
@@ -55,18 +56,19 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-graphalpha}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
       POSTGRES_DB: ${POSTGRES_DB:-graphalpha}
+      POSTGRES_INITDB_ARGS: --data-checksums   # damage is found before it reaches the backups
     # Every finished piece of the change log is archived, at least every 5 minutes (plan PAR1).
-    command: >-
-      postgres -c wal_level=replica -c archive_mode=on -c archive_timeout=300
-      -c "archive_command=sh /backup-scripts/archive.sh %p %f"
+    command: ["postgres", "-c", "config_file=/etc/graphalpha/postgresql.conf"]
+    restart: unless-stopped
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ${BACKUP_DIR:-${HOME}/graphalpha-backups}:/backup
       - ./infra/postgres/backup:/backup-scripts:ro
+      - ./infra/postgres/postgresql.conf:/etc/graphalpha/postgresql.conf:ro
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
       - ./infra/postgres/migrations:/docker-entrypoint-initdb.d/migrations:ro
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-graphalpha}"]
       interval: 10s
@@ -79,8 +81,8 @@ services:
     container_name: graphalpha-postgres-backup
     network_mode: "service:postgres"   # the server accepts replication only from its own address
     environment:
-      PGUSER: ${POSTGRES_USER:-graphalpha}
-      PGPASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      PGUSER: ga_backup
+      ADMIN_USER: ${POSTGRES_USER:-graphalpha}   # for a real restore and inside the restore test only
       PGDATABASE: ${POSTGRES_DB:-graphalpha}
       BACKUP_HOUR: ${BACKUP_HOUR:-02}
     entrypoint: ["sh", "-c", "mkdir -p /backup && chown postgres:postgres /backup && chmod 700 /backup && exec gosu postgres sh /backup-scripts/backup.sh \"$$@\"", "backup"]
@@ -98,8 +100,9 @@ services:
   redis:
     image: redis:7-alpine
     container_name: graphalpha-redis
+    restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     command: redis-server --appendonly yes
@@ -115,13 +118,17 @@ services:
       context: ./api
       dockerfile: Dockerfile
     container_name: graphalpha-api
+    restart: unless-stopped
     env_file: .env
     extra_hosts: ["host.docker.internal:host-gateway"]   # a local AI model (Ollama)
     environment:
+      # The platform's own login, not the administrator of .env (infra/postgres/migrations/roles.sql).
+      - POSTGRES_USER=ga_app
+      - POSTGRES_PASSWORD=${POSTGRES_APP_PASSWORD:?run ./start.sh, which creates it}
       # In-container the relay is reachable by compose service name, not localhost.
       - DREAMDEX_RELAY_URL=http://somnia-relay:8450
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./api:/app                  # hot-reload in dev
       - ./agent:/app/agent          # agents importable from api
@@ -149,6 +156,9 @@ services:
     env_file: .env
     extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
+      # The platform's own login, not the administrator of .env (infra/postgres/migrations/roles.sql).
+      - POSTGRES_USER=ga_app
+      - POSTGRES_PASSWORD=${POSTGRES_APP_PASSWORD:?run ./start.sh, which creates it}
       # In-container the relay is reachable by compose service name, not localhost.
       - DREAMDEX_RELAY_URL=http://somnia-relay:8450
     volumes:
@@ -171,6 +181,9 @@ services:
       postgres:
         condition: service_healthy
     env_file: .env
+    environment:
+      - POSTGRES_USER=ga_app
+      - POSTGRES_PASSWORD=${POSTGRES_APP_PASSWORD:-}
     volumes:
       - ./backtest:/app/backtest
       - backtest_results:/app/backtest/results
@@ -187,8 +200,8 @@ services:
       TRADING_MODE: ${IBKR_TRADING_MODE:-paper}
       READ_ONLY_API: "true"
     ports:
-      - "4002:4002"
-      - "4001:4001"
+      - "127.0.0.1:4002:4002"
+      - "127.0.0.1:4001:4001"
     volumes:
       - ibgateway_data:/home/ibgateway/ibc
     healthcheck:
@@ -205,7 +218,7 @@ services:
     image: prom/prometheus:latest
     container_name: graphalpha-prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./infra/prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus_data:/prometheus
@@ -215,7 +228,7 @@ services:
     image: grafana/grafana:latest
     container_name: graphalpha-grafana
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     volumes:
       - grafana_data:/var/lib/grafana
       - ./infra/grafana/dashboards:/etc/grafana/provisioning/dashboards
@@ -235,7 +248,7 @@ services:
       api:
         condition: service_healthy
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     volumes:
       - ./frontend:/app
       - /app/node_modules
@@ -256,6 +269,7 @@ services:
     env_file:
       - .env
     environment:
+      - POSTGRES_PASSWORD=   # not needed here
       - SOMNIA_RPC_URL=${SOMNIA_RPC_URL:-https://dream-rpc.somnia.network}
       - SOMNIA_WALLET_ADDRESS=${SOMNIA_WALLET_ADDRESS:-}
       - SOMNIA_PRIVATE_KEY=${SOMNIA_PRIVATE_KEY:-}
@@ -263,7 +277,7 @@ services:
       - DRY_RUN=${DRY_RUN:-1}
       - RELAY_API_KEY=${RELAY_API_KEY:-}
     ports:
-      - "8450:8450"
+      - "127.0.0.1:8450:8450"
     profiles: ["dreamdex"]
 
   # ── CreditGraph: Attestcoin relay (:8080) + execution relay (:8081) ─────────
@@ -279,11 +293,12 @@ services:
     env_file:
       - .env
     environment:
+      - POSTGRES_PASSWORD=   # not needed here
       - SOURCE_RPC_URL=${SOURCE_RPC_URL:-https://sepolia.infura.io/v3/}
       - CREDITCOIN_RPC_URL=${CREDITCOIN_RPC_URL:-https://rpc.cc3-testnet.creditcoin.network}
       - ATTESTCOIN_PROVER_URL=${ATTESTCOIN_PROVER_URL:-https://proof-gen-api.cc3-testnet.creditcoin.network}
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     profiles: ["creditgraph"]
 
   execution-service:
@@ -298,10 +313,11 @@ services:
     env_file:
       - .env
     environment:
+      - POSTGRES_PASSWORD=   # not needed here
       - CREDITCOIN_WS_URL=${CREDITCOIN_WS_URL:-wss://rpc.cc3-testnet.creditcoin.network}
       - CREDITCOIN_EXECUTOR_SEED=${CREDITCOIN_EXECUTOR_SEED:-}
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     profiles: ["creditgraph"]
 
 # ── EVM DeFi relay (P11) — Sepolia testnet; profiles:[web3] → invisible to make up ──
@@ -317,6 +333,7 @@ services:
     env_file:
       - .env
     environment:
+      - POSTGRES_PASSWORD=   # not needed here
       - WEB3_ENABLED=${WEB3_ENABLED:-0}
       - WEB3_TRADING_MODE=${WEB3_TRADING_MODE:-paper}
       - WEB3_NETWORK=${WEB3_NETWORK:-sepolia}
@@ -333,7 +350,7 @@ services:
       - MIN_FUNDING_CARRY_PCT=${MIN_FUNDING_CARRY_PCT:-0.10}
       - MAX_LEVERAGE_X=${MAX_LEVERAGE_X:-2.0}
     ports:
-      - "8460:8460"
+      - "127.0.0.1:8460:8460"
     profiles: ["web3"]
 
 volumes:

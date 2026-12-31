@@ -8,6 +8,7 @@ from pathlib import Path
 
 import psycopg2
 import pytest
+from db_roles import as_admin
 
 from common import db as pool
 from trading import controls, gate, marks, oms
@@ -64,7 +65,7 @@ def test_a_connection_is_used_again_without_the_last_users_settings(db):
     with connect() as conn:
         assert ask(conn, "SELECT pg_backend_pid()") == first
         assert ask(conn, "SHOW statement_timeout") == "10s" and "public" in ask(conn, "SHOW search_path")
-        assert ask(conn, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'") == 0
+        assert ask(conn, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()") == 0
 
 
 def test_an_error_undoes_the_work_and_gives_the_connection_back(db):
@@ -80,7 +81,7 @@ def test_an_error_undoes_the_work_and_gives_the_connection_back(db):
 def test_a_connection_the_server_closed_is_replaced(db):
     with connect() as conn:
         pid = ask(conn, "SELECT pg_backend_pid()")
-    with db.cursor() as cur:
+    with as_admin(db), db.cursor() as cur:
         cur.execute("SELECT pg_terminate_backend(%s)", (pid,))
     db.commit()
     time.sleep(0.1)

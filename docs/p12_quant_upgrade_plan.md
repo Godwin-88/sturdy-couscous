@@ -1,6 +1,6 @@
 # P12: Quantitative Upgrade Plan
 
-**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31). OER1, the new menu and the Workspace are built and tested on the branch `graphalpha-step-4a` ([14.7](#147-menu-and-workspace-as-built), [14.8](#148-oer1-as-built)); next is PAR2 (PAR3, PGR3 and PAR4 are built too: [14.9](#149-par3-pgr3-and-par4-as-built)). Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
+**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31). OER1, the new menu and the Workspace are built and tested on the branch `graphalpha-step-4a` ([14.7](#147-menu-and-workspace-as-built), [14.8](#148-oer1-as-built)); next is OER2 (PAR2 to PAR6, PGR3 and PAR4 are built too: [14.9](#149-par3-pgr3-and-par4-as-built), [14.10](#1410-par2-par5-and-par6-as-built)). Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
 **Architecture:** 12 domains, 43 epics, 92 features, 144 user stories and 291 acceptance criteria in [section 15](#15-solution-architecture).
 **Reading source:** `Strategic reading timetable.xlsx` (12 weeks from 2026-12-28).
 **Code:** GraphAlpha (`agent/`, `api/`, `backtest/`) and the Rust `quant_engine` (psychic-invention, `src/`).
@@ -1933,6 +1933,13 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **The database refuses** unknown states, more filled than ordered, a closed position with a quantity, and a change of state that the state machine does not have. Old rows that break a rule are reported and never stop a start.
 - **Evidence** is one row for each entry. The chains so far are copied with their hashes unchanged. Each chain is recomputed every day and after a restore; a changed entry is an alarm that names its place.
 - **Also repaired:** an order accepted just before a crash was never asked about again and used up the limits for good; it is now looked up at the broker after two minutes.
+
+### 14.10 PAR2, PAR5 and PAR6 as built
+
+- **Four logins** (`infra/postgres/migrations/roles.sql`, applied by `start.sh` before and after the migrations): `ga_owner` owns the tables and nobody can log in with it; `ga_app` runs the platform; `ga_read` is for dashboards and sees no people, keys or connector settings; `ga_backup` copies the database. The administrator's password no longer reaches the API, the agent or a relay.
+- **The record can only grow.** `ga_app` cannot change or delete a decision, an order event, a fill, a cash entry, a comparison or an evidence entry. All tests of the trading core run with its rights.
+- **The server** has its settings in `infra/postgres/postgresql.conf`, each with its reason. Checksums are switched on at the next start, in a stop of seconds. All services restart by themselves and listen on this computer only.
+- **Rehearsal:** `scripts/rehearse_migrations.sh` applies every migration twice to the newest backup, or in CI to the tables of the last release, and compares a hash of every stored record. On the backup of 2026-12-31: 157 decisions, 314 events and 195 comparisons unchanged, under 5 seconds a round.
 
 ## 15. Solution architecture
 

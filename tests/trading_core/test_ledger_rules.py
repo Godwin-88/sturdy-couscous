@@ -7,6 +7,7 @@ from pathlib import Path
 
 import psycopg2
 import pytest
+from db_roles import as_admin
 
 from trading import backups, evidence, oms
 from trading.db import connect
@@ -69,7 +70,7 @@ def test_every_change_of_state_is_judged_alike(db, frm):
 def test_old_rows_that_break_a_rule_do_not_stop_a_start(db):
     """Applied twice; a bad old row is reported and kept, and the rule holds for new rows."""
     sql = (MIGRATIONS / "012_ledger_checks.sql").read_text()
-    with db.cursor() as cur:
+    with as_admin(db), db.cursor() as cur:
         cur.execute("ALTER TABLE orders DROP CONSTRAINT orders_filled_within_quantity")
         cur.execute("INSERT INTO orders (client_order_id, agent_name, symbol, side, quantity, state, filled_qty) "
                     "VALUES ('old', 'a', 'SPY', 'buy', 1, 'filled', 2)")
@@ -79,9 +80,11 @@ def test_old_rows_that_break_a_rule_do_not_stop_a_start(db):
         assert any("orders_filled_within_quantity" in n and "1 old rows" in n for n in db.notices)
         cur.execute("SELECT convalidated FROM pg_constraint WHERE conname = 'orders_filled_within_quantity'")
         assert cur.fetchone() == (False,)
+        cur.execute("SAVEPOINT s")
         with pytest.raises(psycopg2.errors.CheckViolation):
             cur.execute("INSERT INTO orders (client_order_id, agent_name, symbol, side, quantity, state, filled_qty) "
                         "VALUES ('new', 'a', 'SPY', 'buy', 1, 'filled', 2)")
+        cur.execute("ROLLBACK TO s")
     db.rollback()
 
 
@@ -109,7 +112,7 @@ def old_chain(n):
 
 def test_the_chain_so_far_is_copied_with_its_root(db):
     kept, chain = old_chain(25)
-    with db.cursor() as cur:
+    with as_admin(db), db.cursor() as cur:
         for k, v in kept.items():
             cur.execute("INSERT INTO evidence_store (key, value) VALUES (%s, %s)", (k, json.dumps(v)))
         for _ in range(2):
@@ -129,7 +132,7 @@ def test_the_chain_so_far_is_copied_with_its_root(db):
 def test_one_change_is_found_with_its_place(db, n, change):
     for i in range(10):
         evidence.append(CHAIN, f"c{i}", "Neutral", [{"i": i}])
-    with db.cursor() as cur:
+    with as_admin(db), db.cursor() as cur:
         cur.execute(f"UPDATE evidence_entries SET {change} WHERE chain = %s AND seq = %s", (CHAIN, n))
     assert evidence.verify(db, CHAIN)["broken_at"] == n
 
@@ -139,7 +142,7 @@ def test_a_missing_entry_is_found_and_becomes_an_alarm(db):
         evidence.append(CHAIN, f"c{i}", "Neutral", [])
     assert [c["ok"] for c in evidence.check_due(db)] == [True]
     assert evidence.check_due(db) == []  # once a day
-    with db.cursor() as cur:
+    with as_admin(db), db.cursor() as cur:
         cur.execute("DELETE FROM evidence_entries WHERE seq = 3")
         cur.execute("INSERT INTO backup_runs (kind, started_at, finished_at, ok) VALUES ('restore', NOW(), clock_timestamp(), TRUE)")
     assert evidence.check_due(db)[0]["broken_at"] == 3  # and after a restore

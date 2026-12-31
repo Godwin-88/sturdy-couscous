@@ -94,8 +94,11 @@ TABLES = [
 
 @pytest.fixture
 def db(database_url, monkeypatch):
-    """Clean trading state: $1M cash, kill switch off, default limits, manual=L3, orchestrator=L1."""
-    monkeypatch.setenv("DATABASE_URL", database_url)
+    """Clean trading state: $1M cash, kill switch off, default limits, manual=L3, orchestrator=L1.
+
+    The platform and this connection have the rights of ga_app, as in production (plan PAR2). A test that
+    needs more, to damage a table or to apply a migration, says so with `db_roles.as_admin`."""
+    monkeypatch.setenv("DATABASE_URL", make_dsn(database_url, options="-c role=ga_app"))
     conn = psycopg2.connect(database_url)
     with conn.cursor() as cur:
         cur.execute("TRUNCATE " + ", ".join(TABLES) + " RESTART IDENTITY CASCADE")
@@ -104,6 +107,7 @@ def db(database_url, monkeypatch):
         cur.execute("INSERT INTO cash_entries (amount, reason) VALUES (1000000, 'opening')")
         cur.execute("INSERT INTO risk_config (name, limits, changed_by) VALUES ('default', '{}', 'test')")
         cur.execute("INSERT INTO agent_config (agent_name, autonomy_level) VALUES ('manual', 3), ('orchestrator', 1)")
+        cur.execute("SET ROLE ga_app")
     conn.commit()
     yield conn
     conn.rollback()

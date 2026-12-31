@@ -100,7 +100,7 @@ print_of() {  # print_of <table> <max id>: number of rows and a hash of all of t
 
 restore_test() {
   c=$(cluster); b=$(ls -d "$c"/base/[0-9]* | sort | tail -1)
-  w=$ROOT/.restore_test; pg=$w/data; port=5499
+  w=$ROOT/.restore_test; pg=$w/data; port=5499; export PGUSER="${PGUSER:-$(id -un)}"; me=$PGUSER
   cleanup() { [ -f "$pg/postmaster.pid" ] && pg_ctl -D "$pg" -m immediate -w stop >/dev/null 2>&1; rm -rf "$w"; }
   trap cleanup EXIT
   cleanup || true
@@ -125,6 +125,7 @@ restore_test() {
     -c port=$port -c archive_mode=off -c shared_buffers=32MB -c hot_standby=off -c recovery_target_lsn='$lsn' \
     -c recovery_target_action=promote -c recovery_target_timeline=latest \
     -c restore_command='gzip -dc $c/wal/%f.gz > %p'" start >/dev/null || { grep -E 'FATAL|PANIC' "$w/log" | tail -2 >&2; return 1; }
+  export PGUSER="${ADMIN_USER:-$PGUSER}"  # from here on inside the copy, except for the last record
   r() { PGHOST=$w/run PGPORT=$port q "$@"; }
   i=0; until [ "$(r -c 'SELECT pg_is_in_recovery()')" = f ]; do i=$((i + 1)); [ $i -le 60 ]; sleep 1; done
   while read -r t n want; do
@@ -139,6 +140,7 @@ restore_test() {
   # The agent replays these with the risk engine and writes the result (agent/trading/backups.py).
   r -c "SELECT COALESCE(jsonb_agg(jsonb_build_object('id', id, 'request', request, 'decision', decision)), '[]')
         FROM (SELECT * FROM risk_decisions ORDER BY random() LIMIT 20) x" > "$w/sample"
+  PGUSER=$me
   q -c "CREATE TEMP TABLE x (j jsonb)" -c "\\copy x FROM PROGRAM 'cat $w/sample' WITH (FORMAT csv, DELIMITER E'\\x01', QUOTE E'\\x02')" \
     -c "INSERT INTO backup_runs (kind, started_at, ok, detail, sample) SELECT 'restore_test', to_timestamp($START), TRUE,
         jsonb_build_object('path', '$b', 'dump', '$d', 'dump_decisions', $dumped, 'seconds', $(date +%s) - $START,
@@ -180,7 +182,7 @@ after_restore() {
   [ -e "$ROOT/.after-restore" ] || return 0
   i=0; until [ "$(q -c 'SELECT pg_is_in_recovery()' 2>/dev/null)" = f ]; do i=$((i + 1)); [ $i -le 900 ]; sleep 1; done
   why="restored from a backup: $(cat "$ROOT/.after-restore"). Orders wait for a clean comparison with the broker"
-  q -1 -v why="$why" >/dev/null <<'SQL'
+  PGUSER=${ADMIN_USER:-$PGUSER} q -1 -v why="$why" >/dev/null <<'SQL'
 UPDATE trading_controls SET kill_switch = TRUE, kill_switch_reason = :'why', changed_by = 'restore', changed_at = NOW();
 INSERT INTO trading_control_log (kill_switch, reason, changed_by) VALUES (TRUE, :'why', 'restore');
 INSERT INTO backup_runs (kind, started_at, ok, detail) VALUES ('restore', NOW(), TRUE, jsonb_build_object('what', :'why'));

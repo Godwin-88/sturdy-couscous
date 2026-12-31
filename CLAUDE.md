@@ -44,6 +44,8 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/practice.py` | Practice brokers behind the executor: Tradier sandbox, Binance testnet, Bybit testnet/demo, OKX demo |
 | `common/connectors/` | Every outside service: `registry.py` (list and fields), `store.py` (encrypted values, `env()` lookup), `checks.py`, `llm.py` (the one AI client), `venues.py` (signed practice-broker calls) |
 | `api/routes/settings.py` | `/api/settings/*`: the owner account, connectors, AI choice, order routes; `infra/relay/boot.mjs` hands relays their settings |
+| `infra/postgres/migrations/roles.sql` | The four logins and their rights; run by `start.sh` as administrator, before and after the migrations |
+| `infra/postgres/postgresql.conf` | Every server setting that differs from the default, with its reason |
 | `infra/postgres/migrations/012_ledger_checks.sql` | Known states, quantities and classes; the order state machine as a trigger |
 | `infra/postgres/migrations/013_evidence_entries.sql` | `evidence_entries`, `evidence_checks` |
 | `infra/postgres/migrations/011_comparison_state.sql` | State, venue and reason of each comparison with a broker |
@@ -92,6 +94,10 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - A practice account's own coins are the `baseline`; reconciliation compares the ledger with what came after it.
 - Live trading needs both `ALPACA_LIVE=true` and `TRADING_ALLOW_LIVE=true`.
 - Every decision is stored with its full request and must replay identically.
+- The platform logs in as `ga_app`, which can only add rows to the record (`risk_decisions`, `order_events`, `fills`,
+  `cash_entries`, `evidence_entries`, …): correct with a new row. A new table of that kind goes on the list in
+  `infra/postgres/migrations/roles.sql`; tests that tamper use `db_roles.as_admin`.
+- Before a release with a migration: `scripts/rehearse_migrations.sh` (the newest backup, every migration twice).
 - Nobody opens a connection except `common/db.py`. No broker call, download or long calculation inside `connect()`:
   the server ends a transaction that waits 15 s. A change of `oms.TRANSITIONS` needs the same change in a migration
   (`order_transitions()`); `test_ledger_rules.py` compares them.

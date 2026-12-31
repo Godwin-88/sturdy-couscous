@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import pytest
+from db_roles import as_admin
 
 from agency import combiner, config, promotion, sessions, store
 from trading import quant
@@ -174,7 +175,7 @@ def test_missing_or_broken_evidence_is_no_bet(broken, monkeypatch):
 
 @pytest.fixture
 def agency_db(db):
-    with db.cursor() as cur:
+    with as_admin(db), db.cursor() as cur:
         cur.execute("TRUNCATE signal_outcomes, strategy_status, strategy_promotions RESTART IDENTITY")
     db.commit()
     return db

@@ -78,6 +78,12 @@ jobs:
         run: |
           python -m pytest tests -q -W ignore
 
+      - name: Migrations, twice, on the tables of the last release
+        run: |
+          git fetch -q --depth 2 origin main
+          base=origin/main; [ "$GITHUB_REF" = refs/heads/main ] && base=origin/main^
+          scripts/rehearse_migrations.sh --from "$base"
+
       - name: Backups and restore (in the production Postgres image)
         run: |
           docker run --rm --init -v "$PWD:/repo:ro" postgres:16-alpine sh -c \

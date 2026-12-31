@@ -39,8 +39,8 @@ class Server:
                     "PGDATABASE": "graphalpha", "PGDATA": str(self.data), "BACKUP_ROOT": str(self.backup),
                     "ARCHIVE_WAIT": "20", "RECOVERY_WAIT": "60"}
 
-    def sh(self, *cmd, ok=True, **kw):
-        r = subprocess.run([str(c) for c in cmd], env=self.env, capture_output=True, text=True, timeout=120, **kw)
+    def sh(self, *cmd, ok=True, env=None, **kw):
+        r = subprocess.run([str(c) for c in cmd], env=env or self.env, capture_output=True, text=True, timeout=120, **kw)
         if ok:
             assert r.returncode == 0, r.stdout + r.stderr
         return r
@@ -72,7 +72,8 @@ class Server:
         return self.sh("psql", "-XAtqc", sql).stdout.strip()
 
     def backup_sh(self, *a, ok=True):
-        return self.sh("sh", SCRIPTS / "backup.sh", *a, ok=ok)
+        """With its own login, as in docker-compose.yml: it reads everything and changes nothing (plan PAR2)."""
+        return self.sh("sh", SCRIPTS / "backup.sh", *a, ok=ok, env={**self.env, "PGUSER": "ga_backup", "ADMIN_USER": "postgres"})
 
     def restore(self, *a, ok=True):
         return self.sh("sh", SCRIPTS / "restore.sh", "run", *a, ok=ok)
