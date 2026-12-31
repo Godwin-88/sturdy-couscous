@@ -126,8 +126,8 @@ export default function RiskWorkspace({ onNavigate }: { onNavigate?: (tab: strin
       <div className="h-full flex flex-col">
         {/* Sub-tab navigation */}
         <div className="flex items-center gap-1 px-3 pt-2 pb-0 shrink-0">
-          <div className="flex gap-0.5 bg-slate-800 rounded-lg p-0.5">
-            {subTabs.map(t => (
+          {(subTab === "overview" || subTab === "options") && <div className="flex gap-0.5 bg-slate-800 rounded-lg p-0.5">
+            {subTabs.filter(t => t.id === "overview" || t.id === "options").map(t => (
               <button key={t.id} onClick={() => setSubTab(t.id)}
                 className={clsx("flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-semibold font-mono rounded-md transition-colors",
                   subTab === t.id ? "bg-brand-600 text-white" : "text-slate-400 hover:text-slate-200"
@@ -135,7 +135,7 @@ export default function RiskWorkspace({ onNavigate }: { onNavigate?: (tab: strin
                 {t.icon}{t.label}
               </button>
             ))}
-          </div>
+          </div>}
           <div className="ml-auto flex items-center gap-1">
             {chainCtx?.underlying && (
               <span className="flex items-center gap-1 text-[10px] font-mono text-brand-300 bg-brand-950/40 border border-brand-500/30 rounded px-2 py-1">
@@ -329,9 +329,9 @@ export default function RiskWorkspace({ onNavigate }: { onNavigate?: (tab: strin
               <div className="rounded-xl border border-slate-700 bg-slate-900 p-4">
                 <div className="flex items-center gap-2 mb-4">
                   <GitCompare size={14} className="text-emerald-400" />
-                  <span className="text-sm font-semibold text-slate-200">C++ / Python Parity</span>
+                  <span className="text-sm font-semibold text-slate-200">Engine check</span>
                 </div>
-                <p className="text-xs text-slate-500 mb-4">Monitor C++ vs Python engine parity status, discrepancy count, and version info.</p>
+                <p className="text-xs text-slate-500 mb-4">Which engine version is in use, and whether its results match the reference.</p>
                 <button onClick={() => setParityOpen(true)}
                   className="flex items-center gap-2 px-4 py-2 rounded text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white">
                   <GitCompare size={14} /> Open Parity Dashboard

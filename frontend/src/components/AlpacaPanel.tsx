@@ -1,4 +1,5 @@
 import { Wallet, ShieldCheck, ShieldAlert, ArrowRight, RefreshCw } from "lucide-react";
+import { sectionUrl } from "@/lib/nav";
 import { alpacaApi, AlpacaAccount, AlpacaPosition } from "@/lib/api";
 import { usePolling } from "@/hooks/usePolling";
 import { fmt$, fmtN } from "@/lib/utils";
@@ -28,7 +29,7 @@ export default function AlpacaPanel({ onNavigate }: { onNavigate?: (tab: string)
 
   const goPlaceOrder = () => {
     if (onNavigate) { onNavigate("signals"); return; }
-    navigate("/orders");
+    navigate(sectionUrl("orders"));
   };
 
   return (
@@ -73,7 +74,7 @@ export default function AlpacaPanel({ onNavigate }: { onNavigate?: (tab: string)
         )}
         {state.kind === "unconfigured" && (
           <div className="text-xs text-slate-400 space-y-1">
-            <p>Connect Alpaca under <a className="text-brand-300 underline" href="/settings/brokers/alpaca">Settings</a> to place practice orders from here.</p>
+            <p>Connect Alpaca under <a className="text-brand-300 underline" href="/settings/connections/brokers/alpaca">Settings</a> to place practice orders from here.</p>
             <p className="text-slate-500">Until then, orders simulate fills (venue defaults to Alpaca paper).</p>
           </div>
         )}

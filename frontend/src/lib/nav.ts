@@ -1,15 +1,15 @@
 /**
- * Navigation registry: every menu is a URL section, every level below it is a
- * path segment, so each view is addressable, shareable and survives back/forward.
+ * Navigation registry: eight menus, the places inside them, and the page each place shows.
  *
- *   /<section>                       overview
- *   /<section>/<subview>             a tab of that section
- *   /<section>/<subview>/<entity>    one item (order, contract, node, ...)
+ *   /<menu>/<place>                      the list
+ *   /<menu>/<place>/<item>               one item, beside its list
+ *   /<menu>/<place>/<item>/<edit>        what can be changed about it
  *
- * Breadcrumbs and the sidebar are both built from this table.
+ * A *section* is a page component with its own named subviews; a *place* puts a section (or one
+ * subview of it) under a menu. Components speak of sections (`useDrillDown("controls")`,
+ * `sectionUrl("controls", "approvals", id)`); only this table knows the addresses.
+ * The sidebar, the breadcrumbs and the redirects from old addresses are built from it.
  */
-export type SectionGroup = "Trade" | "Analyse" | "Research" | "Markets" | "System";
-
 export interface SubView {
   id: string;
   label: string;
@@ -18,19 +18,23 @@ export interface SubView {
 export interface Section {
   id: string;
   label: string;
-  /** First path segment (usually the id). */
-  path: string;
-  group: SectionGroup;
-  /** Named second-level views, in display order; the first is the default. */
+  /** Named views, in display order; the first is the default. */
   subviews?: SubView[];
   /** Label for an entity segment when the page has not named it. */
   entityNoun?: string;
 }
 
 export const SECTIONS: Section[] = [
-  { id: "dashboard", label: "Dashboard", path: "dashboard", group: "Trade" },
+  { id: "dashboard", label: "Today" },
+  { id: "workspace", label: "Workspace", entityNoun: "Chart" },
+  { id: "holdings", label: "Holdings" },
+  { id: "account", label: "Account" },
+  { id: "optionpnl", label: "Option income" },
+  { id: "cycles", label: "Cycles" },
+  { id: "backups", label: "Backups" },
+  { id: "planned", label: "Planned" },
   {
-    id: "orders", label: "Orders", path: "orders", group: "Trade", entityNoun: "Order",
+    id: "orders", label: "Orders", entityNoun: "Order",
     subviews: [
       { id: "all", label: "All orders" },
       { id: "suggested", label: "Suggested" },
@@ -38,10 +42,10 @@ export const SECTIONS: Section[] = [
       { id: "fills", label: "Fills" },
     ],
   },
-  { id: "options", label: "Options", path: "options", group: "Trade", entityNoun: "Contract" },
-  { id: "crypto", label: "Crypto", path: "crypto", group: "Trade" },
+  { id: "options", label: "Options", entityNoun: "Contract" },
+  { id: "crypto", label: "Crypto" },
   {
-    id: "controls", label: "Trading Controls", path: "controls", group: "Trade", entityNoun: "Order",
+    id: "controls", label: "Trading Controls", entityNoun: "Order",
     subviews: [
       { id: "overview", label: "Overview" },
       { id: "approvals", label: "Approvals" },
@@ -54,7 +58,7 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
-    id: "risk", label: "Risk", path: "risk", group: "Analyse",
+    id: "risk", label: "Risk",
     subviews: [
       { id: "overview", label: "Overview" },
       { id: "options", label: "Options" },
@@ -65,7 +69,7 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
-    id: "backtest", label: "Backtest", path: "backtest", group: "Analyse",
+    id: "backtest", label: "Backtest",
     subviews: [
       { id: "run", label: "Run" },
       { id: "results", label: "Results" },
@@ -75,15 +79,15 @@ export const SECTIONS: Section[] = [
       { id: "templates", label: "Templates" },
     ],
   },
-  { id: "analytics", label: "Analytics", path: "analytics", group: "Analyse" },
-  { id: "hypotheses", label: "Hypotheses", path: "hypothesis", group: "Analyse", entityNoun: "Hypothesis" },
-  { id: "intelligence", label: "Intelligence", path: "intelligence", group: "Research" },
+  { id: "analytics", label: "Analytics" },
+  { id: "hypotheses", label: "Hypotheses", entityNoun: "Hypothesis" },
+  { id: "intelligence", label: "Intelligence" },
   {
-    id: "graph", label: "KG Explorer", path: "graph", group: "Research", entityNoun: "Node",
+    id: "graph", label: "KG Explorer", entityNoun: "Node",
     subviews: ["Concept", "Strategy", "Regime", "Formula", "Ticker", "Category", "QuizQuestion"].map(t => ({ id: t, label: t })),
   },
   {
-    id: "dreamdex", label: "DreamDEX", path: "dreamdex", group: "Markets",
+    id: "dreamdex", label: "DreamDEX",
     subviews: [
       { id: "markets", label: "Markets" },
       { id: "candidates", label: "Candidates" },
@@ -92,7 +96,7 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
-    id: "defi", label: "DeFi", path: "defi", group: "Markets",
+    id: "defi", label: "DeFi",
     subviews: [
       { id: "candidates", label: "Candidates" },
       { id: "sectors", label: "Sectors" },
@@ -101,7 +105,7 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
-    id: "credit", label: "Credit", path: "credit", group: "Markets",
+    id: "credit", label: "Credit",
     subviews: [
       { id: "fund", label: "Fund" },
       { id: "lending", label: "Lending" },
@@ -109,7 +113,7 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
-    id: "settings", label: "Settings", path: "settings", group: "System",
+    id: "settings", label: "Settings",
     subviews: [
       { id: "overview", label: "Overview" },
       { id: "brokers", label: "Brokers" },
@@ -121,26 +125,145 @@ export const SECTIONS: Section[] = [
   },
 ];
 
-export const GROUP_ORDER: SectionGroup[] = ["Trade", "Analyse", "Research", "Markets", "System"];
+export interface Place {
+  menu: string;
+  path: string;
+  label: string;
+  section: string;
+  /** The subview this place is; without it the place is the whole section. */
+  sub?: string;
+  /** Heading inside the menu, for places that belong together. */
+  heading?: string;
+  /** Not built yet: what it will answer and the step of the plan that brings it. */
+  planned?: { answers: string; step: string; meanwhile?: { label: string; to: string } };
+}
 
-/** Old tab ids and paths still used by components and saved links. */
-const ALIASES: Record<string, string> = { signals: "orders", kg: "graph", hypothesis: "hypotheses" };
+export interface Menu {
+  id: string;
+  label: string;
+  /** The question this menu answers. */
+  asks: string;
+}
+
+export const MENUS: Menu[] = [
+  { id: "today", label: "Today", asks: "Do I need to do anything?" },
+  { id: "workspace", label: "Workspace", asks: "What do the charts say?" },
+  { id: "invest", label: "Invest", asks: "What do I own, and what should I buy or sell?" },
+  { id: "protect", label: "Protect", asks: "How much can I lose, and what stops it?" },
+  { id: "research", label: "Research", asks: "What works, and how do we know?" },
+  { id: "results", label: "Results", asks: "Am I making money, and why?" },
+  { id: "operate", label: "Operate", asks: "Is the platform working?" },
+  { id: "settings", label: "Settings", asks: "What is connected, and what may it do?" },
+];
+
+const planned = (menu: string, id: string, label: string, p: Place["planned"], heading?: string): Place =>
+  ({ menu, path: `${menu}/${id}`, label, section: "planned", sub: id, planned: p, heading });
+
+export const PLACES: Place[] = [
+  { menu: "today", path: "today", label: "Today", section: "dashboard" },
+  { menu: "workspace", path: "workspace", label: "Workspace", section: "workspace" },
+
+  { menu: "invest", path: "invest/approvals", label: "Approvals", section: "controls", sub: "approvals" },
+  { menu: "invest", path: "invest/portfolios", label: "Portfolios", section: "risk", sub: "rebalance" },
+  { menu: "invest", path: "invest/holdings", label: "Holdings", section: "holdings" },
+  { menu: "invest", path: "invest/orders", label: "Orders", section: "orders" },
+  { menu: "invest", path: "invest/options", label: "Options", section: "options" },
+  { menu: "invest", path: "invest/crypto", label: "Crypto", section: "crypto", heading: "More markets" },
+  { menu: "invest", path: "invest/events", label: "Event contracts", section: "dreamdex", heading: "More markets" },
+  { menu: "invest", path: "invest/defi", label: "DeFi", section: "defi", heading: "More markets" },
+  { menu: "invest", path: "invest/credit", label: "Credit", section: "credit", heading: "More markets" },
+
+  { menu: "protect", path: "protect/risk", label: "Risk", section: "risk" },
+  { menu: "protect", path: "protect/limits", label: "Limits", section: "controls", sub: "limits" },
+  { menu: "protect", path: "protect/scenarios", label: "Scenarios", section: "risk", sub: "stress" },
+  { menu: "protect", path: "protect/exposure", label: "Large moves and expiry", section: "controls", sub: "extremes" },
+  { menu: "protect", path: "protect/checks", label: "Order checks", section: "controls", sub: "orders" },
+  { menu: "protect", path: "protect/switch", label: "Trading switch", section: "controls", sub: "overview" },
+  planned("protect", "overrides", "Overrides", { step: "13", answers: "When you overrule the platform, was that better or worse than leaving it alone?" }),
+
+  { menu: "research", path: "research/signals", label: "Signals", section: "controls", sub: "strategies" },
+  { menu: "research", path: "research/backtests", label: "Backtests", section: "backtest" },
+  { menu: "research", path: "research/market", label: "Market", section: "analytics" },
+  { menu: "research", path: "research/news", label: "News", section: "intelligence" },
+  { menu: "research", path: "research/experiments", label: "Experiments", section: "hypotheses" },
+  { menu: "research", path: "research/graph", label: "Knowledge graph", section: "graph" },
+
+  { menu: "results", path: "results/account", label: "Account", section: "account" },
+  { menu: "results", path: "results/options", label: "Option income", section: "optionpnl" },
+  planned("results", "days", "Days", { step: "11", answers: "What happened each day, which rule made or lost the money, and what you wrote about it?", meanwhile: { label: "See the account now", to: "/results/account" } }),
+  planned("results", "live", "Live against backtest", { step: "11", answers: "Do real fills and results match what the test promised?", meanwhile: { label: "See the signals' own record", to: "/research/signals" } }),
+
+  { menu: "operate", path: "operate/cycles", label: "Cycles", section: "cycles" },
+  { menu: "operate", path: "operate/backups", label: "Backups", section: "backups" },
+  { menu: "operate", path: "operate/agents", label: "Agent performance", section: "risk", sub: "agents" },
+  { menu: "operate", path: "operate/engine", label: "Engine check", section: "risk", sub: "parity" },
+  planned("operate", "health", "Health", { step: "4a", answers: "Which part of the platform is slow, stopped or out of date?", meanwhile: { label: "See the last cycles", to: "/operate/cycles" } }),
+  planned("operate", "alarms", "Alarms", { step: "4a", answers: "What went wrong, when, and were you told by e-mail?" }),
+  planned("operate", "cases", "Cases", { step: "7", answers: "Which problems are still open, and who closes them?" }),
+
+  { menu: "settings", path: "settings/connections", label: "Connections", section: "settings" },
+  { menu: "settings", path: "settings/agents", label: "Agents", section: "controls", sub: "agents" },
+  { menu: "settings", path: "settings/preferences", label: "Preferences", section: "controls", sub: "settings" },
+  { menu: "settings", path: "settings/account", label: "Account", section: "settings", sub: "account" },
+];
+
+/** Names of sections still used by components and saved links. */
+const ALIASES: Record<string, string> = { signals: "orders", kg: "graph", hypothesis: "hypotheses", today: "dashboard" };
 
 export function sectionById(id: string): Section | undefined {
   const key = ALIASES[id] ?? id;
   return SECTIONS.find(s => s.id === key);
 }
 
-export function sectionByPath(segment: string | undefined): Section | undefined {
-  if (!segment) return undefined;
-  return SECTIONS.find(s => s.path === segment) ?? sectionById(segment);
+export const menuPlaces = (menu: string) => PLACES.filter(p => p.menu === menu);
+export const menuUrl = (menu: string) => "/" + menuPlaces(menu)[0].path;
+
+const segments = (pathname: string) => pathname.split("/").filter(Boolean).map(s => {
+  try { return decodeURIComponent(s); } catch { return s; }
+});
+
+export interface Spot {
+  place: Place;
+  /** Segments below the place. */
+  rest: string[];
+  /** Levels as the section counts them: [subview, entity, ...]. */
+  levels: string[];
 }
 
-/** URL of a section (or a level under it). Unknown ids fall back to the dashboard. */
+/** The place an address belongs to: the longest one that matches. */
+export function locate(pathname: string): Spot | undefined {
+  const segs = segments(pathname);
+  let best: Place | undefined;
+  for (const p of PLACES) {
+    const ps = p.path.split("/");
+    if (ps.length <= segs.length && ps.every((x, i) => x === segs[i]) && p.path.length > (best?.path.length ?? 0)) best = p;
+  }
+  if (!best) return undefined;
+  const rest = segs.slice(best.path.split("/").length);
+  return { place: best, rest, levels: best.sub && !best.planned ? [best.sub, ...rest] : rest };
+}
+
+/** Address of a section, or of a level under it. Unknown ids lead to Today. */
 export function sectionUrl(id: string, ...levels: (string | null | undefined)[]): string {
-  const s = sectionById(id) ?? SECTIONS[0];
-  const rest = levels.filter((x): x is string => !!x).map(encodeURIComponent);
-  return "/" + [s.path, ...rest].join("/");
+  const section = sectionById(id)?.id ?? "dashboard";
+  const lv = levels.filter((x): x is string => !!x);
+  const exact = PLACES.find(p => p.section === section && !!p.sub && p.sub === lv[0]);
+  const whole = PLACES.find(p => p.section === section && !p.sub);
+  const place = exact ?? whole ?? PLACES.find(p => p.section === section)!;
+  const rest = exact ? lv.slice(1) : whole ? lv : [];
+  return "/" + [place.path, ...rest.map(encodeURIComponent)].join("/");
+}
+
+/** First segments of addresses before the eight menus; they keep working. */
+const OLD = new Set(["dashboard", "orders", "signals", "options", "crypto", "controls", "risk", "backtest", "analytics", "hypothesis",
+  "hypotheses", "intelligence", "graph", "kg", "dreamdex", "defi", "credit", "settings"]);
+
+/** Where an address without a place leads: a menu to its first place, an old address to its new one. */
+export function redirectFor(pathname: string): string | undefined {
+  const [first, ...rest] = segments(pathname);
+  if (!first) return "/today";
+  if (rest.length === 0 && MENUS.some(m => m.id === first)) return menuUrl(first);
+  return OLD.has(first) ? sectionUrl(first, ...rest) : undefined;
 }
 
 export function subviewLabel(section: Section, id: string): string | undefined {

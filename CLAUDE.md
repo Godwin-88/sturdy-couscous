@@ -127,15 +127,35 @@ demotion is always allowed; the agency step failing means no orders that cycle.
 
 ## Frontend navigation (drill-down)
 
-Every menu is a URL and every level below it is a path segment:
-`/<section>/<subview>/<entity>` (e.g. `/orders/fills/<order_id>`,
-`/controls/approvals/<client_order_id>`, `/options/AAPL/<OCC symbol>`, `/graph/Strategy/<node>`).
-- Sections, their groups and subviews live in `frontend/src/lib/nav.ts`; the sidebar and
-  breadcrumbs are built from it. Add a menu there, not in `App.tsx`.
-- Tab bars use `useSubview(section, allowed, default)`; selections use `useDrillDown(section)`
-  (`go(sub, entity)` pushes history, so Back and the breadcrumbs walk back up).
+Eight menus follow the user's work: Today, Workspace, Invest, Protect, Research, Results, Operate, Settings.
+Every level is a path segment: `/<menu>/<page>/<entity>` (e.g. `/invest/approvals/<client_order_id>`,
+`/protect/limits`, `/research/graph/Strategy/<node>`, `/workspace/<id>/<chart>`).
+- Menus, pages and old addresses live in `frontend/src/lib/nav.ts` (`MENUS`, `PLACES`, `locate`, `sectionUrl`,
+  `redirectFor`); the sidebar, breadcrumbs and links are built from it. Never write a page's path by hand.
+  Old addresses must keep working. A page not built yet is listed as planned with its step.
+- Pages use `useSubview` / `useDrillDown` / `useSpot`; `go(sub, entity)` pushes history, so Back walks up.
+- An open item keeps its list on the left (`Split`, `NarrowList`): list, view, edit from left to right.
 - Pages name an entity crumb with `useCrumbLabel(path, label)` (ticker, node name, title).
 - No view state that the user can navigate to is held only in `useState`.
+- Wrap a panel in `ErrorBoundary`, so one failing panel does not empty the page.
+
+## Workspace (charts)
+
+A workspace holds at most six charts. The page sets symbol, period and source; a linked chart follows it, an
+unlinked one keeps its own, and each line may name its own source and series (`[source:]CODE[@field]`).
+
+| Path | Purpose |
+|------|---------|
+| `common/chart_shapes.py` | Pure shapes: renko, point and figure, profiles, correlation, rotation |
+| `api/chart_feeds.py` | Sources (Yahoo, Kraken, Alpaca, Treasury, FRED, ledger), the line grammar, currencies |
+| `api/routes/charts.py` | `/charts/catalog`, `/charts/data`, `/charts/workspaces` |
+| `frontend/src/components/workspace/` | The page, own SVG charts, edit pane; colours are the `--chart-*` tokens |
+| `infra/postgres/migrations/010_workspaces.sql` | `chart_workspaces` |
+
+- Charts are for looking only: no order, size or limit reads a chart feed.
+- A chart that cannot be drawn answers `unavailable` with the reason; never a stand-in figure.
+- One scale per pane; compared lines share dates; a price starts at 100, a yield keeps its percent in its own pane.
+- Implied volatility comes from the engine (`quant.implied_forward`, `quant.implied_vol`), not from a data vendor.
 
 ## Commands
 

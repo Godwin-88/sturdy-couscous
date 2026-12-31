@@ -35,6 +35,7 @@ from routes.defi           import router as defi_router
 from routes.creditgraph    import router as creditgraph_ui_router
 from routes.fund           import router as fund_router
 from routes.trading        import router as trading_router
+from routes.charts         import router as charts_router
 
 # ── CreditGraph (P10): Attestcoin × Creditcoin risk surface, mounted at /api/v1 ──
 try:
@@ -95,6 +96,7 @@ metrics_app = make_asgi_app()
 app.mount("/metrics", metrics_app)
 
 app.include_router(trading_router)
+app.include_router(charts_router)
 app.include_router(agent_router)
 app.include_router(signals_router)
 app.include_router(positions_router)

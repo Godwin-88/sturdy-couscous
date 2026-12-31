@@ -1907,6 +1907,17 @@ Differences from the specifications, and what is still open:
 - **TDR5** proposes closing a position; it never sends the order itself.
 - **Settings page:** settings that belong to later steps are stored and marked as not used yet.
 
+### 14.7 Menu and Workspace as built
+
+Built on the branch `graphalpha-step-4a`; not on the running platform yet.
+
+- **Menu:** eight menus in the order of the work: Today, Workspace, Invest, Protect, Research, Results, Operate, Settings. A menu opens in place; an open item keeps its list on the left. Old addresses still work. Pages that wait for a later step say which one: Overrides (13), Days and Live against backtest (11), Cases (7), Health and Alarms (4a).
+- **Workspace:** up to six charts on a page, any number of pages up to 50. The page sets symbol, period and source; each chart can follow it or keep its own, and each line can have its own source and series.
+- **Comparing:** any assets on shared dates. Prices start at 100, yields keep their percent in a pane of their own; also ratio, difference, and equal movement.
+- **Implied volatility** is solved by the engine from the middle of the quote, with the forward price from put-call parity (Hull ch. 11, 15 and 18). The data vendor's own figures jumped where calls meet puts.
+- **Today** shows the platform's own book when no Alpaca account is connected. An unknown value is shown as unknown; before, an empty book was shown as $10,000.
+- **Mix over time** waits for the daily record of holdings (step 11).
+
 ## 15. Solution architecture
 
 *The same plan, seen as a solution architect sees it. The canvas in `centiwise-gateway/docs/reference/seedgraph.cypher` supplies the domains and capabilities. Its own epics and features are empty placeholders and are not used: every epic below is new and written from this plan.*

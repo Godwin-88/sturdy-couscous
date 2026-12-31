@@ -13,14 +13,14 @@ const ASSET_CLASS_COLOR: Record<string, string> = {
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from "recharts";
-import { agentApi, alpacaApi, AlpacaPortfolio, AlpacaPosition, MarketQuote } from "@/lib/api";
+import { agentApi, accountApi, AccountPortfolio, AlpacaPosition, MarketQuote } from "@/lib/api";
 import { usePolling } from "@/hooks/usePolling";
 import { fmt$, fmtPct } from "@/lib/utils";
 import clsx from "clsx";
 
 export default function PnLDashboard({ onNavigate }: { onNavigate?: (tab: string) => void } = {}) {
-  const { data: portfolio } = usePolling<AlpacaPortfolio>(alpacaApi.portfolio, 10_000);
-  const { data: brokerPositions } = usePolling<AlpacaPosition[]>(() => alpacaApi.positions(), 10_000);
+  const { data: portfolio } = usePolling<AccountPortfolio>(accountApi.portfolio, 10_000);
+  const { data: brokerPositions } = usePolling<AlpacaPosition[]>(accountApi.positions, 10_000);
   const { data: quotes }    = usePolling<MarketQuote[]>(agentApi.marketQuotes, 60_000);
 
 
@@ -52,7 +52,7 @@ export default function PnLDashboard({ onNavigate }: { onNavigate?: (tab: string
   const buyingPower = portfolio?.buying_power;
 
   return (
-    <div className="rounded-xl border border-slate-700 bg-slate-900 overflow-hidden transition-all duration-200 hover:border-slate-500 hover:shadow-lg hover:shadow-emerald-500/10 hover:-translate-y-0.5 cursor-pointer">
+    <div className="rounded-xl border border-slate-700 bg-slate-900 overflow-hidden transition-all duration-200 hover:border-slate-500 hover:shadow-lg hover:shadow-emerald-500/10">
       {/* Market data strip */}
       {quotes && quotes.length > 0 && (
         <div className="flex items-center border-b border-slate-700 bg-slate-950 overflow-x-auto">
@@ -84,7 +84,7 @@ export default function PnLDashboard({ onNavigate }: { onNavigate?: (tab: string
           <>
             <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
             <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400">
-              Internal ledger NAV (Alpaca not configured)
+              The platform's own practice book
             </span>
           </>
         )}
@@ -95,8 +95,8 @@ export default function PnLDashboard({ onNavigate }: { onNavigate?: (tab: string
         <StatCell
           icon={<DollarSign size={14} />}
           label="NAV"
-          value={portfolio ? fmt$(portfolio.nav) : "—"}
-          sub={navSource === "alpaca" ? "Alpaca" : "ledger"}
+          value={portfolio?.nav != null ? fmt$(portfolio.nav) : "Not known"}
+          sub={navSource === "alpaca" ? "Alpaca" : portfolio?.value_unknown ? "a price is missing" : "own book"}
         />
         <StatCell
           icon={<Scale size={14} />}
@@ -115,7 +115,7 @@ export default function PnLDashboard({ onNavigate }: { onNavigate?: (tab: string
         <StatCell
           icon={<Activity size={14} />}
           label="Cash"
-          value={portfolio ? fmt$(cash) : "—"}
+          value={portfolio?.cash != null ? fmt$(cash) : "—"}
           sub={portfolio ? (cash < 0 ? "margin used" : "available") : undefined}
           positive={cash >= 0}
         />
@@ -124,14 +124,13 @@ export default function PnLDashboard({ onNavigate }: { onNavigate?: (tab: string
           label="Buying Power"
           value={buyingPower != null ? fmt$(buyingPower) : "—"}
           sub={buyingPower != null && nav ? `${(buyingPower / nav).toFixed(2)}× NAV` : undefined}
-          positive={(buyingPower ?? 0) > 0}
+          positive={(buyingPower ?? 0) > 0 || undefined}
         />
         <StatCell
           icon={<TrendingDown size={14} />}
           label="Drawdown"
-          value={portfolio ? fmtPct(portfolio.drawdown_pct) : "—"}
+          value={portfolio?.drawdown_pct != null ? fmtPct(portfolio.drawdown_pct) : "—"}
           sub="limit 10%"
-          positive={false}
           warn={(portfolio?.drawdown_pct ?? 0) > 0.05}
         />
       </div>

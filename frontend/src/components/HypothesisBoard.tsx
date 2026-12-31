@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { hypothesisApi, type Hypothesis, type HypothesisTestLog } from "@/lib/api";
 import { fmtN, fmtPct } from "@/lib/utils";
+import { sectionUrl } from "@/lib/nav";
 import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
 
 interface Props {
@@ -46,7 +47,7 @@ export default function HypothesisBoard({ initialMode = "view" }: Props) {
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hypId]);
-  useCrumbLabel(hypId && selected?.hypothesis_id === hypId ? `/hypothesis/${encodeURIComponent(hypId)}` : null, selected?.title);
+  useCrumbLabel(hypId && selected?.hypothesis_id === hypId ? sectionUrl("hypotheses", hypId) : null, selected?.title);
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<"view" | "create">(initialMode);
   const [statusFilter, setStatusFilter] = useState<string>("");

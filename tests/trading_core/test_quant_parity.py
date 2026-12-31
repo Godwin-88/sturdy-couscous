@@ -100,3 +100,28 @@ def test_incremental_var_diversifies_and_hedges():
     assert 0.95 * alone < correlated <= alone
     assert diversifier < 0.3 * gld_alone
     assert hedge == 0.0  # a hedge reduces VaR; the agent floors the charge at 0
+
+
+def test_implied_vol_hull_example_and_round_trip():
+    # Hull, section 15.11: c = 1.875, S = 21, K = 20, r = 10%, T = 0.25 -> 23.5% a year.
+    F = 21 * math.exp(0.1 * 0.25)
+    assert quant.implied_vol(1.875, F, 20, 0.25, 0.1, "C") == pytest.approx(0.235, abs=5e-4)
+    from quant_engine import pricing
+    S, r, q, T = 100.0, 0.05, 0.02, 0.5
+    for K, right, vol in ((80, "P", 0.35), (100, "C", 0.2), (120, "C", 0.18)):
+        px = (pricing.price_put if right == "P" else pricing.price_call)(S, K, T, r, vol, q)
+        assert quant.implied_vol(px, S * math.exp((r - q) * T), K, T, r, right) == pytest.approx(vol, abs=1e-8)
+    assert quant.implied_vol(200.0, 100, 100, 1, 0.05) is None      # above any possible price
+
+
+def test_implied_forward_needs_no_dividend_guess_and_ignores_one_bad_quote():
+    from quant_engine import pricing
+    S, r, q, T = 100.0, 0.05, 0.03, 0.5
+    ks = [96.0, 98.0, 100.0, 102.0, 104.0]
+    c = {k: pricing.price_call(S, k, T, r, 0.2, q) for k in ks}
+    p = {k: pricing.price_put(S, k, T, r, 0.2, q) for k in ks}
+    F = S * math.exp((r - q) * T)
+    assert quant.implied_forward(c, p, S, r, T) == pytest.approx(F, abs=1e-10)
+    p[98.0] += 4
+    assert quant.implied_forward(c, p, S, r, T) == pytest.approx(F, abs=1e-10)
+    assert quant.implied_forward({100.0: c[100.0]}, p, S, r, T) is None

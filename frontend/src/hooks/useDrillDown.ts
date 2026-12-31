@@ -1,16 +1,11 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { sectionById, sectionByPath } from "@/lib/nav";
+import { locate, sectionById, sectionUrl } from "@/lib/nav";
 
-/** Path segments below the section, decoded: /orders/all/ord-1 → ["all", "ord-1"]. */
-export function useDrillLevels(): { sectionPath: string | undefined; levels: string[] } {
+/** Where the current address is: menu, place, and the levels below it. */
+export function useSpot() {
   const { pathname } = useLocation();
-  return useMemo(() => {
-    const segs = pathname.split("/").filter(Boolean).map(s => {
-      try { return decodeURIComponent(s); } catch { return s; }
-    });
-    return { sectionPath: segs[0], levels: segs.slice(1) };
-  }, [pathname]);
+  return useMemo(() => locate(pathname), [pathname]);
 }
 
 /**
@@ -21,17 +16,12 @@ export function useDrillLevels(): { sectionPath: string | undefined; levels: str
 export function useDrillDown(sectionId: string) {
   const navigate = useNavigate();
   const { search } = useLocation();
-  const { sectionPath, levels } = useDrillLevels();
+  const spot = useSpot();
   const section = sectionById(sectionId);
-  const mine = !!section && sectionByPath(sectionPath)?.id === section.id;
-  const lv = mine ? levels : [];
+  const lv = section && spot?.place.section === section.id ? spot.levels : [];
 
   const go = useCallback(
-    (...parts: (string | null | undefined)[]) => {
-      if (!section) return;
-      const clean = parts.filter((p): p is string => !!p).map(encodeURIComponent);
-      navigate("/" + [section.path, ...clean].join("/"));
-    },
+    (...parts: (string | null | undefined)[]) => { if (section) navigate(sectionUrl(section.id, ...parts)); },
     [navigate, section],
   );
 
@@ -39,7 +29,7 @@ export function useDrillDown(sectionId: string) {
 }
 
 /**
- * A section's tab bar bound to the URL (second path segment). Unknown or
+ * A section's tab bar bound to the URL (its first level). Unknown or
  * missing values show `fallback`; switching tabs keeps deeper levels out.
  */
 export function useSubview<T extends string>(sectionId: string, allowed: readonly T[], fallback: T) {

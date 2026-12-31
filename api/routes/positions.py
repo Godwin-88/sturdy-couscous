@@ -81,20 +81,30 @@ async def get_portfolio():
             "nav_history": nav_history,
             "updated_at": None,
         }
-    with _conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT cash_balance, nav, drawdown_pct, halted, updated_at
-                FROM portfolio_state ORDER BY id DESC LIMIT 1
-            """)
-            row = cur.fetchone()
-    if not row:
-        return {"source": "ledger", "nav": 10000, "cash": 10000, "equity": 10000,
-                "drawdown_pct": 0.0, "halted": False, "nav_history": [], "updated_at": None}
-    keys = ["cash","nav","drawdown_pct","halted","updated_at"]
-    out = dict(zip(keys, row))
-    out["source"] = "ledger"
-    out["equity"] = out["nav"]
-    out["nav_history"] = []
-    out["buying_power"] = 0
-    return out
+    return ledger_portfolio()
+
+
+def ledger_portfolio() -> dict:
+    """The platform's own book. An unknown value is null with the time it was last known, never a stand-in figure."""
+    import time
+
+    from agent.trading import marks
+    from agent.trading.db import connect
+
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT cash_balance, nav, halted, updated_at, reason FROM portfolio_state ORDER BY id DESC LIMIT 1")
+        row = cur.fetchone()
+        base = {"source": "ledger", "nav": None, "equity": None, "cash": None, "buying_power": None, "drawdown_pct": None,
+                "halted": False, "nav_history": [], "updated_at": None, "value_unknown": True}
+        if row is None:
+            return base
+        cur.execute("""SELECT DISTINCT ON (date_trunc('day', updated_at, 'UTC')) updated_at, nav FROM portfolio_state
+                       WHERE reason IS DISTINCT FROM 'unknown' AND updated_at > NOW() - INTERVAL '60 days'
+                       ORDER BY date_trunc('day', updated_at, 'UTC'), updated_at DESC, id DESC""")
+        history = [{"t": t.isoformat(), "equity": float(n)} for t, n in cur.fetchall()]
+        unknown = row[4] == "unknown"
+        peak = marks.equity_series(conn, time.time())["peak"]
+    nav = None if unknown else float(row[1])
+    return {**base, "nav": nav, "equity": nav, "cash": float(row[0]), "halted": bool(row[2]), "nav_history": history,
+            "updated_at": row[3].isoformat(), "value_unknown": unknown,
+            "drawdown_pct": max(0.0, 1 - nav / peak) if nav is not None and peak else None}

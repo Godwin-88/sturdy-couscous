@@ -82,7 +82,7 @@ function sourceGraph(srcs: ChatSource[] | undefined): { nodes: TraceNode[]; edge
  * context) and auto-generates the "break down this screen" answer. One component
  * mounted globally with zero edits to the 20+ screen pages.
  */
-export default function ScreenChat({ screen }: { screen: string }) {
+export default function ScreenChat({ screen, small }: { screen: string; small?: boolean }) {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -165,7 +165,7 @@ export default function ScreenChat({ screen }: { screen: string }) {
       contract_type: ct,
       prefillDraft: d,
     });
-    navigate("/options");
+    navigate("/invest/options");
   };
 
   const runProposal = async (msgIndex: number, d: OrderDraft) => {
@@ -282,7 +282,8 @@ export default function ScreenChat({ screen }: { screen: string }) {
         onClick={() => setOpen((o) => !o)}
         title="Financial Engineer (screen-aware chat)"
         className={clsx(
-          "fixed bottom-4 right-4 z-[60] flex items-center gap-2 px-3.5 py-2.5 rounded-full shadow-lg border transition-colors",
+          "fixed z-[60] flex items-center gap-2 rounded-full border transition-colors",
+          small && !open ? "bottom-0.5 right-2 px-2.5 py-0.5" : "bottom-4 right-4 px-3.5 py-2.5 shadow-lg",
           open ? "bg-slate-800 border-slate-600 text-slate-200" : "bg-brand-600 hover:bg-brand-500 border-brand-400/40 text-white",
         )}
       >

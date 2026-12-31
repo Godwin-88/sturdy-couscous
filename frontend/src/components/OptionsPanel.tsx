@@ -7,6 +7,7 @@ import OptionDiagrams from "@/components/OptionDiagrams";
 import { fmt$, fmtN } from "@/lib/utils";
 import { getScreenContext, setScreenContext, takeOrderDraft, type ScreenContextData } from "@/lib/screenContext";
 import clsx from "clsx";
+import { sectionUrl } from "@/lib/nav";
 import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
 
 const MOODS = ["call", "put"] as const;
@@ -223,9 +224,9 @@ export default function OptionsPanel({ onNavigate }: { onNavigate?: (tab: string
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlContract, rows]);
 
-  useCrumbLabel(urlUnderlying ? `/options/${encodeURIComponent(urlUnderlying)}` : null, urlUnderlying?.toUpperCase());
+  useCrumbLabel(urlUnderlying ? sectionUrl("options", urlUnderlying) : null, urlUnderlying?.toUpperCase());
   useCrumbLabel(
-    urlUnderlying && urlContract ? `/options/${encodeURIComponent(urlUnderlying)}/${encodeURIComponent(urlContract)}` : null,
+    urlUnderlying && urlContract ? sectionUrl("options", urlUnderlying, urlContract) : null,
     selected && selected.symbol === urlContract
       ? `${fmtN(selected.strike_price)} ${selected.contract_type} · ${selected.expiration_date}`
       : urlContract,
@@ -259,7 +260,7 @@ export default function OptionsPanel({ onNavigate }: { onNavigate?: (tab: string
     if (expiration) params.set("expiration", expiration);
     params.set("contract_type", mood);
     if (atmApprox?.strike_price != null) params.set("strike", String(atmApprox.strike_price));
-    navigate(`/analytics?${params.toString()}`);
+    navigate(`/research/market?${params.toString()}`);
   }
 
   function goToRisk() {

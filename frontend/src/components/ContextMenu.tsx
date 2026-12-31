@@ -119,11 +119,20 @@ export default function ContextMenu({
       sub: ["Descriptive", "Run full stack (all tiers)"],
       onClick: () => {
         const series = menu.series!;
-        navigate(`/analytics?series=${encodeURIComponent(series.id)}&start=${series.startDate || ""}&end=${series.endDate || ""}`);
+        navigate(`/research/market?series=${encodeURIComponent(series.id)}&start=${series.startDate || ""}&end=${series.endDate || ""}`);
         onAnalyze?.(series);
         setMenu(s => ({ ...s, visible: false }));
       },
     },
+    ...(menu.series.ticker ? [{
+      label: "Add chart to the workspace",
+      icon: <TrendingUp size={13} />,
+      sub: [],
+      onClick: () => {
+        navigate(`/workspace?add=${encodeURIComponent(menu.series!.ticker)}`);
+        setMenu(s => ({ ...s, visible: false }));
+      },
+    }] : []),
     {
       label: "Compare with...",
       icon: <Activity size={13} />,

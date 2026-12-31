@@ -20,7 +20,7 @@ import {
   type ConnectorCheck, type ConnectorField, type ConnectorInfo, type ConnectorsState, type SettingsLogRow,
 } from "@/lib/api";
 import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
-import { sectionById } from "@/lib/nav";
+import { sectionById, sectionUrl } from "@/lib/nav";
 
 const SUBS = ["overview", "brokers", "ai", "data", "chains", "account"] as const;
 type Sub = typeof SUBS[number];
@@ -400,7 +400,7 @@ function ActiveModel({ state, reload }: { state: ConnectorsState; reload: () => 
 function Detail({ c, state, reload, back }: {
   c: ConnectorInfo; state: ConnectorsState; reload: () => Promise<void>; back: () => void;
 }) {
-  useCrumbLabel(`/settings/${c.group}/${c.id}`, c.name);
+  useCrumbLabel(sectionUrl("settings", c.group, c.id), c.name);
   const initial = useMemo(() => Object.fromEntries(c.fields.map(f => [f.name, f.value])), [c]);
   const [v, setV] = useState<Record<string, string>>(initial);
   const [result, setResult] = useState<(ConnectorCheck & { saved?: boolean; can_force?: boolean }) | null>(null);

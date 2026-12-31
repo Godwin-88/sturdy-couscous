@@ -387,6 +387,30 @@ export const alpacaApi = {
   bars:        (symbol: string) => apiFetch<{ t: string; o: number; h: number; l: number; c: number; v: number }[]>(`/alpaca/bars/${encodeURIComponent(symbol)}`),
 };
 
+/** Alpaca's account when it is connected; otherwise the platform's own book. */
+export const accountApi = {
+  portfolio: async (): Promise<AccountPortfolio> => {
+    const a = await alpacaApi.portfolio() as AccountPortfolio;
+    return a.source === "alpaca" ? a : apiFetch<AccountPortfolio>("/positions/portfolio");
+  },
+  positions: async (): Promise<AlpacaPosition[]> => {
+    const a = await alpacaApi.account();
+    if (a.status !== "unconfigured") return alpacaApi.positions();
+    const rows = await apiFetch<{ ticker: string; direction: string; quantity: number; avg_entry_price: number; current_price: number }[]>("/positions");
+    return rows.map(r => {
+      const sign = r.direction === "buy" ? 1 : -1, option = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(r.ticker) ? 100 : 1;
+      return { symbol: r.ticker, qty: sign * Number(r.quantity), avg_entry_price: Number(r.avg_entry_price), current_price: Number(r.current_price),
+        market_value: sign * Number(r.quantity) * Number(r.current_price) * option, side: sign > 0 ? "buy" : "sell" };
+    });
+  },
+};
+
+export interface AccountPortfolio {
+  source: string;
+  nav: number | null; equity: number | null; cash: number | null; buying_power: number | null; drawdown_pct: number | null;
+  halted: boolean; nav_history: { t: string; equity: number }[]; updated_at: string | null; value_unknown?: boolean;
+}
+
 // ── Options trading (Alpaca) ──────────────────────────────────────────────────
 
 export interface OptionGreeks {
@@ -1937,12 +1961,19 @@ export interface CalibrationReport {
             bins?: { lo: number; hi: number; n: number; mean_forecast: number; observed: number }[] };
 }
 
+export interface BackupStatus {
+  alarms: string[];
+  runs: Record<string, { kind: string; finished_at: string | null; ok: boolean | null; last_good: string | null }>;
+  copies: string;
+}
+
 export const tradingApi = {
   controls: () => apiFetch<TradingControlsState>("/trading/controls"),
   orders: (state?: string, limit = 200) =>
     apiFetch<TradingOrder[]>(`/trading/orders?limit=${limit}${state ? `&state=${encodeURIComponent(state)}` : ""}`),
   order: (coid: string) => apiFetch<TradingOrderHistory>(`/trading/orders/${encodeURIComponent(coid)}`),
   approvals: () => apiFetch<TradingOrder[]>("/trading/approvals"),
+  backups: () => apiFetch<BackupStatus>("/trading/backups"),
   replay: (decisionId: number) => apiFetch<DecisionReplay>(`/trading/decisions/${decisionId}/replay`),
   setKillSwitch: (on: boolean, reason?: string) =>
     adminFetch<{ on: boolean }>("/trading/kill-switch", { method: "POST", body: JSON.stringify({ on, reason }) }),

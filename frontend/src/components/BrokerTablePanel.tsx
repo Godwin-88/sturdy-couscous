@@ -12,7 +12,7 @@ export default function BrokerTablePanel({ onNavigate }: { onNavigate?: (tab: st
   };
 
   const goAnalyzePortfolio = () => {
-    navigate("/analytics");
+    navigate("/research/market");
   };
 
   return (

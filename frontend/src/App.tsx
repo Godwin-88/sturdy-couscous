@@ -1,15 +1,9 @@
 import { useState, useRef, useEffect } from "react";
-import { Routes, Route, Navigate, useNavigate, useLocation, useParams, Link } from "react-router-dom";
+import { Navigate, useNavigate, useLocation, Link } from "react-router-dom";
 import clsx from "clsx";
 import {
-  Activity, GitBranch, BarChart2, Table2, Radio, ShieldAlert, Brain,
-  FlaskConical, LayoutDashboard, Terminal, Download, Search,
-  Lightbulb, Zap, Shield, Edit3, ChevronDown, ChevronUp, Bot, Sliders, Waves,
-  Sun, Moon, Gauge,
+  Terminal, Search, Lightbulb, Zap, Shield, Edit3, ChevronDown, ChevronUp,
 } from "lucide-react";
-import Sigma from "sigma";
-import Graph from "graphology";
-import forceAtlas2 from "graphology-layout-forceatlas2";
 
 import RegimePanel         from "@/components/RegimePanel";
 import PnLDashboard        from "@/components/PnLDashboard";
@@ -40,28 +34,26 @@ import ScreenChat from "@/components/ScreenChat";
 import SettingsPanel from "@/components/SettingsPanel";
 import TradingControls from "@/components/TradingControls";
 import Breadcrumbs from "@/components/nav/Breadcrumbs";
-import { GROUP_ORDER, SECTIONS, sectionByPath, sectionUrl } from "@/lib/nav";
-import { agentApi, researchApi, hypothesisApi } from "@/lib/api";
+import Sidebar from "@/components/nav/Sidebar";
+import ErrorBoundary from "@/components/ErrorBoundary";
+import Today from "@/components/Today";
+import PlannedPage from "@/components/PlannedPage";
+import BackupsPage from "@/components/BackupsPage";
+import Workspace from "@/components/workspace/Workspace";
+import { locate, redirectFor, sectionUrl } from "@/lib/nav";
+import { researchApi, hypothesisApi } from "@/lib/api";
 import { getScreenContext } from "@/lib/screenContext";
-import { registerWebMCPTools, unregisterWebMCPTools, WEBMCP_TOOL_COUNT } from "@/webmcp/tools";
-import { LABEL_COLOR } from "@/lib/utils";
-
-const SECTION_ICONS: Record<string, React.ReactNode> = {
-  dashboard: <LayoutDashboard size={14} />, orders: <Table2 size={14} />, options: <Activity size={14} />,
-  crypto: <Zap size={14} />, controls: <Gauge size={14} />, risk: <ShieldAlert size={14} />,
-  backtest: <BarChart2 size={14} />, analytics: <FlaskConical size={14} />, hypotheses: <Lightbulb size={14} />,
-  intelligence: <Brain size={14} />, graph: <GitBranch size={14} />, dreamdex: <Shield size={14} />,
-  defi: <Waves size={14} />, credit: <Download size={14} />, settings: <Sliders size={14} />,
-};
+import { registerWebMCPTools, unregisterWebMCPTools } from "@/webmcp/tools";
 
 /** Screen ids the global chat and screen context already use. */
-const SCREEN_ID: Record<string, string> = { orders: "signals", hypotheses: "hypothesis" };
+const SCREEN_ID: Record<string, string> = {
+  orders: "signals", hypotheses: "hypothesis", holdings: "dashboard", account: "dashboard", optionpnl: "options", workspace: "analytics",
+};
 
 export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
   const appRef = useRef<HTMLDivElement>(null);
-  const [copilotOpen, setCopilotOpen] = useState(false);
 
   // ── Theme (midnight default, persisted via localStorage "ga-theme") ──
   const [lightMode, setLightMode] = useState(() => {
@@ -75,12 +67,14 @@ export default function App() {
     try { localStorage.setItem("ga-theme", next ? "light" : "midnight"); } catch { /* ignore */ }
   };
 
-  // The URL is the navigation state: /<section>/<subview>/<entity>.
-  const activeSection = sectionByPath(location.pathname.split("/").filter(Boolean)[0]);
-  const currentScreen = activeSection ? (SCREEN_ID[activeSection.id] ?? activeSection.id) : "dashboard";
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  // The URL is the navigation state: /<menu>/<place>/<item>.
+  const section = locate(location.pathname)?.place.section ?? "dashboard";
+  const currentScreen = SCREEN_ID[section] ?? section;
 
   const handleCreateHypothesis = (series: ContextMenuSeries) => {
-    navigate(`/hypothesis/new?series=${encodeURIComponent(series.id)}&ticker=${encodeURIComponent(series.ticker)}`);
+    navigate(`/research/experiments/new?series=${encodeURIComponent(series.id)}&ticker=${encodeURIComponent(series.ticker)}`);
   };
 
   const handlePinToHypothesis = (series: ContextMenuSeries) => {
@@ -102,13 +96,13 @@ export default function App() {
   // menu link stays anchored on the same underlying/expiry.
   const analyticsUrl = () => {
     const ctx = getScreenContext("options");
-    if (!ctx?.underlying) return "/analytics";
+    if (!ctx?.underlying) return "/research/market";
     const p = new URLSearchParams({ series: `px:${ctx.underlying}:Close` });
     p.set("underlying", ctx.underlying);
     if (ctx.expiration) p.set("expiration", ctx.expiration);
     if (ctx.contract_type) p.set("contract_type", ctx.contract_type);
     if (ctx.strike != null) p.set("strike", String(ctx.strike));
-    return `/analytics?${p.toString()}`;
+    return `/research/market?${p.toString()}`;
   };
 
   // WebMCP tool registration — once on mount, unregister on unmount.
@@ -124,198 +118,75 @@ export default function App() {
         onCreateHypothesis={handleCreateHypothesis}
         onPinToHypothesis={handlePinToHypothesis}
         onAnalyze={(series) => {
-          navigate(`/analytics?series=${encodeURIComponent(series.id)}&start=${series.startDate || ""}&end=${series.endDate || ""}`);
+          navigate(`/research/market?series=${encodeURIComponent(series.id)}&start=${series.startDate || ""}&end=${series.endDate || ""}`);
         }}
       />
 
-      <aside className="w-52 shrink-0 flex flex-col bg-slate-900 border-r border-slate-800 h-full">
-        <div className="flex items-center gap-2 px-4 py-4 border-b border-slate-800">
-          <div className="w-7 h-7 rounded bg-brand-600 flex items-center justify-center">
-            <Radio size={14} className="text-slate-100" />
-          </div>
-          <span className="text-sm font-bold text-slate-100 font-mono tracking-tight">
-            Graph<span className="text-brand-400">Alpha</span>
-          </span>
-        </div>
+      <Sidebar light={lightMode} onTheme={toggleTheme} marketUrl={analyticsUrl} open={menuOpen} onClose={() => setMenuOpen(false)} />
 
-        {/* Primary navigation: grouped menus; each is a URL, and the breadcrumb
-            bar above the content shows where you are below it. */}
-        <nav aria-label="Main" className="px-3 pt-3 pb-2 space-y-3 overflow-y-auto">
-          {GROUP_ORDER.map(group => (
-            <div key={group}>
-              <div className="px-3 pb-1 text-[9px] uppercase tracking-widest text-slate-600 font-semibold">{group}</div>
-              <div className="space-y-0.5">
-                {SECTIONS.filter(sec => sec.group === group).map(sec => {
-                  const isActive = activeSection?.id === sec.id;
-                  return (
-                    <Link key={sec.id} to={sec.id === "analytics" ? analyticsUrl() : `/${sec.path}`}
-                      aria-current={isActive ? "page" : undefined}
-                      className={clsx("flex items-center gap-2.5 w-full px-3 py-1.5 text-xs font-mono rounded-lg transition-colors",
-                        isActive
-                          ? "bg-brand-600/20 text-brand-400 border border-brand-500/30"
-                          : "text-slate-400 hover:text-slate-200 hover:bg-slate-800 border border-transparent"
-                      )}>
-                      {SECTION_ICONS[sec.id]}{sec.label}
-                    </Link>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </nav>
-
-        <div className="mt-auto px-4 py-3 border-t border-slate-800 space-y-2">
-          <div className="flex items-center justify-between gap-1.5 text-xs font-mono text-slate-500">
-            <span className="flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />paper mode
-            </span>
-            <button
-              onClick={toggleTheme}
-              title="Toggle light / midnight theme"
-              aria-label="Toggle theme"
-              className="flex items-center gap-1 px-2 py-1 rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-slate-100 transition-colors"
-            >
-              {lightMode ? <Moon size={12} /> : <Sun size={12} />}
-              <span>{lightMode ? "dark" : "light"}</span>
-            </button>
-          </div>
-        </div>
-      </aside>
-
-      <main className="flex-1 overflow-hidden flex flex-col">
-        <Breadcrumbs />
-        <div className="flex-1 min-h-0">
-          <Routes>
-            <Route path="/" element={<Navigate to="/dashboard" replace />} />
-            <Route path="/signals/*" element={<Navigate to="/orders" replace />} />
-            <Route path="/analytics/*" element={<AnalyticsRoute />} />
-            <Route path="/hypothesis/new" element={<NewHypothesisRoute />} />
-            <Route path="/hypothesis/*" element={<HypothesisRoute />} />
-            <Route path="/:section/*" element={<SectionRoute onNavigate={handleOpNav} />} />
-          </Routes>
-        </div>
+      <main className="flex-1 min-w-0 overflow-hidden flex flex-col">
+        <Breadcrumbs onMenu={() => setMenuOpen(true)} />
+        <div className="flex-1 min-h-0"><ErrorBoundary key={location.pathname.split("/").slice(0, 3).join("/")} name="This page"><Page onNavigate={handleOpNav} /></ErrorBoundary></div>
       </main>
 
       {/* Global Financial Engineer chat — screen-aware, right slide-over. WebMCP agent-activity trace
           lives inside it too, so there is ONE assistant (no second bot). */}
-      <ScreenChat screen={currentScreen} />
+      <ScreenChat screen={currentScreen} small={section === "workspace"} />
     </div>
   );
 }
 
-function SectionRoute({ onNavigate }: { onNavigate: (tab: string) => void }) {
-  const { section: seg } = useParams();
-  const section = sectionByPath(seg);
-  if (!section) return <NotFound />;
-  if (section.path !== seg) return <Navigate to={`/${section.path}`} replace />;
-  switch (section.id) {
-    case "dashboard":    return <DashboardTab onNavigate={onNavigate} />;
+/** The page at the current address; an address from before the eight menus is sent on. */
+function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
+  const { pathname, search } = useLocation();
+  const spot = locate(pathname);
+  if (!spot) {
+    const to = redirectFor(pathname);
+    return to ? <Navigate to={to + search} replace /> : <NotFound />;
+  }
+  if (spot.place.planned) return <PlannedPage place={spot.place} />;
+  const scroll = (page: JSX.Element) => <div className="h-full overflow-y-auto">{page}</div>;
+  switch (spot.place.section) {
+    case "dashboard":    return spot.rest.length ? <NotFound /> : <Today overview={<DashboardTab onNavigate={onNavigate} />} />;
+    case "workspace":    return <Workspace />;
+    case "holdings":     return scroll(<div className="p-4"><BrokerTablePanel onNavigate={onNavigate} /></div>);
+    case "account":      return scroll(<div className="p-4"><PnLDashboard onNavigate={onNavigate} /></div>);
+    case "optionpnl":    return scroll(<div className="p-4"><OptionPnlPanel /></div>);
+    case "cycles":       return <div className="h-full p-4"><AgentLog /></div>;
+    case "backups":      return <BackupsPage />;
     case "orders":       return <SignalsTab onNavigate={onNavigate} />;
-    case "options":      return <OptionsTab onNavigate={onNavigate} />;
-    case "crypto":       return <CryptoTab />;
+    case "options":      return <OptionsPanel onNavigate={onNavigate} />;
+    case "crypto":       return scroll(<CryptoPanel />);
     case "controls":     return <TradingControls />;
-    case "risk":         return <RiskWorkspaceTab onNavigate={onNavigate} />;
-    case "backtest":     return <BacktestWorkspaceTab />;
-    case "intelligence": return <IntelligenceTab />;
+    case "risk":         return <div className="h-full overflow-hidden"><RiskWorkspace onNavigate={onNavigate} /></div>;
+    case "backtest":     return <div className="h-full overflow-hidden"><BacktestWorkspace /></div>;
+    case "analytics":    return scroll(<div className="p-3"><AnalyticsPanel /></div>);
+    case "hypotheses":   return scroll(<div className="p-3"><HypothesisBoard key={spot.rest[0] === "new" ? "new" : "board"} initialMode={spot.rest[0] === "new" ? "create" : undefined} /></div>);
+    case "intelligence": return scroll(<IntelligencePanel />);
     case "graph":        return <GraphTab />;
-    case "dreamdex":     return <div className="h-full overflow-y-auto"><DreamDEXPanel /></div>;
-    case "defi":         return <div className="h-full overflow-y-auto"><DefiWorkspace /></div>;
-    case "credit":       return <div className="h-full overflow-y-auto"><CreditWorkspace /></div>;
-    case "settings":     return <SettingsTab />;
+    case "dreamdex":     return scroll(<DreamDEXPanel />);
+    case "defi":         return scroll(<DefiWorkspace />);
+    case "credit":       return scroll(<CreditWorkspace />);
+    case "settings":     return scroll(<SettingsPanel />);
     default:             return <NotFound />;
   }
 }
 
 function NotFound() {
   return (
-    <div className="h-full flex flex-col items-center justify-center gap-2 text-sm font-mono text-slate-400" data-testid="not-found">
+    <div className="h-full flex flex-col items-center justify-center gap-2 text-sm text-slate-300" data-testid="not-found">
       <div>This page does not exist.</div>
-      <Link to="/dashboard" className="text-brand-400 hover:underline">Back to the dashboard</Link>
+      <Link to="/today" className="text-brand-400 hover:underline">Go to Today</Link>
     </div>
   );
 }
 
-function AnalyticsRoute() {
-  return (
-    <div className="h-full overflow-y-auto p-3">
-      <AnalyticsPanel />
-    </div>
-  );
-}
-
-function HypothesisRoute() {
-  return (
-    <div className="h-full overflow-y-auto p-3">
-      <HypothesisBoard />
-    </div>
-  );
-}
-
-function NewHypothesisRoute() {
-  return (
-    <div className="h-full overflow-y-auto p-3">
-      <HypothesisBoard initialMode="create" />
-    </div>
-  );
-}
-
+/** Below the answer on Today: the market's state and the account. */
 function DashboardTab({ onNavigate }: { onNavigate?: (tab: string) => void }) {
   return (
-    <div className="h-full grid grid-cols-[340px_1fr] gap-3 p-3 overflow-hidden">
-      <div className="flex flex-col gap-3 overflow-y-auto min-h-0">
-        <RegimePanel onNavigate={onNavigate} />
-        <ContradictionsPanel />
-        <div className="flex-1 min-h-[240px]"><AgentLog /></div>
-      </div>
-      <div className="flex flex-col gap-3 overflow-y-auto min-h-0">
-        <div className="shrink-0"><PnLDashboard onNavigate={onNavigate} /></div>
-        <div className="shrink-0"><BrokerTablePanel onNavigate={onNavigate} /></div>
-        <div className="shrink-0"><OptionPnlPanel /></div>
-        <div className="flex-1 min-h-[200px]"><DashboardGraph /></div>
-      </div>
-    </div>
-  );
-}
-
-function DashboardGraph() {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const sigmaRef     = useRef<Sigma | null>(null);
-
-  useEffect(() => {
-    if (!containerRef.current) return;
-    Promise.all([agentApi.graphNodes("Strategy", 80), agentApi.graphEdges(200)])
-      .then(([nodes, edges]) => {
-        const g = new Graph({ multi: false, type: "directed" });
-        nodes.forEach(n => {
-          if (!g.hasNode(String(n.id))) {
-            g.addNode(String(n.id), {
-              label: String(n.properties.name ?? n.id), size: 10,
-              color: LABEL_COLOR[n.labels[0]] ?? "#7d89b8",
-              x: Math.random() * 10, y: Math.random() * 10,
-            });
-          }
-        });
-        edges.forEach(e => {
-          const s = String(e.source), t = String(e.target);
-          if (g.hasNode(s) && g.hasNode(t) && !g.hasEdge(s, t)) {
-            g.addEdge(s, t, { size: 1, color: "#182250", type: "arrow" });
-          }
-        });
-        if (g.order > 0) forceAtlas2.assign(g, { iterations: 100, settings: forceAtlas2.inferSettings(g) });
-        if (sigmaRef.current) sigmaRef.current.kill();
-        sigmaRef.current = new Sigma(g, containerRef.current!, {
-          renderEdgeLabels: false, defaultNodeColor: "#7d89b8",
-          labelColor: { color: "#a7b2d6" }, labelSize: 11,
-        });
-      }).catch(() => null);
-    return () => { sigmaRef.current?.kill(); };
-  }, []);
-
-  return (
-    <div className="h-full rounded-xl border border-slate-700 overflow-hidden bg-slate-950 relative"
-         data-series-id="strategy-graph" data-series-name="Strategy Graph" data-series-source="neo4j">
-      <div className="absolute top-2 left-3 text-[10px] font-mono text-slate-500 z-10">Strategy Graph</div>
-      <div ref={containerRef} className="w-full h-full" />
+    <div className="grid gap-4 xl:grid-cols-[340px_minmax(0,1fr)]">
+      <div className="space-y-4"><ErrorBoundary name="The market state"><RegimePanel onNavigate={onNavigate} /></ErrorBoundary><ErrorBoundary name="Contradictions"><ContradictionsPanel /></ErrorBoundary></div>
+      <div className="space-y-4 min-w-0"><ErrorBoundary name="The account"><PnLDashboard onNavigate={onNavigate} /></ErrorBoundary></div>
     </div>
   );
 }
@@ -482,36 +353,4 @@ function StatBox({ label, value, color }: { label: string; value: string; color?
 
 function SignalsTab({ onNavigate }: { onNavigate?: (tab: string) => void }) {
   return <div className="h-full p-3" data-series-id="signals-tab" data-series-name="Orders" data-series-source="postgres"><SignalsTable onNavigate={onNavigate} /></div>;
-}
-
-function CryptoTab() {
-  return (
-    <div className="h-full overflow-y-auto">
-      <CryptoPanel />
-    </div>
-  );
-}
-
-function OptionsTab({ onNavigate }: { onNavigate?: (tab: string) => void }) {
-  return <OptionsPanel onNavigate={onNavigate} />;
-}
-
-function RiskWorkspaceTab({ onNavigate }: { onNavigate?: (tab: string) => void }) {
-  return (
-    <div className="h-full overflow-hidden">
-      <RiskWorkspace onNavigate={onNavigate} />
-    </div>
-  );
-}
-
-function BacktestWorkspaceTab() {
-  return <div className="h-full overflow-hidden"><BacktestWorkspace /></div>;
-}
-
-function IntelligenceTab() {
-  return <div className="h-full overflow-y-auto"><IntelligencePanel /></div>;
-}
-
-function SettingsTab() {
-  return <div className="h-full overflow-y-auto"><SettingsPanel /></div>;
 }
