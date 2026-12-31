@@ -9,7 +9,11 @@
 #   ./start.sh stop                stop containers, keep data
 #   ./start.sh status              containers, health, URLs
 #   ./start.sh logs [service]      follow logs (all services, or one)
-#   ./start.sh reset               stop and DELETE all data volumes (asks first)
+#   ./start.sh backup              back the database up now
+#   ./start.sh backups             list the backups
+#   ./start.sh restore [--to "2027-01-03 14:05:00"] [--from <database id>]
+#                                  put a backup in place (UTC); trading stays off afterwards
+#   ./start.sh reset               back up, then stop and DELETE all data volumes (asks first)
 #
 # What a start does, in order:
 #   1. checks Docker, Compose v2, the daemon and the ports
@@ -18,7 +22,7 @@
 #   3. builds the api / agent / frontend images; the first build compiles the Rust
 #      quant_engine at QUANT_ENGINE_REF (several minutes; cached afterwards)
 #   4. starts Neo4j, Postgres, Redis and waits for their health checks
-#   5. applies every Postgres migration (all idempotent, so existing databases are
+#   5. backs the database up, then applies every Postgres migration (all idempotent, so existing databases are
 #      brought up to date; a fresh volume already ran them through init.sql)
 #   6. loads the knowledge graph if it is empty
 #   7. starts the API, the agent worker and the frontend, waits for the API health
@@ -30,7 +34,7 @@ set -Eeuo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO"
 
-CORE_DB=(neo4j postgres redis)
+CORE_DB=(neo4j postgres redis postgres-backup)
 CORE_APP=(api agent-worker frontend)
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-300}"   # seconds per health wait
 
@@ -50,7 +54,7 @@ trap 'die "failed during: ${STEP} (output above; ./start.sh logs for container l
 dc() { docker compose "${PROFILE_ARGS[@]}" "$@"; }
 
 # ── Arguments ─────────────────────────────────────────────────────────────────
-CMD="up"; WITH=""; REBUILD=false; RELOAD_GRAPH=false; LOG_SVC=""
+CMD="up"; WITH=""; REBUILD=false; RELOAD_GRAPH=false; LOG_SVC=""; RESTORE_ARGS=(); WITHOUT_BACKUP=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     up|start) CMD="up" ;;
@@ -58,11 +62,14 @@ while [[ $# -gt 0 ]]; do
     status|ps) CMD="status" ;;
     logs) CMD="logs"; LOG_SVC="${2:-}"; [[ -n "${2:-}" ]] && shift ;;
     reset) CMD="reset" ;;
+    --without-backup) WITHOUT_BACKUP=true ;;
+    backup|backups|restore) CMD="$1" ;;
+    --to|--from) RESTORE_ARGS+=("$1" "${2:?$1 needs a value}"); shift ;;
     --with) WITH="${2:?--with needs a list, e.g. --with dreamdex,monitoring}"; shift ;;
     --with=*) WITH="${1#--with=}" ;;
     --rebuild) REBUILD=true ;;
     --reload-graph) RELOAD_GRAPH=true ;;
-    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1 (see ./start.sh --help)" ;;
   esac
   shift
@@ -148,7 +155,7 @@ ensure_env() {
     fi
     set_env GRAFANA_PASSWORD "$(rand 16)"
     ok "created .env from .env.example (generated passwords; mode 600)"
-    warn "add your API keys to .env (Alpaca paper, LLM provider) — the stack runs without them in simulated mode"
+    warn "connect your broker and AI model on the Settings page: http://localhost:5173/settings"
   else
     ok ".env exists (not modified except for missing keys below)"
   fi
@@ -157,8 +164,16 @@ ensure_env() {
     set_env TRADING_ADMIN_KEYS "$(rand 40)"
     ok "generated TRADING_ADMIN_KEYS (X-Admin-Key for /trading/* admin routes)"
   fi
+  # Encrypts the keys saved on the Settings page. Kept out of the database and its backups on purpose.
+  if [[ -z "$(env_get CREDENTIALS_MASTER_KEY)" ]]; then
+    set_env CREDENTIALS_MASTER_KEY "$(head -c 32 /dev/urandom | base64 | tr '+/' '-_')"
+    ok "generated CREDENTIALS_MASTER_KEY (encrypts the keys saved in Settings; keep a copy of .env)"
+  fi
   grep -qE "^TRADING_MODE=" .env || set_env TRADING_MODE paper
   [[ "$(env_get TRADING_MODE)" == "live" ]] && warn "TRADING_MODE=live in .env — real orders are possible"
+  # Outside the project folder and outside Docker's volumes, so that neither `reset` nor a
+  # cleaned folder takes the backups along.
+  [[ -n "$(env_get BACKUP_DIR)" ]] || { set_env BACKUP_DIR "$HOME/graphalpha-backups"; ok "backups go to $HOME/graphalpha-backups"; }
   set -a
   # shellcheck disable=SC1091
   source <(grep -E '^(POSTGRES_USER|POSTGRES_DB|NEO4J_USER|NEO4J_PASSWORD)=' .env | sed 's/[[:space:]]#.*$//')
@@ -210,10 +225,14 @@ start_databases() {
   wait_healthy graphalpha-postgres
   wait_healthy graphalpha-redis
   wait_healthy graphalpha-neo4j   # first boot can take ~90 s
+  dc exec -T postgres-backup gosu postgres sh /backup-scripts/backup.sh after-restore || die "the restore was not finished: trading must not start"
 }
 
+backup() { dc exec -T postgres-backup gosu postgres sh /backup-scripts/backup.sh "$@"; }
+
 migrate() {
-  step "Applying Postgres migrations"
+  step "Backing up, then applying Postgres migrations"
+  backup dump || die "no backup, so no change to the tables"
   local f
   for f in infra/postgres/migrations/*.sql; do
     dc exec -T -e PGOPTIONS="-c client_min_messages=warning" postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q \
@@ -313,10 +332,40 @@ case "$CMD" in
     if [[ -n "$LOG_SVC" ]]; then docker compose --profile '*' logs -f --tail 200 "$LOG_SVC"
     else docker compose --profile '*' logs -f --tail 50; fi
     ;;
+  backup)
+    step "Backing up"
+    backup now
+    ok "done: $(env_get BACKUP_DIR)"
+    ;;
+  backups)
+    docker compose run --rm --no-deps -T --entrypoint sh postgres-backup /backup-scripts/restore.sh list
+    ;;
+  restore)
+    echo "${B}This replaces the database with a backup. The files that are there now are kept in the backup folder.${N}"
+    read -r -p "Type RESTORE to confirm: " a
+    [[ "$a" == "RESTORE" ]] || die "aborted"
+    ensure_env
+    step "Restoring"
+    docker compose --profile '*' stop api agent-worker postgres-backup postgres
+    vol="$(docker compose config --format json | sed -n 's/.*"name": *"\([^"]*postgres_data\)".*/\1/p' | head -1)"
+    docker compose create postgres >/dev/null   # the volume must exist, also after a loss
+    docker run --rm -v "${vol:?no postgres_data volume}:/var/lib/postgresql/data" -v "$(env_get BACKUP_DIR):/backup" \
+      -v "$REPO/infra/postgres/backup:/backup-scripts:ro" --entrypoint sh postgres:16-alpine \
+      /backup-scripts/restore.sh run "${RESTORE_ARGS[@]}"
+    start_databases
+    migrate
+    start_apps
+    warn "the kill switch is on. Compare with the broker (Controls, Reconcile), then switch trading on again"
+    ;;
   reset)
     echo "${R}${B}This deletes ALL GraphAlpha data: Postgres (orders, fills, ledger, audit), Neo4j, Redis.${N}"
     read -r -p "Type DELETE to confirm: " a
     [[ "$a" == "DELETE" ]] || die "aborted"
+    if [[ "$WITHOUT_BACKUP" == true ]]; then warn "no backup is made"
+    else
+      step "Backing up first"
+      backup now || die "the backup failed, so nothing was deleted (start the databases, or add --without-backup)"
+    fi
     docker compose --profile '*' down -v --remove-orphans
     ok "containers and volumes removed; ./start.sh to start fresh"
     ;;

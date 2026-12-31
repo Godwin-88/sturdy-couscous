@@ -8,6 +8,7 @@ change, and each leg gets an order row and booked fills.
 
 from __future__ import annotations
 
+import os
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -35,6 +36,15 @@ def _result(client, **kw):
     return agent_module("alpaca_client").AlpacaOrderResult(**kw)
 
 
+def _routed() -> Optional[Executor]:
+    """An executor on the routes chosen in Settings, or None when nothing was chosen."""
+    if os.getenv("CONNECTORS_STORE", "").lower() == "off":
+        return None
+    ex = Executor()
+    with ex.connect() as conn:
+        return ex if ex.chosen(conn) else None
+
+
 def _new_coid(agent_name: str) -> str:
     return f"{agent_name}-{int(time.time())}-{uuid.uuid4().hex[:12]}"
 
@@ -54,7 +64,8 @@ async def gated_place(
     legs: Optional[List[Dict[str, Any]]] = None,
 ):
     """Check and place one order; returns an AlpacaOrderResult like the old place_* methods."""
-    if not client.is_configured():  # simulation, nothing reaches a broker (unchanged behaviour)
+    ex = _routed()
+    if ex is None and not client.is_configured():  # simulation, nothing reaches a broker (unchanged behaviour)
         if asset_class == "crypto":
             return await client._submit_crypto(symbol, side, qty, order_type, limit_price)
         if asset_class == "option":
@@ -65,10 +76,15 @@ async def gated_place(
     side = str(side).lower()
     coid = _new_coid(agent_name)
     if asset_class == "option" and order_class in ("mleg", "vertical") and legs and len(legs) > 1:
+        if ex is not None and ex.broker_for("alpaca", "option").name != "alpaca":
+            return _result(client, order_id="error", symbol=symbol, side=side, qty=float(qty), filled_qty=0,
+                           filled_avg_price=0.0, status="error", http_status=400,
+                           raw={"error": "option spreads need Alpaca: choose it for shares and options in Settings",
+                                "client_order_id": coid, "state": "invalid"})
         return await _place_multileg(client, agent_name, coid, symbol, side, qty, order_type, limit_price,
                                      position_intent, order_class, legs)
 
-    ex = Executor(broker=AlpacaBroker(client))
+    ex = ex or Executor(broker=AlpacaBroker(client))
     intent = OrderIntent(agent_name, symbol, side, float(qty), asset_class, order_type, limit_price,
                          client_order_id=coid, meta={"position_intent": position_intent} if position_intent else {})
     r = await ex.submit(intent)
@@ -92,7 +108,7 @@ async def _place_multileg(client, agent_name, coid, symbol, side, qty, order_typ
     """A spread as one package: one gate decision, one broker order, a booked row per leg."""
     from . import packages
 
-    ex = Executor(broker=AlpacaBroker(client))
+    ex = Executor(broker=AlpacaBroker(client))  # spreads: Alpaca is the only broker that takes them
     out = await packages.place(ex, client, agent_name=agent_name, pkg=coid, symbol=symbol, side=side, qty=qty,
                                order_type=order_type, limit_price=limit_price, position_intent=position_intent,
                                order_class=order_class, legs=list(legs))

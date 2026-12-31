@@ -1,16 +1,19 @@
 """Postgres I/O for the agency layer (tables in migrations/003_agency.sql).
 
-Predictions are recorded when made and resolved after their horizon; skill and
-calibration are recomputed from the resolved rows by the Rust engine, so the
-inputs to any sizing decision can be rebuilt from the table.
+Every prediction is recorded, but only the first per source, ticker and trading
+session made in market hours is evidence (`scored`): the agent repeats itself every
+few minutes, and repeats say nothing new. An outcome is the return from the close
+of that session to the close H sessions later, read from one adjusted price series,
+so it does not depend on when the agent happens to run. Skill and edge are
+recomputed from the resolved rows by the Rust engine (`alpha.evidence`).
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from . import config
+from . import config, sessions
 from .combiner import _quant
 
 
@@ -43,10 +46,10 @@ def record_predictions(
     of notional); without it the row's cost is NULL and scoring charges
     `config.LEGACY_ROUND_TRIP_COST`.
     """
-    alpha = _quant().alpha
     rows = [(src, tk, float(z), None) for src, tk, z in raw]
     rows += [("ensemble", e["ticker"], float(e["score"]), e.get("win_prob")) for e in ensemble]
-    due = now + timedelta(days=horizon_days)
+    session, market_open = sessions.place(now)
+    due_session = sessions.add(session, horizon_days)
     n = 0
     with conn.cursor() as cur:
         for src, tk, z, p in rows:
@@ -62,97 +65,159 @@ def record_predictions(
                 if c is not None and not (c == c and 0 <= c < 1):
                     c = None
             cur.execute(
-                """INSERT INTO signal_outcomes (cycle_id, source, regime, ticker, score, win_prob, score_bin,
-                                                horizon_days, entry_price, created_at, due_at, cost)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """INSERT INTO signal_outcomes (cycle_id, source, regime, ticker, score, win_prob, horizon_days,
+                                                entry_price, created_at, due_at, cost, session, due_session, scored)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                           %s AND NOT EXISTS (SELECT 1 FROM signal_outcomes
+                                              WHERE source = %s AND ticker = %s AND session = %s AND scored))
                    ON CONFLICT (cycle_id, source, ticker) DO NOTHING""",
-                (cycle_id, src, regime, tk, z, p, alpha.bin_of(z, config.CALIB_BINS),
-                 horizon_days, float(px), now, due, c),
+                (cycle_id, src, regime, tk, z, p, horizon_days, float(px), now, sessions.settled_at(due_session),
+                 c, session, due_session, market_open, src, tk, session),
             )
             n += cur.rowcount
     return n
 
 
-def resolve_due(conn, now: datetime, price: Callable[[str], Optional[float]]) -> int:
-    """Score every prediction whose horizon has passed. No price → stays open.
+def adopt_legacy(conn) -> int:
+    """Place rows recorded before sessions were kept, once.
 
-    A horizon return that looks like an unadjusted split or a bad print (Rust
-    `probable_split`: e.g. −50% for 2-for-1) is recorded but `excluded` from
-    skill, calibration and promotion: it says nothing about the forecast.
+    The first row in market hours per source, ticker and session becomes the scored
+    one. An outcome already filled in for such a row used the price at whatever time
+    the agent ran, so it is cleared and measured again at the right close.
+    """
+    with _db()(conn) as cur:
+        cur.execute("SELECT id, source, ticker, created_at, horizon_days FROM signal_outcomes "
+                    "WHERE session IS NULL ORDER BY created_at, id")
+        rows = cur.fetchall()
+        if not rows:
+            return 0
+        cur.execute("SELECT source, ticker, session FROM signal_outcomes WHERE scored")
+        taken = {(r["source"], r["ticker"], r["session"]) for r in cur.fetchall()}
+    with conn.cursor() as cur:
+        for r in rows:
+            session, market_open = sessions.place(r["created_at"])
+            due = sessions.add(session, r["horizon_days"])
+            key = (r["source"], r["ticker"], session)
+            scored = market_open and key not in taken
+            if scored:
+                taken.add(key)
+            cur.execute(
+                """UPDATE signal_outcomes SET session = %s, due_session = %s, due_at = %s, scored = %s,
+                          exit_price = NULL, fwd_return = NULL, won = NULL, resolved_at = NULL, excluded = NULL
+                   WHERE id = %s""",
+                (session, due, sessions.settled_at(due), scored, r["id"]),
+            )
+    return len(rows)
+
+
+def _by_date(series) -> Dict[Any, float]:
+    if series is None:
+        return {}
+    return {ts.date(): float(v) for ts, v in series.dropna().items() if v > 0}
+
+
+def _horizon_vol(closes: Mapping[Any, float], session, horizon: int) -> Optional[float]:
+    """σ over the horizon known at the forecast's session: √H times the daily volatility of
+    the last 60 returns up to its close. None with fewer than 20."""
+    xs = [closes[d] for d in sorted(closes) if d <= session][-61:]
+    rets = [b / a - 1.0 for a, b in zip(xs, xs[1:])]
+    if len(rets) < 20:
+        return None
+    m = sum(rets) / len(rets)
+    s = (sum((r - m) ** 2 for r in rets) / (len(rets) - 1) * horizon) ** 0.5
+    return s if s > 0 else None
+
+
+def resolve_due(conn, now: datetime, closes: Callable[[str], Any]) -> int:
+    """Score every evidence row whose due session has settled.
+
+    `closes(ticker)` is its daily adjusted close series, indexed by date. The return runs
+    from the close of the forecast's session to the close of its due session, both
+    from that one series, so dividends and splits are handled alike and a late run
+    gives the same answer. If either close is missing the row stays pending.
+    A return that still looks like an unadjusted split or a bad print (Rust
+    `probable_split`) is recorded but `excluded`: it says nothing about the forecast.
     """
     gw = _quant().gateway
     with _db()(conn) as cur:
-        cur.execute("SELECT id, ticker, score, entry_price FROM signal_outcomes "
-                    "WHERE resolved_at IS NULL AND due_at <= %s ORDER BY id FOR UPDATE SKIP LOCKED", (now,))
+        cur.execute("SELECT id, ticker, score, session, due_session, horizon_days FROM signal_outcomes "
+                    "WHERE scored AND resolved_at IS NULL AND due_at <= %s ORDER BY id FOR UPDATE SKIP LOCKED",
+                    (now,))
         due = cur.fetchall()
-    cache: Dict[str, Optional[float]] = {}
+    cache: Dict[str, Dict[Any, float]] = {}
     n = 0
     with conn.cursor() as cur:
         for r in due:
             tk = r["ticker"]
             if tk not in cache:
-                cache[tk] = price(tk)
-            px = cache[tk]
-            if not px or px <= 0:
+                cache[tk] = _by_date(closes(tk))
+            entry, exit_ = cache[tk].get(r["session"]), cache[tk].get(r["due_session"])
+            if entry is None or exit_ is None:
                 continue
-            ret = px / float(r["entry_price"]) - 1.0
-            hit = gw.probable_split([ret])
-            if hit is not None:
-                cur.execute(
-                    "UPDATE signal_outcomes SET exit_price = %s, fwd_return = %s, won = NULL, resolved_at = %s, "
-                    "excluded = %s WHERE id = %s",
-                    (float(px), ret if ret == ret else None, now,
-                     f"probable split or bad print: horizon return {ret:+.2%}", r["id"]),
-                )
-                n += 1
-                continue
+            ret = exit_ / entry - 1.0
+            bad = gw.probable_split([ret]) is not None
             cur.execute(
-                "UPDATE signal_outcomes SET exit_price = %s, fwd_return = %s, won = %s, resolved_at = %s "
-                "WHERE id = %s",
-                (float(px), ret, (ret > 0) == (r["score"] > 0) and ret != 0, now, r["id"]),
+                "UPDATE signal_outcomes SET exit_price = %s, fwd_return = %s, won = %s, sigma_h = %s, "
+                "resolved_at = %s, excluded = %s WHERE id = %s",
+                (exit_, ret, None if bad else (ret > 0) == (r["score"] > 0) and ret != 0,
+                 _horizon_vol(cache[tk], r["session"], r["horizon_days"]), now,
+                 f"probable split or bad print: horizon return {ret:+.2%}" if bad else None, r["id"]),
             )
             n += 1
     return n
 
 
-def skill_states(conn, sources: Iterable[str], regime: str) -> Dict[Tuple[str, str], dict]:
-    """Rust skill state per (source, regime) and (source, '*') from resolved outcomes."""
+NO_EVIDENCE = {"estimate": 0.0, "n_eff": 0.0, "n_obs": 0, "n_sessions": 0, "rho": 1.0}
+
+
+def _half_life(conn) -> float:
+    """The owner's setting if one was made, else the configured default."""
+    with _db()(conn) as cur:
+        cur.execute("SELECT value FROM owner_settings WHERE name = 'evidence_half_life' AND refused IS NULL "
+                    "ORDER BY id DESC LIMIT 1")
+        row = cur.fetchone()
+    return float(row["value"]) if row else config.HALF_LIFE
+
+
+def evidence(conn, sources: Iterable[str], regime: str, now: datetime,
+             horizon_days: int = config.HORIZON_DAYS) -> Dict[str, dict]:
+    """What each source's resolved forecasts are worth (Rust `alpha.evidence`).
+
+    Per source: `regime` and `other`, its information coefficient in this regime and in
+    all the others (kept apart, so no outcome is counted twice), `all`, over every
+    regime, and `timing`, its edge per bet with each instrument's drift removed. `tail`
+    says whether rare large losses are possible and the mean profit with them fitted.
+    """
     alpha = _quant().alpha
-    out: Dict[Tuple[str, str], dict] = {}
+    as_of = sessions.number(sessions.place(now)[0])
+    half_life = _half_life(conn)
+    out: Dict[str, dict] = {}
     with _db()(conn) as cur:
         for src in sorted(set(sources)):
             cur.execute(
-                """SELECT score, fwd_return, regime FROM (
-                       SELECT score, fwd_return, regime, resolved_at, id FROM signal_outcomes
-                       WHERE source = %s AND resolved_at IS NOT NULL AND excluded IS NULL
-                       ORDER BY resolved_at DESC, id DESC LIMIT %s) t
-                   ORDER BY resolved_at, id""",
+                """SELECT session, ticker, score, fwd_return, sigma_h, regime FROM signal_outcomes
+                   WHERE source = %s AND scored AND resolved_at IS NOT NULL AND excluded IS NULL
+                   ORDER BY session DESC, ticker LIMIT %s""",
                 (src, config.HISTORY_LIMIT),
             )
             rows = cur.fetchall()
-            if not rows:
-                continue
-            obs = [(r["score"], r["fwd_return"]) for r in rows]
-            out[(src, "*")] = alpha.skill_update(None, obs, config.HALF_LIFE)
-            mine = [(r["score"], r["fwd_return"]) for r in rows if r["regime"] == regime]
-            if mine:
-                out[(src, regime)] = alpha.skill_update(None, mine, config.HALF_LIFE)
+            obs = [{"session": sessions.number(r["session"]), "ticker": r["ticker"], "x": r["score"],
+                    "y": r["fwd_return"], "sigma": r["sigma_h"]} for r in rows]
+
+            def worth(keep) -> dict:
+                sel = [o for o, r in zip(obs, rows) if keep(r["regime"])]
+                if not sel:
+                    return {"information": dict(NO_EVIDENCE), "timing": dict(NO_EVIDENCE)}
+                return alpha.evidence(sel, as_of, half_life, horizon_days)
+
+            everything = worth(lambda _: True)
+            out[src] = {"regime": worth(lambda g: g == regime)["information"],
+                        "other": worth(lambda g: g != regime)["information"],
+                        "all": everything["information"], "timing": everything["timing"]}
+    for src, e in out.items():
+        rare = alpha.rare_loss(track_record(conn, src))
+        e["tail"] = {"applies": rare["applies"] or src in config.OPTION_SELLERS, "mean": rare["plug_in_mean"]}
     return out
-
-
-def calibration_buckets(conn) -> List[dict]:
-    """Wins and counts per |score| bin of resolved ensemble predictions."""
-    buckets = [{"wins": 0.0, "n": 0.0} for _ in range(config.CALIB_BINS)]
-    with _db()(conn) as cur:
-        cur.execute(
-            """SELECT score_bin, COUNT(*) AS n, COUNT(*) FILTER (WHERE won) AS wins
-               FROM signal_outcomes WHERE source = 'ensemble' AND resolved_at IS NOT NULL
-                 AND excluded IS NULL AND score_bin IS NOT NULL GROUP BY score_bin"""
-        )
-        for r in cur.fetchall():
-            if 0 <= r["score_bin"] < len(buckets):
-                buckets[r["score_bin"]] = {"wins": float(r["wins"]), "n": float(r["n"])}
-    return buckets
 
 
 def statuses(conn) -> Dict[str, str]:
@@ -162,24 +227,44 @@ def statuses(conn) -> Dict[str, str]:
 
 
 def track_record(conn, source: str) -> List[float]:
-    """Net directional return of each resolved prediction, oldest first:
-    sign(score)·fwd_return − round-trip cost. Money is measured after costs, so a
-    strategy is promoted (or stopped) on what it would have earned trading.
-    Skill (IC) and calibration stay gross: they measure information, and the
-    sizer charges costs separately, so charging them there too would count twice.
+    """Net returns of independent bets, oldest first: sign(score)·return − round-trip cost.
+
+    One figure per holding period: the mean over instruments of the forecasts made in
+    a session, taking the first session and then each next one at least a full horizon
+    later. Overlapping outcomes are not separate bets, and the tests that read this
+    (Sharpe, promotion, strategy breaker) assume separate bets.
+    Money is measured after costs; skill (IC) stays gross, because the sizer charges
+    costs separately and charging them there too would count twice.
     """
     with _db()(conn) as cur:
-        cur.execute("SELECT score, fwd_return, cost FROM signal_outcomes WHERE source = %s "
-                    "AND resolved_at IS NOT NULL AND excluded IS NULL ORDER BY created_at, id", (source,))
-        return [(1.0 if r["score"] > 0 else -1.0) * r["fwd_return"]
-                - (r["cost"] if r["cost"] is not None else config.LEGACY_ROUND_TRIP_COST)
-                for r in cur.fetchall()]
+        cur.execute("SELECT session, horizon_days, score, fwd_return, cost FROM signal_outcomes WHERE source = %s "
+                    "AND scored AND resolved_at IS NOT NULL AND excluded IS NULL ORDER BY session, ticker",
+                    (source,))
+        rows = cur.fetchall()
+    by_session: Dict[Any, List[dict]] = {}
+    for r in rows:
+        by_session.setdefault(r["session"], []).append(r)
+    out: List[float] = []
+    free_from = None
+    for session, group in sorted(by_session.items()):
+        k = sessions.number(session)
+        if free_from is not None and k < free_from:
+            continue
+        free_from = k + max(r["horizon_days"] for r in group)
+        nets = [(1.0 if r["score"] > 0 else -1.0) * r["fwd_return"]
+                - (r["cost"] if r["cost"] is not None else config.LEGACY_ROUND_TRIP_COST) for r in group]
+        out.append(sum(nets) / len(nets))
+    return out
 
 
 def calibration_report(conn) -> dict:
-    """Brier score, Murphy decomposition and reliability of the sizing probabilities."""
+    """Brier score, Murphy decomposition and reliability of the ensemble's P(win).
+
+    P(win) is the chance of beating the instrument's drift; the drift itself is not a
+    forecast, so on a rising market observed long wins run a little above it.
+    """
     with _db()(conn) as cur:
-        cur.execute("SELECT win_prob, won FROM signal_outcomes WHERE source = 'ensemble' "
+        cur.execute("SELECT win_prob, won FROM signal_outcomes WHERE source = 'ensemble' AND scored "
                     "AND resolved_at IS NOT NULL AND excluded IS NULL AND win_prob IS NOT NULL AND won IS NOT NULL")
         rows = cur.fetchall()
     if not rows:

@@ -5,12 +5,14 @@ Watches the LIVE portfolio greeks (aggregated delta/gamma/theta/vega across
 all Alpaca positions — equities contribute delta=shares, options contribute
 contracts x 100 x greeks from live snapshots) and:
 
-  1. DYNAMIC DELTA HEDGE
-        hedge_shares = -portfolio_delta / underlying_price
-     Proposes an underlying share offset whenever |hedge_shares| >= min_shares
-     or the portfolio delta breaches a regime-scaled band. DRY-RUN FIRST: an
-     explicit confirm=True is required before any paper order is placed
-     (T10 human-agent interaction).
+  1. DYNAMIC DELTA HEDGE (Rust `risk::hedge`; Hull 8e, 18.4)
+        hedge_shares = -net_delta, in shares of the option's own underlying
+     Proposed per underlying when its net delta leaves a regime-scaled band. Only
+     names with options are hedged: a plain share holding is a position, not a
+     mistake. Hedging the whole book with one index is a separate call
+     (`index_hedge`). DRY-RUN FIRST: confirm=True is required before any paper
+     order is placed (T10 human-agent interaction). Hedges are limit orders:
+     at the midpoint when long gamma, within 10 bp of the far side when short.
 
   2. TAIL SLEEVE (Taleb / REF Model Failure and Crises)
      When short-gamma is material and regime is HighVolatility / Crisis /
@@ -71,6 +73,22 @@ def _is_option_symbol(symbol: str) -> bool:
     return ("-" in symbol) or len(stripped) > 6
 
 
+def _root(symbol: str) -> str:
+    """Underlying of an OCC symbol: everything before the 15-character date, type and strike."""
+    s = str(symbol).upper().lstrip("$").replace(" ", "")
+    return s[:-15] if len(s) > 15 else s
+
+
+def _engine():
+    try:
+        from agent.trading.quant import gateway
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        from trading.quant import gateway
+    return gateway
+
+
 class HedgeAgent:
     """Portfolio-greek aggregation + dynamic delta hedge + tail sleeve + P&L."""
 
@@ -119,7 +137,7 @@ class HedgeAgent:
                 continue
             if not _is_option_symbol(symbol):
                 agg["delta"] += qty
-                detail.append({"symbol": symbol, "cls": "equity",
+                detail.append({"symbol": symbol, "cls": "equity", "underlying": symbol, "unit_delta": 1.0,
                                "qty": qty, "delta": qty, "gamma": 0.0,
                                "theta": 0.0, "vega": 0.0})
                 continue
@@ -154,6 +172,7 @@ class HedgeAgent:
                     except Exception as e:
                         logger.debug(f"hedge_agent: BS fill failed for {symbol}: {e}")
                 contracts = abs(qty)
+                unit = g.get("delta")
                 d = float(g.get("delta") or 0.0) * MULT * contracts
                 gm = float(g.get("gamma") or 0.0) * MULT * contracts
                 th = float(g.get("theta") or 0.0) * MULT * contracts
@@ -163,12 +182,16 @@ class HedgeAgent:
                 for k, val in (("delta", d), ("gamma", gm), ("theta", th), ("vega", v)):
                     agg[k] += val
                 detail.append({"symbol": symbol, "cls": "option", "qty": qty,
+                               "underlying": _root(symbol),
+                               "unit_delta": float(unit) if unit is not None else None,
                                "delta": round(d, 2), "gamma": round(gm, 4),
                                "theta": round(th, 2), "vega": round(v, 2),
                                "iv": g.get("implied_volatility"),
                                "greeks_source": greeks_source})
             except Exception as e:
                 logger.warning(f"hedge_agent: snapshot failed for {symbol}: {e}")
+                detail.append({"symbol": symbol, "cls": "option", "qty": qty, "underlying": _root(symbol),
+                               "unit_delta": None, "delta": None, "gamma": None, "theta": None, "vega": None})
         for k in agg:
             agg[k] = round(agg[k], 4)
         return {"greeks": agg, "positions": detail}
@@ -227,42 +250,75 @@ class HedgeAgent:
     # ── Hedge state / proposal ─────────────────────────────────────────────
 
     async def hedge_state(self, underlying: str = "SPY") -> dict[str, Any]:
-        """Current portfolio greeks + recommended dynamic delta hedge."""
+        """Portfolio greeks and the delta hedge of every name with options.
+
+        `hedges` lists them all; `hedge_shares` and `proposal` are the entry for
+        `underlying`, so a position in one name never proposes an order in another.
+        """
+        underlying = underlying.upper()
         pg = await self.portfolio_greeks()
         regime_state = await self.regime()
         regime = regime_state.get("regime", "Neutral")
         mult = self.band_multiplier(regime)
-        spot = await self.spot(underlying)
-        net_delta = pg["greeks"]["delta"]
-        hedge_shares = -net_delta / spot if spot else 0.0
         band = self.band_shares * mult
-        needs = False
-        reason = ""
-        if abs(hedge_shares) >= self.min_shares:
-            needs = True
-            reason = f"|delta|={abs(net_delta):.1f} shares > band {band:.1f} " \
-                     f"(regime {regime}, x{mult:.2f})"
-        proposal = None
-        if needs:
-            proposal = {
-                "symbol": underlying.upper(),
-                "side": "buy" if hedge_shares > 0 else "sell",
-                "qty": int(abs(hedge_shares)),
-            }
+        names = sorted({p["underlying"] for p in pg["positions"] if p["cls"] == "option"})
+        spots = {n: await self.spot(n) for n in {*names, underlying}}
+        lines = [{"underlying": p["underlying"], "quantity": p["qty"], "multiplier": self._mult(p),
+                  "delta": p["unit_delta"]} for p in pg["positions"] if p["underlying"] in names]
+        hedges = []
+        for h in _engine().hedge(lines, {k: v for k, v in spots.items() if v}, max(band, self.min_shares)):
+            gamma = [p["gamma"] for p in pg["positions"] if p["underlying"] == h["symbol"]]
+            hedges.append({**h, "gamma": None if None in gamma else sum(gamma), "spot": spots.get(h["symbol"])})
+        mine = next((h for h in hedges if h["symbol"] == underlying), None)
+        proposals = [{"symbol": h["symbol"], "side": "buy" if h["trade"] > 0 else "sell", "qty": int(abs(h["trade"]))}
+                     for h in hedges if h["trade"]]
         return {
-            "underlying": underlying.upper(),
+            "underlying": underlying,
             "regime": regime,
             "confidence": float(regime_state.get("confidence", 0.0)),
             "greeks": pg["greeks"],
             "positions": pg["positions"],
-            "spot": spot,
-            "hedge_shares": round(hedge_shares, 2),
+            "spot": spots[underlying],
+            "hedge_shares": round(-mine["net_delta"], 2) if mine and mine["net_delta"] is not None else 0.0,
             "band_shares": round(band, 2),
-            "needs_rebalance": needs,
-            "reason": reason,
-            "proposal": proposal,
-            "tail_sleeve": self.tail_sleeve(pg["greeks"], regime, spot),
+            "hedges": hedges,
+            "proposals": proposals,
+            "needs_rebalance": bool(proposals),
+            "reason": mine["reason"] if mine else f"no options on {underlying}",
+            "proposal": next((p for p in proposals if p["symbol"] == underlying), None),
+            "tail_sleeve": self.tail_sleeve(pg["greeks"], regime, spots[underlying]),
         }
+
+    @staticmethod
+    def _mult(p: dict) -> float:
+        return MULT if p["cls"] == "option" else 1.0
+
+    async def index_hedge(self, betas: dict[str, float], index: str = "SPY", multiplier: float = 1.0) -> dict:
+        """One index trade against the whole book: -sum(beta * delta * price) / index value
+        (Hull 8e, 3.5). Every name needs a beta; what is specific to each name stays."""
+        pg = await self.portfolio_greeks()
+        names = {p["underlying"] for p in pg["positions"]}
+        spots = {n: s for n in names if (s := await self.spot(n))}
+        lines = [{"underlying": p["underlying"], "quantity": p["qty"], "multiplier": self._mult(p),
+                  "delta": p["unit_delta"]} for p in pg["positions"]]
+        return _engine().hedge(lines, spots, self.band_shares, index={
+            "symbol": index, "price": await self.spot(index) or 0.0, "multiplier": multiplier, "betas": betas})[0]
+
+    def _limit_price(self, symbol: str, side: str, gamma: float | None) -> float | None:
+        """Long gamma can wait at the midpoint; short gamma loses while it waits, so it
+        crosses the spread, at most 10 bp through. Unknown gamma counts as short."""
+        try:
+            from agent.trading import quotes
+        except ModuleNotFoundError as e:
+            if e.name not in ("agent", "agent.trading"):
+                raise
+            from trading import quotes
+        q = quotes.alpaca_quotes({symbol: "equity"}).get(symbol)
+        if q is None or not 0 < q.bid <= q.ask:
+            return None
+        if gamma is not None and gamma > 0:
+            return round((q.bid + q.ask) / 2, 2)
+        return round(q.ask * 1.001 if side == "buy" else q.bid * 0.999, 2)
 
     def tail_sleeve(self, greeks: dict, regime: str, spot: float | None) -> dict:
         """Taleb short-gamma tail sleeve: recommend cheap OTM puts on stress."""
@@ -297,8 +353,12 @@ class HedgeAgent:
         if not pp or pp.get("qty", 0) <= 0:
             return {"status": "no_rebalance_needed", "hedge_state": st}
         try:
-            res = await alpaca.place_order(
-                pp["symbol"], pp["side"], float(pp["qty"]), "market")
+            gamma = next((h["gamma"] for h in st["hedges"] if h["symbol"] == pp["symbol"]), None)
+            price = self._limit_price(pp["symbol"], pp["side"], gamma)
+            if price is None:
+                return {"status": "error", "error": f"no usable quote for {pp['symbol']}: no hedge sent",
+                        "hedge_state": st}
+            res = await alpaca.place_order(pp["symbol"], pp["side"], float(pp["qty"]), "limit", price)
             return {"status": "executed", "order": {
                 "symbol": res.symbol, "side": pp["side"], "qty": pp["qty"],
                 "order_id": res.order_id, "status": res.status,

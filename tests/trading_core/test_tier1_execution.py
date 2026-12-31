@@ -1,6 +1,7 @@
 """Tier-1 execution paths on Postgres: DreamDEX through the gate, spreads as one
 package with booked legs, adopting broker positions and settling expiries."""
 
+from datetime import date, timedelta
 import asyncio
 
 import pytest
@@ -134,7 +135,9 @@ def test_dreamdex_api_route_cannot_bypass_the_gate(db, monkeypatch):
 
 # ── T1.2 spreads: one package decision, booked legs ──────────────────────────
 
-CALL_LO, CALL_HI = "AAPL261218C00200000", "AAPL261218C00210000"
+# A date well ahead of today: a fixed one expires, and the gate then rightly refuses it.
+_EXPIRY = f"{date.today() + timedelta(days=45):%y%m%d}"
+CALL_LO, CALL_HI = f"AAPL{_EXPIRY}C00200000", f"AAPL{_EXPIRY}C00210000"
 
 
 class SpreadAlpaca(ac.AlpacaClient):
@@ -161,13 +164,13 @@ class SpreadAlpaca(ac.AlpacaClient):
 def option_quotes(monkeypatch):
     prices = {CALL_LO: 9.0, CALL_HI: 5.0, "AAPL": 200.0}
 
-    async def fake(self, conn, intent, broker):
+    async def fake(need, broker):
         import time
 
         return {s: gateway.Quote(p - 0.05, p + 0.05, ts=time.time()) for s, p in prices.items()}
 
-    monkeypatch.setattr(manual.Executor, "_quotes", fake)
-    monkeypatch.setattr(ac._trading().Executor, "_quotes", fake)
+    monkeypatch.setattr("trading.executor.default_quotes", fake)
+    monkeypatch.setattr("agent.trading.executor.default_quotes", fake)
 
 
 SPREAD = [{"symbol": CALL_LO, "side": "buy", "qty": 1, "position_intent": "buy_to_open"},

@@ -36,9 +36,10 @@ import time
 from typing import Any, Optional
 
 import redis
+from common.connectors import flag
 from loguru import logger
 
-from common.graph import get_db
+from common.graph import get_db, label as graph_label
 
 try:
     from agent.dreamdex_adapter import get_markets  # cwd = /app (api)
@@ -47,7 +48,7 @@ except ImportError:  # cwd = agent/ (agent-worker)
     from dreamdex_adapter import get_markets  # type: ignore
     from crypto_signal import suggest_crypto  # type: ignore
 
-ENABLED = os.getenv("DEFI_ENABLED", "0").lower() in ("1", "true", "yes")
+ENABLED: Optional[bool] = None  # None: Settings or DEFI_ENABLED decides, read every cycle
 # ── Venue / sector gates (D1–D8, from P11 §6 + U28–U33) ───────────────────
 MIN_LP_EDGE_PCT          = float(os.getenv("MIN_LP_EDGE_PCT", "0.03"))
 MIN_LENDING_SPREAD_PCT   = float(os.getenv("MIN_LENDING_SPREAD_PCT", "0.02"))
@@ -86,7 +87,6 @@ class DeFiAgent:
 
     def __init__(self):
         self._redis: Optional[redis.Redis] = None
-        self.enabled = ENABLED
 
     @property
     def redis(self) -> redis.Redis:
@@ -97,6 +97,10 @@ class DeFiAgent:
         return self._redis
 
     # ── Main entry point (called by orchestrator, 1-line hook) ──────────────
+    @property
+    def enabled(self) -> bool:
+        return flag("DEFI_ENABLED") if ENABLED is None else ENABLED
+
     async def run(self, regime: str, signals: list[dict] | None = None) -> list[dict]:
         if not self.enabled:
             logger.debug("[DeFi] Agent disabled — set DEFI_ENABLED=1 to enable")
@@ -387,14 +391,14 @@ class DeFiAgent:
     def _upsert_kg_nodes(self, candidates: list[dict], regime: str):
         """MERGE DeFi sector nodes linked to the shared Regime spine."""
         try:
-            db = get_db()
+            db = get_db(write=True)
             for c in candidates:
                 mid = str(c.get("market_id") or "")
                 if not mid:
                     continue
-                label = "AMMPool" if c.get("sector") == "D1" else "LendingPool"
+                kind = "AMMPool" if c.get("sector") == "D1" else "LendingPool"
                 db.execute_and_fetch(
-                    f"MERGE (n:{label} {{market_id: $mid}}) "
+                    f"MERGE (n:{graph_label(kind)} {{market_id: $mid}}) "
                     f"SET n.sector = $sector, n.venue = $venue, n.status = $status "
                     f"WITH n MATCH (r:Regime {{name: $regime}}) "
                     f"MERGE (n)-[:ACTIVATES_IN]->(r)",

@@ -15,9 +15,11 @@ from typing import Any, Optional
 import psycopg2
 import psycopg2.extras
 import redis
-from fastapi import APIRouter, HTTPException, Query
-from common.graph import get_db
+from fastapi import APIRouter, Depends, HTTPException, Query
+from common.graph import assert_read_query, bounded_int, get_db, label, rel_type
 from pydantic import BaseModel, Field
+
+from routes.trading import require_admin
 
 router = APIRouter(prefix="", tags=["research"])
 
@@ -296,24 +298,15 @@ def get_strategies(
     db = _db()
     r = _redis()
 
-    # Build dynamic WHERE clause safely
-    conditions = []
-    params: dict[str, Any] = {"limit": limit}
-    if asset_class:
-        conditions.append("s.asset_class = $asset_class")
-        params["asset_class"] = asset_class
-    if status:
-        conditions.append("s.status = $status")
-        params["status"] = status
+    params = {"limit": limit, "asset_class": asset_class or None, "status": status or None}
 
-    where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
-
-    query = f"""
+    query = """
     MATCH (s:Strategy)
+    WHERE ($asset_class IS NULL OR s.asset_class = $asset_class)
+      AND ($status IS NULL OR s.status = $status)
     OPTIONAL MATCH (s)-[:ACTIVATED_BY]->(r:Regime)
     OPTIONAL MATCH (s)-[:DERIVED_FROM]->(c:Concept)
     OPTIONAL MATCH (c)-[:HAS_FORMULA]->(f:Formula)
-    {where_clause}
     RETURN s.name AS name, s.status AS status, s.asset_class AS asset_class,
            s.venue AS venue, s.description AS description,
            collect(DISTINCT r.name) AS regimes,
@@ -1089,13 +1082,15 @@ def post_risk_stress_test(req: StressTestRequest):
         with _conn() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute("""
-                    SELECT ticker, direction, quantity, avg_entry_price, current_price
+                    SELECT ticker, direction, quantity, avg_entry_price,
+                           current_price * CASE WHEN direction = 'buy' THEN 1 ELSE -1 END
+                             * CASE WHEN asset_class = 'option' THEN 100 ELSE 1 END AS unit_value
                     FROM positions WHERE status = 'open'
                 """)
                 positions = cur.fetchall()
 
                 cur.execute("""
-                    SELECT cash_balance, nav, drawdown_pct, halted
+                    SELECT cash_balance AS cash, nav, drawdown_pct, halted
                     FROM portfolio_state ORDER BY id DESC LIMIT 1
                 """)
                 portfolio = cur.fetchone()
@@ -1105,7 +1100,7 @@ def post_risk_stress_test(req: StressTestRequest):
 
         nav = float(portfolio["nav"]) or 10000
         cash = float(portfolio["cash"]) or 10000
-        current_dd = float(portfolio["drawdown_pct"]) or 0.0
+        current_dd = float(portfolio["drawdown_pct"] or 0.0)
 
         # Build shock map
         shock_map: dict[str, float] = {}
@@ -1120,14 +1115,14 @@ def post_risk_stress_test(req: StressTestRequest):
         for p in positions:
             ticker = p["ticker"]
             shock = shock_map.get(ticker, 0.0)
-            mkt_val = float(p["quantity"]) * float(p["current_price"])
+            mkt_val = float(p["quantity"]) * float(p["unit_value"])
             impact = mkt_val * shock
             total_impact += impact
 
             # Check if position breaches cap (e.g., > 25% NAV after shock)
             new_mkt_val = mkt_val + impact
             new_pct_nav = new_mkt_val / nav if nav else 0
-            if new_pct_nav > 0.25:
+            if abs(new_pct_nav) > 0.25:
                 breaching.append(ticker)
 
         nav_impact_pct = total_impact / nav if nav else 0.0
@@ -1279,13 +1274,14 @@ def get_portfolio_rebalance():
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute("""
                     SELECT ticker, direction, quantity, avg_entry_price, current_price,
-                           quantity * current_price AS notional
+                           quantity * current_price
+                             * CASE WHEN asset_class = 'option' THEN 100 ELSE 1 END AS notional
                     FROM positions WHERE status = 'open'
                 """)
                 positions = cur.fetchall()
 
                 cur.execute("""
-                    SELECT cash_balance, nav FROM portfolio_state ORDER BY id DESC LIMIT 1
+                    SELECT cash_balance AS cash, nav FROM portfolio_state ORDER BY id DESC LIMIT 1
                 """)
                 portfolio = cur.fetchone()
 
@@ -1350,30 +1346,29 @@ def get_venues_optimize():
 
 
 @router.post("/graph/edit")
-def post_graph_edit(req: GraphEditRequest):
-    """Safe transactional KG edit with validation and audit trail."""
-    db = _db()
+def post_graph_edit(req: GraphEditRequest, who: str = Depends(require_admin)):
+    """KG edit with an admin key and an audit trail. Labels and relation types come from a fixed list."""
+    db = get_db(write=True)
     affected_strategies: list[str] = []
     validation_passed = True
     error_msg: str | None = None
 
     try:
         if req.operation == "create_node":
-            labels = req.properties.pop("labels", "Concept")
-            props_str = ", ".join(f"{k}: ${k}" for k in req.properties)
-            query = f"CREATE (n:{labels} {{{props_str}}}) RETURN id(n) AS node_id"
-            rows = list(db.execute_and_fetch(query, req.properties))
+            props = {k: v for k, v in req.properties.items() if k != "labels"}
+            query = f"CREATE (n:{label(req.properties.get('labels', 'Concept'))}) SET n = $props RETURN id(n) AS node_id"
+            rows = list(db.execute_and_fetch(query, {"props": props}))
             if rows:
                 affected_strategies = []
 
         elif req.operation == "create_edge":
             if not req.source or not req.target or not req.rel_type:
                 raise ValueError("source, target, and rel_type required for create_edge")
-            query = """
-            MATCH (a {name: $source}), (b {name: $target})
-            CREATE (a)-[r:%s]->(b)
+            query = f"""
+            MATCH (a {{name: $source}}), (b {{name: $target}})
+            CREATE (a)-[r:{rel_type(req.rel_type)}]->(b)
             RETURN type(r) AS rel_type
-            """ % req.rel_type
+            """
             rows = list(db.execute_and_fetch(query, {"source": req.source, "target": req.target}))
             # Find affected strategies
             strat_query = """
@@ -1393,10 +1388,10 @@ def post_graph_edit(req: GraphEditRequest):
         elif req.operation == "delete_edge":
             if not req.source or not req.target or not req.rel_type:
                 raise ValueError("source, target, and rel_type required for delete_edge")
-            query = """
-            MATCH (a {name: $source})-[r:%s]->(b {name: $target})
+            query = f"""
+            MATCH (a {{name: $source}})-[r:{rel_type(req.rel_type)}]->(b {{name: $target}})
             DELETE r
-            """ % req.rel_type
+            """
             list(db.execute_and_fetch(query, {"source": req.source, "target": req.target}))
 
         elif req.operation == "update_property":
@@ -1462,11 +1457,10 @@ def post_alerts_suggest(req: AlertSuggestRequest):
 def post_graph_query(req: GraphQueryRequest):
     """Parameterized Cypher query playground with safety limits."""
     # Safety: reject non-read queries
-    upper = req.query.strip().upper()
-    forbidden_keywords = ["CREATE", "DELETE", "SET", "MERGE", "DROP", "REMOVE", "ALTER", "FOREACH"]
-    for kw in forbidden_keywords:
-        if upper.startswith(kw) or f" {kw} " in upper:
-            raise HTTPException(status_code=403, detail=f"Write queries not allowed: {kw}")
+    try:
+        assert_read_query(req.query)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=f"Read-only guard: {e}")
 
     try:
         results = _run_cypher(req.query, req.params)
@@ -1540,13 +1534,17 @@ def get_signals_export(
 def post_graph_causal_chain(req: CausalChainRequest):
     """Full upstream/downstream dependency graph for any node."""
     db = _db()
+    try:
+        start, depth = label(req.node_label), bounded_int(req.max_depth, 1, 10)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
     upstream: list[dict] = []
     downstream: list[dict] = []
 
     if req.direction in ("upstream", "both"):
         up_query = f"""
-        MATCH path = (start:{req.node_label} {{name: $name}})<-[:DERIVED_FROM|TRANSMITS_TO|HAS_FORMULA|ACTIVATED_BY*1..{req.max_depth}]-()
+        MATCH path = (start:{label(start)} {{name: $name}})<-[:DERIVED_FROM|TRANSMITS_TO|HAS_FORMULA|ACTIVATED_BY*1..{bounded_int(depth, 1, 10)}]-()
         RETURN [n IN nodes(path) | n.name] AS path_nodes,
                [r IN relationships(path) | type(r)] AS rel_types
         LIMIT 100
@@ -1555,7 +1553,7 @@ def post_graph_causal_chain(req: CausalChainRequest):
 
     if req.direction in ("downstream", "both"):
         down_query = f"""
-        MATCH path = (start:{req.node_label} {{name: $name}})-[:DERIVED_FROM|TRANSMITS_TO|HAS_FORMULA|ACTIVATED_BY*1..{req.max_depth}]->()
+        MATCH path = (start:{label(start)} {{name: $name}})-[:DERIVED_FROM|TRANSMITS_TO|HAS_FORMULA|ACTIVATED_BY*1..{bounded_int(depth, 1, 10)}]->()
         RETURN [n IN nodes(path) | n.name] AS path_nodes,
                [r IN relationships(path) | type(r)] AS rel_types
         LIMIT 100

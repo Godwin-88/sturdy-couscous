@@ -90,14 +90,14 @@ class SignalAgent:
 
     # ── Graph: get formula for strategy ──────────────────────────────────────
     def _get_strategy_formula(self, strategy_name: str) -> dict:
-        query = f"""
-        MATCH (s:Strategy {{name: '{strategy_name}'}})-[:DERIVED_FROM]->(c:Concept)
+        query = """
+        MATCH (s:Strategy {name: $name})-[:DERIVED_FROM]->(c:Concept)
         OPTIONAL MATCH (c)-[:HAS_FORMULA]->(f:Formula)
         RETURN c.name AS concept, f.id AS formula_id,
                f.expression AS expression, f.params AS params
         LIMIT 5
         """
-        results = list(self.db.execute_and_fetch(query))
+        results = list(self.db.execute_and_fetch(query, {"name": strategy_name}))
         if results:
             return {
                 "formula_id": results[0].get("formula_id"),
@@ -110,13 +110,13 @@ class SignalAgent:
     # ── Contradiction check ───────────────────────────────────────────────────
     def _check_contradictions(self, strategy_name: str) -> list[str]:
         """Returns names of contradicting active strategies."""
-        query = f"""
-        MATCH (s:Strategy {{name: '{strategy_name}'}})-[:DERIVED_FROM]->(c:Concept)
+        query = """
+        MATCH (s:Strategy {name: $name})-[:DERIVED_FROM]->(c:Concept)
         MATCH (c)-[:CONTRADICTED_BY]->(c2:Concept)<-[:DERIVED_FROM]-(s2:Strategy)
-        WHERE s2.status = 'active' AND s2.name <> '{strategy_name}'
+        WHERE s2.status = 'active' AND s2.name <> $name
         RETURN DISTINCT s2.name AS contradicting_strategy
         """
-        results = list(self.db.execute_and_fetch(query))
+        results = list(self.db.execute_and_fetch(query, {"name": strategy_name}))
         return [r["contradicting_strategy"] for r in results]
 
     # ── Quantitative signal ───────────────────────────────────────────────────

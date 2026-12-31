@@ -7,6 +7,7 @@ it afterwards. Without TEST_DATABASE_URL those tests skip, unless
 REQUIRE_POSTGRES_TESTS=1 (set in CI), which makes them fail instead.
 """
 
+import importlib
 import os
 import subprocess
 import sys
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(1, str(ROOT))
 sys.path.insert(2, str(ROOT / "api"))
+sys.path.insert(3, str(Path(__file__).resolve().parent))
 
 psycopg2 = pytest.importorskip("psycopg2")
 from psycopg2.extensions import make_dsn, parse_dsn  # noqa: E402
@@ -55,9 +57,28 @@ def database_url():
     conn.close()
 
 
+@pytest.fixture(autouse=True)
+def market(monkeypatch):
+    """The gate loads its own market data; tests get deterministic prices, never the network.
+    The package is importable under two names, so both are covered."""
+    from market_data import Market
+
+    m = Market()
+    for name in ("trading.market", "agent.trading.market"):
+        mod = importlib.import_module(name)
+        mod._bars.clear()
+        mod._interest.clear()
+        mod._down.clear()
+        monkeypatch.setattr(mod, "fetch_bars", m.bars)
+        monkeypatch.setattr(mod, "fetch_open_interest", m.interest)
+    return m
+
+
 TABLES = [
     "fills", "order_approvals", "order_events", "risk_decisions", "orders", "reconciliation_runs",
-    "trading_control_log", "evidence_store", "risk_config", "agent_config", "positions", "portfolio_state",
+    "trading_control_log", "evidence_store", "risk_config", "owner_settings", "agent_config", "positions", "portfolio_state",
+    "position_marks", "cash_entries", "pending_fills", "backup_runs",
+    "connector_settings", "connector_choices", "connector_log", "users",
 ]
 
 
@@ -70,6 +91,7 @@ def db(database_url, monkeypatch):
         cur.execute("TRUNCATE " + ", ".join(TABLES) + " RESTART IDENTITY CASCADE")
         cur.execute("UPDATE trading_controls SET kill_switch = FALSE, kill_switch_reason = NULL")
         cur.execute("INSERT INTO portfolio_state (cash_balance, nav) VALUES (1000000, 1000000)")
+        cur.execute("INSERT INTO cash_entries (amount, reason) VALUES (1000000, 'opening')")
         cur.execute("INSERT INTO risk_config (name, limits, changed_by) VALUES ('default', '{}', 'test')")
         cur.execute("INSERT INTO agent_config (agent_name, autonomy_level) VALUES ('manual', 3), ('orchestrator', 1)")
     conn.commit()

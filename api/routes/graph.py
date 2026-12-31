@@ -1,10 +1,9 @@
 import os
-import re
 import redis
 import json
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from common.graph import get_db
+from common.graph import assert_read_query, get_db, label
 
 router = APIRouter(prefix="/graph", tags=["graph"])
 
@@ -14,14 +13,6 @@ class GraphQueryRequest(BaseModel):
     cypher: str
     params: dict = {}
 
-
-# ── Read-only guard: reject any mutation or procedure call ──────────────────
-_FORBIDDEN = re.compile(
-    r"\b(MERGE|CREATE|DELETE|DETACH|SET|REMOVE|DROP|FOREACH|CALL)\b"
-    r"|\b(db|apoc|algo|gds)\.[A-Za-z_]+"
-    r"|\bUSING\s+PERIODIC\s+COMMIT\b",
-    re.IGNORECASE,
-)
 
 def _db():
     return get_db()
@@ -38,17 +29,15 @@ def _redis():
 def graph_query(req: GraphQueryRequest):
     """Read-only Cypher query for the WebMCP agent tool surface.
 
-    The _FORBIDDEN guard rejects MERGE/CREATE/DELETE/SET/DROP/FOREACH/CALL and
-    any procedure access (db.*, apoc.*, gds.*), so agents can traverse the
-    knowledge graph but never mutate it.
+    The session is read-only (Neo4j refuses writes itself); the guard also refuses
+    LOAD CSV and procedures, which a read-only session would allow.
     """
     if not req.cypher.strip():
         raise HTTPException(status_code=422, detail="Empty cypher query")
-    if _FORBIDDEN.search(req.cypher):
-        raise HTTPException(
-            status_code=403,
-            detail="Read-only guard: mutating Cypher (MERGE/CREATE/DELETE/SET/CALL/db.*) is not allowed",
-        )
+    try:
+        assert_read_query(req.cypher)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=f"Read-only guard: {e}")
     db = _db()
     try:
         rows = list(db.execute_and_fetch(req.cypher, req.params or {}))
@@ -86,8 +75,8 @@ def get_regime_graph(regime: str = Query(...)):
         db = _db()
     except Exception as e:
         return []
-    query = f"""
-    MATCH (r:Regime {{name: '{regime}'}})<-[:ACTIVATED_BY]-(s:Strategy)
+    query = """
+    MATCH (r:Regime {name: $regime})<-[:ACTIVATED_BY]-(s:Strategy)
     OPTIONAL MATCH (s)-[:DERIVED_FROM]->(c:Concept)
     OPTIONAL MATCH (c)-[:HAS_FORMULA]->(f:Formula)
     RETURN r.name AS regime, s.name AS strategy,
@@ -95,24 +84,26 @@ def get_regime_graph(regime: str = Query(...)):
            collect(DISTINCT f.expression) AS formulas
     """
     try:
-        results = list(db.execute_and_fetch(query))
-        return results
+        return list(db.execute_and_fetch(query, {"regime": regime}))
     except Exception:
         return []
 
 
 @router.get("/nodes")
-def get_graph_nodes(node_type: str = Query(None), limit: int = 200):
+def get_graph_nodes(node_type: str = Query(None), limit: int = Query(200, ge=1, le=5000)):
+    if node_type:
+        try:
+            query = f"MATCH (n:{label(node_type)}) RETURN n LIMIT $limit"
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+    else:
+        query = "MATCH (n) RETURN n LIMIT $limit"
     try:
         db = _db()
     except Exception:
         return []
-    if node_type:
-        query = f"MATCH (n:{node_type}) RETURN n LIMIT {limit}"
-    else:
-        query = f"MATCH (n) RETURN n LIMIT {limit}"
     try:
-        rows = list(db.execute_and_fetch(query))
+        rows = list(db.execute_and_fetch(query, {"limit": limit}))
         nodes = []
         for r in rows:
             n = r["n"]
@@ -124,19 +115,19 @@ def get_graph_nodes(node_type: str = Query(None), limit: int = 200):
 
 
 @router.get("/edges")
-def get_graph_edges(limit: int = 500):
+def get_graph_edges(limit: int = Query(500, ge=1, le=20000)):
     try:
         db = _db()
     except Exception:
         return []
-    query = f"""
+    query = """
     MATCH (a)-[r]->(b)
     RETURN id(a) AS source, type(r) AS rel_type,
            id(b) AS target, properties(r) AS props
-    LIMIT {limit}
+    LIMIT $limit
     """
     try:
-        return list(db.execute_and_fetch(query))
+        return list(db.execute_and_fetch(query, {"limit": limit}))
     except Exception:
         return []
 
@@ -199,30 +190,30 @@ def get_signal_lineage(strategy: str = Query(...)):
         db = _db()
     except Exception:
         return {}
-    query = f"""
-    MATCH (s:Strategy {{name: '{strategy}'}})
+    query = """
+    MATCH (s:Strategy {name: $strategy})
     OPTIONAL MATCH (s)-[:DERIVED_FROM]->(c:Concept)
     OPTIONAL MATCH (c)-[:HAS_FORMULA]->(f:Formula)
     OPTIONAL MATCH (s)-[:ACTIVATED_BY]->(reg:Regime)
     OPTIONAL MATCH (c)-[:BELONGS_TO]->(cat:Category)
     RETURN s.name AS strategy, s.description AS strategy_desc,
-           collect(DISTINCT {{
+           collect(DISTINCT {
                name: c.name,
                definition: c.definition,
                category: c.category,
                difficulty: c.difficulty
-           }}) AS concepts,
-           collect(DISTINCT {{
+           }) AS concepts,
+           collect(DISTINCT {
                id: f.id,
                name: f.name,
                expression: f.expression,
                output: f.output
-           }}) AS formulas,
+           }) AS formulas,
            collect(DISTINCT reg.name) AS regimes,
            collect(DISTINCT cat.name) AS categories
     """
     try:
-        results = list(db.execute_and_fetch(query))
+        results = list(db.execute_and_fetch(query, {"strategy": strategy}))
         return results[0] if results else {}
     except Exception:
         return {}
@@ -242,12 +233,12 @@ def get_eligible_strategies(regime: str = Query(...)):
         status = json.loads(raw)
         active_strategies = status.get("active_strategies", [])
 
-    query = f"""
-    MATCH (s:Strategy)-[:ACTIVATED_BY]->(reg:Regime {{name: '{regime}'}})
+    query = """
+    MATCH (s:Strategy)-[:ACTIVATED_BY]->(reg:Regime {name: $regime})
     RETURN s.name AS name, s.status AS status, s.description AS description
     """
     try:
-        rows = list(db.execute_and_fetch(query))
+        rows = list(db.execute_and_fetch(query, {"regime": regime}))
         result = []
         for row in rows:
             name = row["name"]

@@ -17,8 +17,8 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from loguru import logger
 
-from . import controls, gate, oms
-from .db import connect, dict_cursor
+from . import controls, gate, oms, option_orders
+from .db import Busy, connect, dict_cursor
 
 ACTIVE = ("accepted", "submitted", "partially_filled", "unknown")
 
@@ -60,6 +60,8 @@ def book_broker_legs(conn, pkg: str, info: Mapping[str, Any]) -> int:
     """
     by_sym = {str(l.get("symbol")): l for l in info.get("legs") or []}
     moved = 0
+    with conn.cursor() as cur:  # all legs before the ledger, always in the same order: no deadlock
+        cur.execute("SELECT 1 FROM orders WHERE payload->>'package' = %s ORDER BY client_order_id FOR UPDATE", (pkg,))
     for row in leg_rows(conn, pkg):
         coid = row["client_order_id"]
         if row["state"] not in ACTIVE:
@@ -79,6 +81,22 @@ def book_broker_legs(conn, pkg: str, info: Mapping[str, Any]) -> int:
     return moved
 
 
+def _follow(ex, client, pkg, symbol, side, qty, position_intent, order_class, legs, prices) -> None:
+    from .executor import background
+
+    async def send(cid, price, left):
+        return await client._submit_option(symbol, int(round(left)), side, position_intent or "buy_to_open", "limit",
+                                           price, order_class, legs, client_order_id=cid)
+
+    def close(conn, why):
+        for r in leg_rows(conn, pkg):
+            if r["state"] in ("submitted", "partially_filled"):
+                oms.transition(conn, r["client_order_id"], "cancelled", {"reason": why}, reason=why)
+
+    background(option_orders.work(ex.connect, client, pkg, lambda conn: leg_rows(conn, pkg), prices, float(qty),
+                                  send, lambda conn, info: book_broker_legs(conn, pkg, info), close))
+
+
 async def place(ex, client, *, agent_name: str, pkg: str, symbol: str, side: str, qty: float,
                 order_type: str, limit_price: Optional[float], position_intent: Optional[str],
                 order_class: str, legs: List[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -86,24 +104,31 @@ async def place(ex, client, *, agent_name: str, pkg: str, symbol: str, side: str
     from .executor import OrderIntent
     from .live import LiveTradingNotAllowed
 
+    if order_type == "limit" and not limit_price:
+        return {"state": "invalid", "reason": "a limit order needs a price"}
     intents = [OrderIntent(agent_name, str(l["symbol"]), str(l.get("side", "buy")).lower(),
-                           float(l.get("qty", 1) or 1) * float(qty), "option", order_type, None,
+                           float(l.get("qty", 1) or 1) * float(qty), "option", "market", None,
                            client_order_id=leg_coid(pkg, i)) for i, l in enumerate(legs)]
     bad = [f"leg {i}: {'; '.join(p)}" for i, it in enumerate(intents) if (p := it.problems())]
     if bad:
         return {"state": "invalid", "reason": " | ".join(bad)}
-    broker = ex.broker_for("alpaca")
+    broker = ex.broker_for("alpaca", "option")
     with connect() as conn:
         rows, created = create_legs(conn, pkg, agent_name, legs, qty, "alpaca", ex.mode, order_type,
                                     limit_price, {"order_class": order_class})
-        if not created:
-            return {"state": rows[0]["state"], "reason": "duplicate package id", "legs": rows}
-        # Quotes for every leg, every underlying and every holding.
-        need_quotes: Dict[str, Any] = {}
-        for it in intents:
-            need_quotes.update(await ex._quotes(conn, it, broker))
+    if not created:
+        return {"state": rows[0]["state"], "reason": "duplicate package id", "legs": rows}
+    need_quotes = await ex.quotes_for(intents, broker)
+    with connect() as conn:  # one short transaction under the gate's lock (see Executor.submit)
+        prices = []
+        if order_type == "market":  # never sent as one: the package rests at its net midpoint first
+            prices = option_orders.package_ladder(legs, need_quotes)
+            if prices:
+                order_type, limit_price = "limit", prices[0]
+                rows = [option_orders.set_price(conn, r["client_order_id"], 0, prices) for r in rows]
         proposals = [it.proposal() for it in intents]
-        d = gate.check(conn, proposals[0], need_quotes, client_order_id=pkg, legs=proposals[1:], now=ex.clock())
+        d = gate.check(conn, proposals[0], need_quotes, client_order_id=pkg, legs=proposals[1:], now=ex.clock(),
+                       loaded=True)
         if not d.approved:
             for r in rows:
                 oms.transition(conn, r["client_order_id"], "risk_rejected", {"reason": d.reason}, reason=d.reason)
@@ -151,7 +176,14 @@ async def place(ex, client, *, agent_name: str, pkg: str, symbol: str, side: str
             if r["state"] == "accepted":
                 oms.transition(conn, r["client_order_id"], "submitted", {"broker": "alpaca"},
                                broker_order_id=f"{res.order_id}:leg{r['payload'].get('leg')}" if res.order_id else None)
-        book_broker_legs(conn, pkg, info)
+    try:
+        with connect() as conn:
+            book_broker_legs(conn, pkg, info)
+    except Busy as exc:  # the broker keeps reporting the fill: the next sync books it
+        logger.warning(f"package {pkg}: fills not booked yet: {exc}")
+    with connect() as conn:
         rows = leg_rows(conn, pkg)
+    if prices and any(r["state"] in ("submitted", "partially_filled") for r in rows):
+        _follow(ex, client, pkg, symbol, side, qty, position_intent, order_class, legs, prices)
     logger.info(f"package {pkg}: {len(rows)} legs gated as one, broker status {res.status}")
     return {"state": "submitted", "reason": None, "legs": rows, "broker": res}

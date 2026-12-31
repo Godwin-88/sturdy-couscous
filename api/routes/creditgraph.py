@@ -8,6 +8,7 @@ import os
 
 import redis
 from fastapi import APIRouter
+from common.connectors import flag
 from loguru import logger
 
 router = APIRouter(prefix="/creditgraph", tags=["CreditGraph"])
@@ -44,7 +45,7 @@ def candidates():
 def status():
     """Agent status + human gates."""
     return {
-        "enabled": os.getenv("CREDITGRAPH_ENABLED", "0").lower() in ("1", "true", "yes"),
+        "enabled": flag("CREDITGRAPH_ENABLED"),
         "freeze": os.getenv("CREDITGRAPH_FROZEN", "0").lower() in ("1", "true", "yes"),
         "llm_provider": os.getenv("LLM_PROVIDER", "deterministic"),
         "min_score": float(os.getenv("CREDITGRAPH_MIN_SCORE", "50.0")),

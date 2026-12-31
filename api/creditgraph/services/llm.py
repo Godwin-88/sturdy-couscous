@@ -97,6 +97,14 @@ class DeterministicLLM(LLMProvider):
         return "\n".join(lines)
 
 
+SYSTEM = (
+    "You are CreditGraph's financial reasoning assistant. "
+    "Explain the provided graph context. Distinguish verified evidence, "
+    "graph relationships, quantitative model outputs, and your own "
+    "interpretation. Never invent facts or alter quantitative values."
+)
+
+
 class GroqLLM(LLMProvider):
     """Groq-backed explanation provider (fast LLM inference).
 
@@ -120,16 +128,10 @@ class GroqLLM(LLMProvider):
             ) from exc
 
         client = AsyncGroq(api_key=self._api_key)
-        system = (
-            "You are CreditGraph's financial reasoning assistant. "
-            "Explain the provided graph context. Distinguish verified evidence, "
-            "graph relationships, quantitative model outputs, and your own "
-            "interpretation. Never invent facts or alter quantitative values."
-        )
         resp = await client.chat.completions.create(
             model=self._model,
             messages=[
-                {"role": "system", "content": system},
+                {"role": "system", "content": SYSTEM},
                 {"role": "user", "content": _render_context(context)},
             ],
             temperature=0.2,
@@ -144,8 +146,28 @@ def _render_context(context: dict[str, Any]) -> str:
     return json.dumps(context, default=str, indent=2)
 
 
+class SettingsLLM(GroqLLM):
+    """The AI model chosen on the Settings page; the same task and limits as above."""
+
+    def __init__(self, ai: Any) -> None:
+        self._ai = ai
+
+    async def explain(self, context: dict[str, Any]) -> str:
+        from common.connectors import llm
+
+        return await llm.achat(self._ai, [{"role": "system", "content": SYSTEM},
+                                          {"role": "user", "content": _render_context(context)}], 1500, 0.2)
+
+
 def get_llm_provider() -> LLMProvider:
     """Return the configured LLM provider (deterministic by default)."""
+    try:
+        from common.connectors import llm, saved
+    except ModuleNotFoundError:  # the service run on its own, without the platform
+        llm = None
+    ai = llm.active() if llm else None
+    if ai is not None and saved(ai.provider) is not None:
+        return SettingsLLM(ai)
     provider = (settings.llm_provider or "deterministic").lower()
     if provider == "groq":
         if not settings.groq_api_key:

@@ -10,6 +10,8 @@
  *   /controls/strategies              signal sources: skill, deflated Sharpe, status; calibration
  *   /controls/strategies/<name>       one strategy: track record and promote / demote
  *   /controls/limits                  effective limits and overrides
+ *   /controls/settings                the owner's decisions, who changed them and why
+ *   /controls/extremes                shares held after a very large move; options near expiry
  *   /controls/agents                  autonomy level per agent
  *   /controls/agents/<name>           change one agent's level
  */
@@ -19,12 +21,12 @@ import clsx from "clsx";
 import { AlertOctagon, CheckCircle2, ChevronRight, KeyRound, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
 import {
   tradingAdminKey, tradingApi,
-  type AgentAutonomy, type CalibrationReport, type DecisionReplay, type PromotionDecision, type StrategySummary, type TradingControlsState, type TradingOrder, type TradingOrderHistory,
+  type AgentAutonomy, type CalibrationReport, type ExpiryReport, type OwnerSetting, type PositionExtremes, type DecisionReplay, type PromotionDecision, type StrategySummary, type TradingControlsState, type TradingOrder, type TradingOrderHistory,
 } from "@/lib/api";
 import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
 import { sectionById } from "@/lib/nav";
 
-const SUBS = ["overview", "approvals", "orders", "strategies", "limits", "agents"] as const;
+const SUBS = ["overview", "approvals", "orders", "strategies", "limits", "settings", "extremes", "agents"] as const;
 type Sub = typeof SUBS[number];
 
 const fmtNum = (v: unknown) => (v == null ? "—" : typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 6 }) : String(v));
@@ -72,6 +74,8 @@ export default function TradingControls() {
           ? <OrderDetail coid={entity} base="orders" />
           : <OrderAudit onOpen={(c) => go("orders", c)} />)}
         {sub === "limits" && <Limits />}
+        {sub === "settings" && <Settings />}
+        {sub === "extremes" && <Extremes />}
         {sub === "strategies" && (entity
           ? <StrategyDetail name={entity} />
           : <Strategies onOpen={(n) => go("strategies", n)} />)}
@@ -323,7 +327,7 @@ function OrderDetail({ coid, base }: { coid: string; base: "approvals" | "orders
             </table>
           )}
           <div className="text-[10px] font-mono text-slate-500">
-            P(win) {fmtNum(o.payload.win_prob)} · agreement {fmtNum(o.payload.agreement)} · calibrated on {fmtNum(o.payload.calibration_evidence)} outcomes
+            Confidence {pct(o.payload.confidence)} · P(win) {fmtNum(o.payload.win_prob)} · agreement {fmtNum(o.payload.agreement)} · {fmtNum(o.payload.evidence?.n)} independent past bets
           </div>
         </Card>
       )}
@@ -396,6 +400,7 @@ function Limits() {
   const { data, error, reload } = useLoad<TradingControlsState>(tradingApi.controls, []);
   const [edit, setEdit] = useState<Record<string, string>>({});
   const [err, setErr] = useState<string | null>(null);
+  const [why, setWhy] = useState("");
   if (error) return <ErrorLine error={error} />;
   if (!data) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
   const numeric = Object.entries(data.risk_limits).filter(([, v]) => typeof v === "number");
@@ -411,15 +416,20 @@ function Limits() {
       if (v.trim() === "" || !Number.isFinite(n)) { setErr(`${k}: not a number`); return; }
       if (k in data.risk_limit_overrides || n !== data.risk_limits[k]) overrides[k] = n;
     }
-    try { await tradingApi.setLimits(overrides); setEdit({}); reload(); } catch (e) { setErr(String((e as Error).message)); }
+    try { await tradingApi.setLimits(overrides, why); setEdit({}); setWhy(""); reload(); } catch (e) { setErr(String((e as Error).message)); }
   };
 
   return (
     <Card title="Effective risk limits (engine defaults + overrides)"
       action={Object.keys(edit).length > 0 && (
-        <button onClick={save} className="px-3 py-1 rounded-lg text-xs font-mono border border-brand-500/40 text-brand-300 hover:bg-brand-500/10">
-          Save {Object.keys(edit).length} change(s)
-        </button>
+        <div className="flex gap-2">
+          <input aria-label="Reason for the change" value={why} onChange={e => setWhy(e.target.value)} placeholder="reason (required)"
+            className="w-56 px-2 py-1 rounded bg-slate-800 border border-slate-700 text-xs text-slate-200" />
+          <button onClick={save} disabled={why.trim().length < 3}
+            className="px-3 py-1 rounded-lg text-xs font-mono border border-brand-500/40 text-brand-300 hover:bg-brand-500/10 disabled:opacity-40">
+            Save {Object.keys(edit).length} change(s)
+          </button>
+        </div>
       )}>
       <ErrorLine error={err} />
       <table className="w-full text-xs font-mono">
@@ -440,6 +450,133 @@ function Limits() {
         </tbody>
       </table>
     </Card>
+  );
+}
+
+// ── Owner settings ──────────────────────────────────────────────────────────
+
+function Settings() {
+  const { data, error, reload } = useLoad<OwnerSetting[]>(tradingApi.settings, []);
+  const [edit, setEdit] = useState<{ name: string; value: string } | null>(null);
+  const [why, setWhy] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  if (error) return <ErrorLine error={error} />;
+  if (!data) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
+  const show = (v: OwnerSetting["value"]) => (typeof v === "boolean" ? (v ? "yes" : "no") : fmtNum(v));
+
+  const save = async (s: OwnerSetting) => {
+    if (!edit) return;
+    const value = typeof s.default === "boolean" ? edit.value === "true" : Number(edit.value);
+    if (typeof value === "number" && (edit.value.trim() === "" || !Number.isFinite(value))) { setErr(`${s.title}: not a number`); return; }
+    try { await tradingApi.setSetting(s.name, value, why); setEdit(null); setWhy(""); setErr(null); reload(); }
+    catch (e) { setErr(String((e as Error).message)); }
+  };
+
+  return (
+    <Card title="Owner settings: only your admin key can change these">
+      <ErrorLine error={err} />
+      <table className="w-full text-xs font-mono">
+        <thead className="text-slate-500 text-left"><tr><th className="py-1">Setting</th><th>Value</th><th>Default</th><th>Last change</th><th /></tr></thead>
+        <tbody className="divide-y divide-slate-800">
+          {data.map(s => (
+            <tr key={s.name} className="text-slate-300 align-top">
+              <td className="py-1.5">{s.title}{!s.in_use && <div className="text-[10px] text-slate-500">stored, not used until step {s.from_step}</div>}</td>
+              <td>
+                {edit?.name !== s.name ? show(s.value) : typeof s.default === "boolean" ? (
+                  <select aria-label={s.title} value={edit.value} onChange={e => setEdit({ name: s.name, value: e.target.value })}
+                    className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700"><option value="true">yes</option><option value="false">no</option></select>
+                ) : (
+                  <input aria-label={s.title} value={edit.value} onChange={e => setEdit({ name: s.name, value: e.target.value })}
+                    className="w-24 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700" />
+                )}
+              </td>
+              <td className="text-slate-500">{show(s.default)}</td>
+              <td className="text-slate-500">{s.changed_at ? `${fmtTime(s.changed_at)}, ${s.changed_by}: ${s.reason}` : "never"}</td>
+              <td className="text-right space-x-2">
+                {edit?.name === s.name ? (
+                  <>
+                    <input aria-label="Reason for the change" value={why} onChange={e => setWhy(e.target.value)} placeholder="reason (required)"
+                      className="w-44 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700" />
+                    <button disabled={!why.trim()} onClick={() => save(s)} className="text-brand-300 disabled:opacity-40">Save</button>
+                    <button onClick={() => setEdit(null)} className="text-slate-400">Cancel</button>
+                  </>
+                ) : <button onClick={() => { setEdit({ name: s.name, value: String(s.value) }); setErr(null); }} className="text-slate-400 hover:text-slate-200">Change</button>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+// ── Extremes and expiry ─────────────────────────────────────────────────────
+
+function Extremes() {
+  const ex = useLoad<PositionExtremes>(tradingApi.extremes, []);
+  const due = useLoad<ExpiryReport>(tradingApi.expiry, []);
+  const names = Object.entries(ex.data?.underlyings ?? {});
+  return (
+    <div className="space-y-4">
+      <Card title="After a very large move: shares held, and profit or loss at expiry">
+        <ErrorLine error={ex.error} />
+        {ex.data && names.length === 0 && <div className="text-xs text-slate-500 font-mono">No positions.</div>}
+        {names.length > 0 && (
+          <table className="w-full text-xs font-mono">
+            <thead className="text-slate-500 text-left"><tr><th className="py-1">Name</th><th className="text-right">Shares if far up</th><th className="text-right">Shares if far down</th>
+              <th className="text-right">Price halves</th><th className="text-right">Price doubles</th></tr></thead>
+            <tbody className="divide-y divide-slate-800">
+              {names.map(([n, e]) => (
+                <tr key={n} className="text-slate-300">
+                  <td className="py-1">{n}</td>
+                  <td className={clsx("text-right", e.up < 0 && "text-red-400")}>{fmtNum(e.up)}{e.up < 0 && " (unlimited loss)"}</td>
+                  <td className="text-right">{fmtNum(e.down)}</td>
+                  <td className="text-right">{fmtNum(e.pnl_half)}</td>
+                  <td className="text-right">{fmtNum(e.pnl_double)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+      <Card title="Option contracts by expiry and strike">
+        {ex.data && ex.data.options.length === 0 && <div className="text-xs text-slate-500 font-mono">No options held.</div>}
+        {ex.data && ex.data.options.length > 0 && (
+          <table className="w-full text-xs font-mono">
+            <thead className="text-slate-500 text-left"><tr><th className="py-1">Contract</th><th>Expiry</th><th className="text-right">Sessions left</th>
+              <th className="text-right">Strike</th><th className="text-right">Strike, in standard deviations</th><th className="text-right">Contracts</th></tr></thead>
+            <tbody className="divide-y divide-slate-800">
+              {[...ex.data.options].sort((a, b) => a.sessions - b.sessions || a.strike - b.strike).map(o => (
+                <tr key={o.symbol} className="text-slate-300">
+                  <td className="py-1">{o.symbol}</td><td>{o.expiry}</td>
+                  <td className="text-right">{o.sessions < 0 ? "expired" : o.sessions}</td>
+                  <td className="text-right">{fmtNum(o.strike)}</td>
+                  <td className="text-right">{o.strike_in_sd == null ? "unknown" : o.strike_in_sd.toFixed(1)}</td>
+                  <td className="text-right">{fmtNum(o.contracts)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+      <Card title="Short options in their last week">
+        <ErrorLine error={due.error} />
+        {due.data && !due.data.alerts.length && !due.data.awaiting.length && <div className="text-xs text-slate-500 font-mono">None.</div>}
+        <ul className="space-y-1 text-xs font-mono text-slate-300">
+          {due.data?.alerts.map(a => (
+            <li key={a.symbol}>{a.symbol}: {a.sessions} session(s) left; an ordinary day can cost {a.day_loss_share == null ? "an unknown share" : pct(a.day_loss_share)} of the premium left.</li>
+          ))}
+          {due.data?.proposals.map(p => (
+            <li key={`${p.underlying}${p.expiry}`} className="text-amber-300">
+              Consider closing {p.legs.map(l => `${l.side} ${l.quantity} ${l.symbol}`).join(", ")}: {p.reason}.
+            </li>
+          ))}
+          {due.data?.awaiting.map(a => (
+            <li key={a.symbol} className="text-amber-300">{a.symbol} has expired: up to {fmtNum(a.possible_shares)} {a.underlying} shares may arrive.</li>
+          ))}
+        </ul>
+      </Card>
+    </div>
   );
 }
 
@@ -536,7 +673,7 @@ function Strategies({ onOpen }: { onOpen: (name: string) => void }) {
           <table className="w-full text-xs font-mono">
             <thead className="text-slate-500 text-left">
               <tr><th className="py-1">Source</th><th>Status</th><th className="text-right">Obs</th><th className="text-right">IC (post)</th>
-                <th className="text-right">Weight</th><th className="text-right">Sharpe</th><th className="text-right">PSR</th>
+                <th className="text-right">P(skill)</th><th className="text-right">Weight</th><th className="text-right">Sharpe</th><th className="text-right">PSR</th>
                 <th className="text-right">DSR</th><th /></tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
@@ -548,6 +685,7 @@ function Strategies({ onOpen }: { onOpen: (name: string) => void }) {
                   <td>{s.status === "n/a" ? <span className="text-slate-600">—</span> : <StatusBadge status={s.status} />}</td>
                   <td className="text-right">{s.observations}</td>
                   <td className="text-right">{s.skill.ic_post.toFixed(3)}</td>
+                  <td className="text-right">{pct(s.skill.prob_positive)}</td>
                   <td className="text-right">{s.skill.weight.toFixed(3)}</td>
                   <td className="text-right">{s.sharpe == null ? "—" : s.sharpe.toFixed(3)}</td>
                   <td className="text-right">{pct(s.psr)}</td>
@@ -560,13 +698,13 @@ function Strategies({ onOpen }: { onOpen: (name: string) => void }) {
         )}
         {st.data && st.data[0] && (
           <div className="text-[10px] font-mono text-slate-500">
-            Deflated over {st.data[0].n_trials} trial(s): every source ever scored plus every logged hypothesis test.
+            Obs counts independent holding periods. A source has weight 0 until P(skill) reaches 95%. Deflated over {st.data[0].n_trials} trial(s): every source ever scored plus every logged hypothesis test.
           </div>
         )}
       </Card>
       <Card title="Calibration of sizing probabilities (ensemble)">
         <ErrorLine error={cal.error} />
-        {cal.data && cal.data.report.n === 0 && <div className="text-xs text-slate-500 font-mono">No resolved ensemble bets yet; sizing uses the prior score map.</div>}
+        {cal.data && cal.data.report.n === 0 && <div className="text-xs text-slate-500 font-mono">No resolved ensemble bets yet. Nothing is traded until a source has proven an edge.</div>}
         {cal.data && cal.data.report.n > 0 && (
           <div className="space-y-2 text-xs font-mono">
             <div className="text-slate-300">
@@ -611,9 +749,9 @@ function StrategyDetail({ name }: { name: string }) {
       <Card title={`Strategy ${name}`}>
         <dl className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-mono">
           {([
-            ["Status", <StatusBadge key="s" status={s.status} />], ["Resolved forecasts", s.observations],
+            ["Status", <StatusBadge key="s" status={s.status} />], ["Independent bets", s.observations],
             ["IC (sample)", s.skill.ic_hat.toFixed(3)], ["IC (posterior)", `${s.skill.ic_post.toFixed(3)} ± ${Number.isFinite(s.skill.se) ? s.skill.se.toFixed(3) : "∞"}`],
-            ["Effective n", s.skill.n_eff.toFixed(1)], ["Sharpe / forecast", s.sharpe == null ? "—" : s.sharpe.toFixed(3)],
+            ["Effective n", s.skill.n_eff.toFixed(1)], ["P(skill)", pct(s.skill.prob_positive)], ["Sharpe / forecast", s.sharpe == null ? "—" : s.sharpe.toFixed(3)],
             ["PSR (SR > 0)", pct(s.psr)], ["Deflated Sharpe", pct(s.dsr)],
             ["Min track record", s.min_track_record == null ? "—" : s.min_track_record.toFixed(0)], ["Trials deflated over", s.n_trials],
           ] as [string, ReactNode][]).map(([k, v]) => (

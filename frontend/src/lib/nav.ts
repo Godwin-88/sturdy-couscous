@@ -48,6 +48,8 @@ export const SECTIONS: Section[] = [
       { id: "orders", label: "Order audit" },
       { id: "strategies", label: "Strategies" },
       { id: "limits", label: "Risk limits" },
+      { id: "settings", label: "Owner settings" },
+      { id: "extremes", label: "Extremes & expiry" },
       { id: "agents", label: "Agent autonomy" },
     ],
   },
@@ -109,10 +111,12 @@ export const SECTIONS: Section[] = [
   {
     id: "settings", label: "Settings", path: "settings", group: "System",
     subviews: [
-      { id: "account", label: "Account" },
+      { id: "overview", label: "Overview" },
       { id: "brokers", label: "Brokers" },
-      { id: "keys", label: "API keys" },
-      { id: "risk", label: "Risk" },
+      { id: "ai", label: "AI models" },
+      { id: "data", label: "Data" },
+      { id: "chains", label: "Blockchains" },
+      { id: "account", label: "Account" },
     ],
   },
 ];

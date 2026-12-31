@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -77,16 +78,85 @@ def kill_switch(req: KillSwitchReq, who: str = Depends(require_admin)):
 
 class LimitsReq(BaseModel):
     overrides: Dict[str, Any]
+    reason: str = Field(..., min_length=3, max_length=500)
 
 
 @router.put("/risk-limits")
 def put_limits(req: LimitsReq, who: str = Depends(require_admin)):
     with connect() as conn:
         try:
-            limits = controls.save_limits(conn, req.overrides, who)
+            limits = controls.save_limits(conn, req.overrides, who, reason=req.reason)
         except (ValueError, TypeError) as e:
             raise HTTPException(400, str(e))
     return {"risk_limits": limits.to_dict(), "changed_by": who}
+
+
+@router.get("/backups")
+def backup_status():
+    """Last backups, the weekly restore test and what is wrong with them."""
+    from agent.trading import backups
+
+    with connect() as conn:
+        return backups.status(conn)
+
+
+@router.get("/settings")
+def get_settings() -> List[Dict[str, Any]]:
+    """The owner's decisions: value, default, who changed it, when and why."""
+    with connect() as conn:
+        return [{"name": n, **_jsonable(v)} for n, v in controls.get_settings(conn).items()]
+
+
+class SettingReq(BaseModel):
+    value: Any
+    reason: str = Field(..., max_length=500)
+
+
+@router.put("/settings/{name}")
+def put_setting(name: str, req: SettingReq, x_admin_key: Optional[str] = Header(default=None)):
+    """Change one decision. Attempts without an admin key are refused and recorded."""
+    try:
+        who, denied = require_admin(x_admin_key), None
+    except HTTPException as exc:
+        who, denied = "no admin key", exc
+    with connect() as conn:  # commits the refusal as well
+        refused = controls.set_setting(conn, name, req.value, who, req.reason)
+    if denied:
+        raise denied
+    if refused:
+        raise HTTPException(400, refused)
+    return {"name": name, "value": req.value, "changed_by": who}
+
+
+@router.get("/positions/extremes")
+def position_extremes():
+    """Per underlying: shares held after a very large rise or fall, the loss at expiry at
+    -50% and +100%, and its option contracts by expiry and strike."""
+    from agent.trading import expiry, market
+
+    now = time.time()
+    with connect() as conn:
+        held = [h for h in gate.snapshot(conn, now).holdings if h.quantity and h.instrument.asset_class != "event"]
+    options = [h for h in held if h.instrument.option]
+    quotes = expiry.quotes_for([h.instrument for h in held])
+    rows = []
+    for h in options:
+        o = h.instrument.option
+        n, q, vol = market.sessions_until(o.expiry, now), quotes.get(o.underlying), market.daily_vol(o.underlying, now)
+        sd = ((o.strike / ((q.bid + q.ask) / 2) - 1) / (vol * n**0.5)) if q and vol and n > 0 else None
+        rows.append({"symbol": h.instrument.symbol, "underlying": o.underlying, "expiry": o.expiry.isoformat(),
+                     "sessions": n, "strike": o.strike, "right": o.right, "contracts": h.quantity,
+                     "strike_in_sd": sd})
+    return {"underlyings": gateway.extremes(held, quotes), "options": rows}
+
+
+@router.get("/expiry")
+def expiry_report():
+    """Short options in their last week, proposals to close, and expired options not settled yet."""
+    from agent.trading import expiry
+
+    with connect() as conn:
+        return expiry.report(conn)
 
 
 class AutonomyReq(BaseModel):
@@ -190,6 +260,23 @@ class SettleReq(BaseModel):
     reason: str = Field(min_length=3, max_length=200)
 
 
+class CapitalReq(BaseModel):
+    amount: float = Field(description="above 0: money put in; below 0: money taken out")
+    reason: str = Field(min_length=3, max_length=200)
+
+
+@router.post("/capital")
+def move_capital(req: CapitalReq, who: str = Depends(require_admin)):
+    """Record a deposit or withdrawal, so that it is not read as a profit or a loss."""
+    from agent.trading import external
+
+    with connect() as conn:
+        try:
+            return external.move_capital(conn, req.amount, who, req.reason)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+
+
 @router.post("/positions/settle")
 def settle_position(req: SettleReq, who: str = Depends(require_admin)):
     """Close a position at its settlement price: an option expiry, an event contract
@@ -266,4 +353,4 @@ def calibration():
     from agent.agency import store
 
     with connect() as conn:
-        return {"report": store.calibration_report(conn), "buckets": store.calibration_buckets(conn)}
+        return {"report": store.calibration_report(conn)}

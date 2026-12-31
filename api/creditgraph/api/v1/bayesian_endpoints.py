@@ -35,7 +35,10 @@ class PosteriorRequest(BaseModel):
 async def update_evidence(req: UpdateEvidenceRequest) -> dict:
     """Update posterior PD given new evidence items."""
     evidence_list = [e.model_dump() for e in req.evidence]
-    return bayesian.update_with_evidence(req.prior_pd, evidence_list)
+    try:
+        return bayesian.update_with_evidence(req.prior_pd, evidence_list)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @bayesian_router.post("/posterior", response_model=dict)

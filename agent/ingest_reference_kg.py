@@ -15,6 +15,7 @@ from pathlib import Path
 import requests
 from loguru import logger
 
+from common.connectors import embed, env
 from common.graph import get_db
 
 REF_DIR = Path(os.getenv("REF_DIR", "REF"))
@@ -152,29 +153,6 @@ def parse_book(text, book_id):
     return _split_hull(text)
 
 
-def _embed(texts):
-    key = os.getenv("EMBEDDING_API_KEY", "").strip()
-    if not key or not texts:
-        return None
-    url = os.getenv("EMBEDDING_BASE_URL", "https://api.jina.ai/v1").rstrip("/") + "/embeddings"
-    model = os.getenv("EMBEDDING_MODEL", "jina-embeddings-v3")
-    batch = int(os.getenv("EMBEDDING_BATCH_SIZE", "16"))
-    dim = int(os.getenv("EMBEDDING_DIM", "1024"))
-    out = []
-    try:
-        for i in range(0, len(texts), batch):
-            chunk = texts[i : i + batch]
-            r = requests.post(url, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                              json={"model": model, "input": chunk}, timeout=120)
-            r.raise_for_status()
-            items = r.json()["data"]
-            out.extend([it["embedding"][:dim] for it in sorted(items, key=lambda x: x["index"])])
-        return out
-    except Exception as e:
-        logger.warning(f"embedding failed ({e}) — continuing with fulltext-only graph retrieval")
-        return None
-
-
 def _ensure_indexes(db):
     try:
         db.execute_and_fetch(
@@ -188,9 +166,9 @@ def _ensure_indexes(db):
         )
     except Exception as e:
         logger.warning(f"fulltext index (concept) note: {e}")
-    if os.getenv("EMBEDDING_API_KEY", "").strip():
+    if env("EMBEDDING_API_KEY"):
         try:
-            dim = int(os.getenv("EMBEDDING_DIM", "1024"))
+            dim = int(env("EMBEDDING_DIM", "1024"))
             db.execute_and_fetch(
                 "CREATE VECTOR INDEX ref_section_vector IF NOT EXISTS FOR (n:Section) ON (n.embedding) "
                 f"OPTIONS {{indexConfig: {{`vector.dimensions`: {dim}, `vector.similarity_function`: 'cosine'}}}}"
@@ -200,7 +178,7 @@ def _ensure_indexes(db):
 
 
 def ingest():
-    db = get_db()
+    db = get_db(write=True)
     summary = {"sections": 0, "concepts": 0, "book_edges": 0, "embedded": 0}
     concepts = {r["name"] for r in db.execute_and_fetch("MATCH (c:Concept) RETURN c.name AS name")}
     logger.info(f"loaded {len(concepts)} existing concepts for COVERS matching")
@@ -224,7 +202,7 @@ def ingest():
             logger.warning(f"Book node {book_id} not found in graph — skipping")
             continue
         bodies = [s.body for s in sections]
-        vecs = _embed(bodies) if os.getenv("EMBEDDING_API_KEY", "").strip() else None
+        vecs = embed(bodies)
         for idx, sec in enumerate(sections):
             props = {"id": f"{book_id}::{sec.section_id}", "book": book_id, "chapter": sec.chapter,
                      "title": sec.title, "body": sec.body, "seq": idx, "source": str(path)}

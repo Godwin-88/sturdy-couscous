@@ -12,7 +12,7 @@ concurrency:
 env:
   # Rust quant_engine commit. Keep identical to QUANT_ENGINE_REF in api/Dockerfile
   # and agent/Dockerfile (tests/test_quant_engine_pin.py enforces it).
-  QUANT_ENGINE_REF: b8bd429658cf31c0a0b5c5930fa478b8283eee9b  # quant_engine 0.2.0 + tier 1 (costs, breakers, packages, event contracts)
+  QUANT_ENGINE_REF: d1853ad4dd9d113716f6416420f9702617afd73e  # quant_engine 0.2.0 + plan steps 1-4 (evidence, tails, hedging, gate context)
 
 jobs:
   test:
@@ -27,7 +27,17 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s
           --health-timeout 5s --health-retries 20
+      neo4j:   # throwaway: the graph safety tests wipe it
+        image: neo4j:5-community
+        env:
+          NEO4J_AUTH: neo4j/testpassword
+        ports: ["7687:7687"]
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p testpassword 'RETURN 1'" --health-interval 10s
+          --health-timeout 10s --health-retries 20
     env:
+      TEST_NEO4J_PORT: "7687"
+      REQUIRE_NEO4J_TESTS: "1"
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
       PGPASSWORD: postgres
       REQUIRE_POSTGRES_TESTS: "1"   # a missing database fails the run instead of skipping
@@ -67,3 +77,9 @@ jobs:
       - name: Tests (trading core on Postgres + hermetic suite)
         run: |
           python -m pytest tests -q -W ignore
+
+      - name: Backups and restore (in the production Postgres image)
+        run: |
+          docker run --rm --init -v "$PWD:/repo:ro" postgres:16-alpine sh -c \
+            "apk add -q --no-cache python3 py3-pytest && gosu postgres env PYTHONDONTWRITEBYTECODE=1 REQUIRE_PG_SERVER_TESTS=1 \
+             python3 -m pytest /repo/tests/test_backup_restore.py -q -p no:cacheprovider --noconftest"

@@ -71,12 +71,55 @@ def test_short_option_negates_greeks():
     assert g["greeks"]["gamma"] == pytest.approx(-1.0)
 
 
-def test_hedge_shares_math_and_band():
-    ha = _agent_with_greeks(delta=0.5, gamma=0.01)
+def test_hedge_is_in_shares_not_divided_by_the_price():
+    """Regression: the hedge was -delta / price, so 150 shares of delta became 0.2 shares.
+    Hull 8e p. 381: the hedge of an option position is -delta units of the underlying."""
+    st = _run(_agent_with_greeks(delta=0.5, gamma=0.01).hedge_state("SPY"))
+    assert st["hedge_shares"] == pytest.approx(-150.0)
+    assert st["proposal"] == {"symbol": "SPY", "side": "sell", "qty": 150}
+    short = [{"symbol": "SPY260904C00770000", "qty": -10, "avg_entry_price": 3.0, "current_price": 2.5,
+              "market_value": -2500.0}]
+    st = _run(_agent_with_greeks(delta=0.5, positions=short).hedge_state("SPY"))
+    assert st["proposal"] == {"symbol": "SPY", "side": "buy", "qty": 500}
+    small = [dict(short[0], qty=-1)]
+    st = _run(_agent_with_greeks(delta=0.1, positions=small).hedge_state("SPY"))
+    assert st["needs_rebalance"] is False and st["proposal"] is None  # 10 shares: inside the band
+
+
+def test_a_name_is_never_hedged_with_another():
+    xlf = [{"symbol": "XLF", "qty": 100, "avg_entry_price": 50.0, "current_price": 50.0, "market_value": 5000.0}]
+    st = _run(_agent_with_greeks(delta=0.5, positions=xlf).hedge_state("SPY"))
+    assert st["proposals"] == [] and st["needs_rebalance"] is False
+    both = xlf + [{"symbol": "QQQ260904C00600000", "qty": 5, "avg_entry_price": 3.0, "current_price": 2.5,
+                   "market_value": 1250.0}]
+    st = _run(_agent_with_greeks(delta=0.5, positions=both).hedge_state("SPY"))
+    assert st["proposal"] is None and st["proposals"] == [{"symbol": "QQQ", "side": "sell", "qty": 250}]
+
+
+def test_unknown_delta_gives_no_hedge():
+    ha = _agent_with_greeks(delta=0.5, positions=[{"symbol": "SPY260904C00770000", "qty": 5, "avg_entry_price": 3.0,
+                                                   "current_price": 2.5, "market_value": 1250.0}])
+
+    class Broken:
+        def get_snapshot(self, symbol):
+            raise RuntimeError("feed down")
+
+    hmod.options_provider = Broken()
     st = _run(ha.hedge_state("SPY"))
-    assert st["hedge_shares"] == pytest.approx(-0.20, abs=1e-2)
-    assert st["needs_rebalance"] is False
-    assert st["proposal"] is None
+    assert st["proposal"] is None and st["hedges"][0]["net_delta"] is None
+
+
+def test_hedges_are_limit_orders(monkeypatch):
+    from agent.trading import quotes
+    from agent.trading.quant import gateway
+
+    monkeypatch.setattr(quotes, "alpaca_quotes", lambda need: {"SPY": gateway.Quote(100.0, 100.2, ts=0)})
+    ha = HedgeAgent()
+    assert ha._limit_price("SPY", "buy", 5.0) == 100.1          # long gamma waits at the midpoint
+    assert ha._limit_price("SPY", "buy", -5.0) == 100.3         # short gamma crosses, at most 10 bp through
+    assert ha._limit_price("SPY", "sell", None) == 99.9
+    monkeypatch.setattr(quotes, "alpaca_quotes", lambda need: {})
+    assert ha._limit_price("SPY", "buy", 5.0) is None
 
 
 def test_hedge_triggers_on_big_delta():

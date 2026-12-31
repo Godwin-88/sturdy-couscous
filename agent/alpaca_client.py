@@ -20,6 +20,7 @@ try:
 except ImportError:
     _ALPACA_AVAILABLE = False
 
+from common.connectors import alpaca_keys
 from loguru import logger
 
 
@@ -49,16 +50,20 @@ class AlpacaOrderResult:
 
 class AlpacaClient:
     def __init__(self):
-        self.key_id = os.getenv("ALPACA_API_KEY_ID", "")
-        self.secret_key = os.getenv("ALPACA_API_SECRET_KEY", "")
-        self.base_url = os.getenv("ALPACA_BASE_URL", "https://paper-api.alpaca.markets")
+        self.key_id = self.secret_key = ""
+        self.base_url = "https://paper-api.alpaca.markets"
         self.data_url = os.getenv("ALPACA_DATA_URL", "https://data.alpaca.markets")
-        self.paper = self.base_url.startswith("https://paper-api")
+        self.paper = True
         self._client = None
         self._data_client = None
+        self._refresh()
+
+    def _refresh(self) -> None:
+        alpaca_keys.refresh(self, "_client", "_data_client")
 
     @property
     def client(self):
+        self._refresh()
         if not self._client and _ALPACA_AVAILABLE and self.key_id:
             self._client = TradingClient(
                 api_key=self.key_id,
@@ -70,6 +75,7 @@ class AlpacaClient:
 
     @property
     def data_client(self):
+        self._refresh()
         if not self._data_client and _ALPACA_AVAILABLE and self.key_id:
             self._data_client = StockHistoricalDataClient(
                 api_key=self.key_id,
@@ -78,25 +84,8 @@ class AlpacaClient:
         return self._data_client
 
     def is_configured(self) -> bool:
+        self._refresh()
         return bool(self.key_id and self.secret_key and _ALPACA_AVAILABLE)
-
-    def configure(self, key_id: str, secret_key: str, base_url: str | None = None,
-                  paper: bool | None = None) -> None:
-        """Swap the active credentials at runtime (per-user settings vault).
-
-        Invalidates cached trading/data clients so the next call uses the new
-        account without a process restart.
-        """
-        self.key_id = key_id or ""
-        self.secret_key = secret_key or ""
-        if base_url:
-            self.base_url = base_url
-        if paper is not None:
-            self.paper = paper
-        else:
-            self.paper = self.base_url.startswith("https://paper-api")
-        self._client = None
-        self._data_client = None
 
     # ── Order submission ──────────────────────────────────────────────────────
     # The public place_* methods send every order through the trading gate
@@ -151,6 +140,14 @@ class AlpacaClient:
                       "status": l.status.value if getattr(l, "status", None) else None}
                      for l in (getattr(o, "legs", None) or [])],
         }
+
+    async def cancel_by_client_id(self, client_order_id: str) -> None:
+        """Ask Alpaca to cancel an order; one that just finished is not an error."""
+        o = self.client.get_order_by_client_id(client_order_id)
+        try:
+            self.client.cancel_order_by_id(o.id)
+        except Exception as e:
+            logger.info(f"cancel {client_order_id}: {e}")
 
     async def _submit_equity(self, symbol: str, side: str, qty: float,
                              order_type: str = "market", limit_price: float | None = None,

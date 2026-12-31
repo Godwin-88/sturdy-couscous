@@ -36,7 +36,9 @@ def get_positions():
             cur.execute("""
                 SELECT ticker, direction, quantity, avg_entry_price,
                        current_price,
-                       quantity * (current_price - avg_entry_price) AS unrealised_pnl,
+                       quantity * (current_price - avg_entry_price)
+                         * CASE WHEN direction = 'buy' THEN 1 ELSE -1 END
+                         * CASE WHEN asset_class = 'option' THEN 100 ELSE 1 END AS unrealised_pnl,
                        status, opened_at
                 FROM positions WHERE status = 'open'
                 ORDER BY opened_at DESC

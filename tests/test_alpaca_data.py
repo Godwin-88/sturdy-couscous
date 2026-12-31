@@ -80,3 +80,20 @@ def test_get_close_series_falls_back_gracefully(provider, monkeypatch):
     monkeypatch.setattr(provider, "_fetch_yfinance", lambda symbol, days: pd.DataFrame())
     result = provider.get_ohlcv("SPY", days=30)
     assert isinstance(result, pd.DataFrame) and result.empty
+
+
+@pytest.mark.parametrize("multiindex", [True, False])
+def test_yfinance_fallback_keeps_ohlcv_names(provider, monkeypatch, multiindex):
+    """yfinance >= 0.2.51 returns (field, ticker) columns even for one ticker."""
+    import yfinance as yf
+
+    fields = ["Close", "High", "Low", "Open", "Volume"]
+    cols = pd.MultiIndex.from_product([fields, ["SPY"]]) if multiindex else fields
+    frame = pd.DataFrame([[10.0, 11.0, 9.0, 9.5, 100.0], [12.0, 13.0, 11.0, 11.5, 200.0]],
+                         index=pd.date_range("2026-01-05", periods=2), columns=cols)
+    monkeypatch.setattr(yf, "download", lambda *a, **k: frame.copy())
+
+    for df in (provider._fetch_yfinance("SPY", 5),
+               provider._fetch_yfinance_range("SPY", "2026-01-05", "2026-01-07")):
+        assert set(df.columns) == set(fields)
+        assert df["Close"].tolist() == [10.0, 12.0]

@@ -11,6 +11,7 @@ import json
 
 import redis
 from fastapi import APIRouter, HTTPException
+from common.connectors import flag
 from loguru import logger
 
 router = APIRouter(prefix="/defi", tags=["DeFi"])
@@ -99,7 +100,7 @@ def status():
     except Exception:
         s = {}
     return {
-        "enabled": os.getenv("DEFI_ENABLED", "0").lower() in ("1", "true", "yes"),
+        "enabled": flag("DEFI_ENABLED"),
         "mode": os.getenv("DREAMDEX_TRADING_MODE", "paper"),
         "venue": "sepolia-evm + somnia-relay",
         "relay_reachable": bool(s.get("reachable", False)),

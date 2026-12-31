@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd
+from common.connectors import alpaca_keys, env
 from loguru import logger
 
 try:
@@ -41,6 +42,17 @@ EQUITY_SYMBOLS = {"SPY", "QQQ", "XLF", "XLE", "GLD", "TLT", "HYG", "IWM",
                   "ITA", "JPM", "BAC", "GS", "MS", "C"}
 
 DATA_CACHE_TTL_SECONDS = float(os.getenv("ALPACA_DATA_CACHE_TTL", 240))
+
+
+def _flatten_yf_columns(df):
+    """Single-ticker yf.download frame -> plain OHLCV column names.
+
+    yfinance >= 0.2.51 returns (field, ticker) MultiIndex columns even for one
+    ticker; older versions return plain names.
+    """
+    names = [str(c[0] if isinstance(c, tuple) else c) for c in df.columns]
+    df.columns = [n[0].upper() + n[1:] for n in names]
+    return df
 
 
 def _normalize_index(df):
@@ -65,14 +77,18 @@ def realized_vix_proxy(spy_close, mult=None):
 
 class AlpacaDataProvider:
     def __init__(self):
-        self.key_id = os.getenv("ALPACA_API_KEY_ID", "")
-        self.secret_key = os.getenv("ALPACA_API_SECRET_KEY", "")
+        self.key_id = self.secret_key = ""
         self.data_url = os.getenv("ALPACA_DATA_URL", "https://data.alpaca.markets")
         self._stock_client = None
         self._crypto_client = None
         self._cache = {}
+        self._refresh()
+
+    def _refresh(self):
+        alpaca_keys.refresh(self, "_stock_client", "_crypto_client")
 
     def is_configured(self):
+        self._refresh()
         # Treat placeholder "your_..." values as NOT configured so the demo
         # (and any env without real keys) never makes bogus 401 round-trips.
         if self.key_id.startswith("your_") or self.secret_key.startswith("your_"):
@@ -81,21 +97,21 @@ class AlpacaDataProvider:
 
     def is_enabled(self):
         return self.is_configured() and (
-            os.getenv("ALPACA_MARKET_DATA", "0").lower() in ("1", "true", "yes"))
+            env("ALPACA_MARKET_DATA", "0").lower() in ("1", "true", "yes"))
 
     def source_name(self):
         return "alpaca" if self.is_enabled() else "yfinance"
 
     @property
     def stock_client(self):
-        if self._stock_client is None and self.is_configured():
+        if self.is_configured() and self._stock_client is None:
             self._stock_client = StockHistoricalDataClient(
                 api_key=self.key_id, secret_key=self.secret_key)
         return self._stock_client
 
     @property
     def crypto_client(self):
-        if self._crypto_client is None and self.is_configured():
+        if self.is_configured() and self._crypto_client is None:
             self._crypto_client = CryptoHistoricalDataClient(
                 api_key=self.key_id, secret_key=self.secret_key)
         return self._crypto_client
@@ -220,16 +236,7 @@ class AlpacaDataProvider:
                              progress=False, auto_adjust=True)
             if df is None or df.empty or len(df) < 2:
                 return pd.DataFrame()
-            # yf.download with auto_adjust=True returns MultiIndex columns
-            # (("Close","SPY"),...); flatten to the simple OHLCV names the
-            # analytics pipeline expects (pandas 2.x drops the last level via
-            # get_level_values selectively, older versions need the fallback).
-            if isinstance(df.columns, pd.MultiIndex):
-                if df.columns.nlevels >= 2 and df.columns.get_level_values(1).nunique() == 1:
-                    df.columns = df.columns.get_level_values(0)
-                else:
-                    df.columns = [str(c[0]) for c in df.columns]
-            df.columns = [str(c)[0].upper() + str(c)[1:] for c in df.columns]
+            df = _flatten_yf_columns(df)
             df = df.loc[:, [c for c in ("Open", "High", "Low", "Close", "Volume") if c in df.columns]].dropna()
             return _normalize_index(df)
         except Exception as e:
@@ -274,7 +281,7 @@ class AlpacaDataProvider:
             df = yf.download(symbol, start=start, end=end, progress=False, auto_adjust=True)
             if df is None or df.empty or len(df) < 2:
                 return pd.DataFrame()
-            df.columns = [str(c)[0].upper() + str(c)[1:] for c in df.columns]
+            df = _flatten_yf_columns(df)
             return _normalize_index(df)
         except Exception as e:
             logger.debug(f"yfinance fallback failed for {symbol}: {e}")

@@ -2,7 +2,7 @@
 # Keep QUANT_ENGINE_REF identical in api/Dockerfile, agent/Dockerfile and
 # .github/workflows/ci.yml (tests/test_quant_engine_pin.py enforces it).
 FROM python:3.11-slim AS engine
-ARG QUANT_ENGINE_REF=b8bd429658cf31c0a0b5c5930fa478b8283eee9b
+ARG QUANT_ENGINE_REF=d1853ad4dd9d113716f6416420f9702617afd73e
 RUN apt-get update && apt-get install -y --no-install-recommends curl git build-essential && \
     rm -rf /var/lib/apt/lists/* && \
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
@@ -19,8 +19,14 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends gcc curl && \
     rm -rf /var/lib/apt/lists/*
 
+# Slow or flaky links: wait longer, retry, and resume a download that stalls midway
+# (needs pip >= 25.1). The cache mount keeps finished wheels when a build fails, so
+# the next run continues instead of starting over; it is not part of the image.
+ENV PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10 PIP_RESUME_RETRIES=20
+RUN --mount=type=cache,target=/root/.cache/pip pip install "pip>=25.1,<27"
+
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
 COPY --from=engine /wheels /wheels
 RUN pip install --no-cache-dir /wheels/quant_engine-*.whl && rm -rf /wheels
 

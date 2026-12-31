@@ -45,6 +45,7 @@ from hedge_agent import HedgeAgent
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
+from common.graph import get_db
 from common.schema_validator import validate_signal
 from jsonschema import ValidationError as SchemaValidationError
 from common.versioning import validate_schema_version
@@ -104,8 +105,11 @@ class Orchestrator:
         self._last_news: dict = {}   # NewsAgent runs every NEWS_EVERY ticks; reuse between runs
 
     async def _get_portfolio_state(self) -> dict:
-        """Read portfolio state from PostgreSQL (simplified, no RiskAgent dependency)."""
+        """Open positions and net worth at the last marks."""
         try:
+            from risk_agent import _marks
+
+            marks = _marks()
             import psycopg2
             conn_str = (
                 f"host={os.getenv('POSTGRES_HOST', 'postgres')} "
@@ -114,29 +118,7 @@ class Orchestrator:
                 f"password={os.getenv('POSTGRES_PASSWORD', '')}"
             )
             with psycopg2.connect(conn_str) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("""
-                        SELECT ticker, direction, quantity, avg_entry_price,
-                               current_price, (quantity * current_price) AS notional
-                        FROM positions WHERE status = 'open'
-                    """)
-                    rows = cur.fetchall()
-                    cols = ["ticker", "direction", "quantity",
-                            "avg_entry_price", "current_price", "notional"]
-                    positions = {r[0]: dict(zip(cols, r)) for r in rows}
-                    total_notional = sum(p["notional"] for p in positions.values())
-
-                    cur.execute("SELECT cash_balance FROM portfolio_state ORDER BY id DESC LIMIT 1")
-                    row = cur.fetchone()
-                    cash = row[0] if row else float(os.getenv("INITIAL_CAPITAL_USD", 10000))
-
-                    nav = cash + total_notional
-                    pnl = sum(
-                        p["quantity"] * (p["current_price"] - p["avg_entry_price"])
-                        * (1 if p["direction"] == "buy" else -1)
-                        for p in positions.values()
-                    )
-                    return {"nav": nav, "cash": cash, "positions": positions, "unrealised_pnl_usd": pnl}
+                return marks.portfolio(conn)
         except Exception as e:
             logger.error(f"Portfolio state error: {e}")
             nav = float(os.getenv("INITIAL_CAPITAL_USD", 10000))
@@ -149,6 +131,10 @@ class Orchestrator:
         audit = {"timestamp": datetime.utcnow().isoformat(), "steps": [], "tick": self._tick}
         cycle_id = "unassigned"
         signals: list[dict] = []
+
+        # ── Step 0: What the book is worth now, and the loss limits ───────────
+        # Before anything can fail or be decided: a loss counts even when nothing trades.
+        await self._mark_and_check(audit)
 
         try:
             # ── Step 1: Regime classification ─────────────────────────────────
@@ -325,15 +311,11 @@ class Orchestrator:
             try:
                 synced = await self.execution_agent.sync_open_orders()
                 recon = await self.execution_agent.reconcile()
-                # Kill switches: a portfolio breaker latches the kill switch; a
-                # strategy losing money after costs (Bonferroni t-test) is demoted.
-                audit["breakers"] = self._run_breakers()
                 if recon is not None:
                     audit["reconciliation"] = {"ok": recon["ok"], "breaks": len(recon["breaks"]),
                                                "halted": recon["halted"]}
                 executed = await self.execution_agent.run(
                     orders=approved_orders, cycle_id=cycle_id,
-                    returns_history=risk_agent.last_returns_history,
                 ) if approved_orders else []
                 audit["executed"] = executed
                 audit["steps"].append({"agent": "ExecutionAgent", "status": "ok",
@@ -355,7 +337,7 @@ class Orchestrator:
                 audit["hedge"] = {
                     "regime": hedge_state.get("regime"),
                     "needs_rebalance": hedge_state.get("needs_rebalance"),
-                    "proposal": hedge_state.get("proposal"),
+                    "proposals": hedge_state.get("proposals"),
                     "greeks": hedge_state.get("greeks"),
                     "tail_sleeve": hedge_state.get("tail_sleeve"),
                     "net_premium_usd": option_pnl.get("net_premium_usd"),
@@ -381,9 +363,11 @@ class Orchestrator:
             pnl       = portfolio.get("unrealised_pnl_usd", 0.0)
             PNL_GAUGE.set(pnl)
 
-            if portfolio["nav"] > self.portfolio_peak:
-                self.portfolio_peak = portfolio["nav"]
-            drawdown = (self.portfolio_peak - portfolio["nav"]) / max(self.portfolio_peak, 1)
+            # The breaker's own figures: the high-water mark survives a restart, and a deposit
+            # or withdrawal is neither a gain nor a loss.
+            book = (audit.get("breakers") or {}).get("portfolio") or {}
+            self.portfolio_peak = book.get("peak") or 0.0
+            drawdown = book.get("drawdown") or 0.0
             DRAWDOWN_GAUGE.set(drawdown)
 
             if drawdown > MAX_DRAWDOWN and not self.halted:
@@ -502,7 +486,31 @@ class Orchestrator:
         logger.info(f"MacroOverlay: {max_reduction:.0%} size reduction")
         return out
 
-    def _run_breakers(self) -> dict:
+    async def _mark_and_check(self, audit: dict) -> None:
+        """Book waiting fills, price the holdings, then the kill switches: the portfolio breaker
+        latches the kill switch, and a strategy losing money after costs is demoted."""
+        try:
+            await self.execution_agent.sync_open_orders()
+        except Exception as exc:
+            logger.error(f"fills not synced before the valuation: {exc}")
+        try:
+            valuation = await self.execution_agent.mark_book()
+        except Exception as exc:
+            logger.exception(f"the book could not be valued: {exc}")
+            valuation = {"equity": None, "unknown": f"valuation failed: {exc}"}
+        audit["valuation"] = {k: valuation.get(k) for k in ("equity", "unknown")}
+        audit["breakers"] = self._run_breakers(valuation)
+        try:
+            from trading import backups
+            from trading.db import connect
+
+            with connect() as conn:
+                audit["backups"] = backups.check(conn)
+        except Exception as exc:
+            logger.critical(f"the backups could not be checked: {exc}")
+            audit["backups"] = {"error": str(exc)}
+
+    def _run_breakers(self, valuation: dict | None = None) -> dict:
         try:
             from agent.trading import monitor
             from agent.trading.db import connect
@@ -513,7 +521,7 @@ class Orchestrator:
             from trading.db import connect
         try:
             with connect() as conn:
-                return monitor.run(conn)
+                return monitor.run(conn, valuation)
         except Exception as exc:
             # The breakers could not run: say so loudly. Orders still pass the
             # gate, which checks drawdown and daily loss itself.
@@ -574,24 +582,24 @@ class Orchestrator:
         news = (self._last_news or {}).get("ticker_sentiment") or {}
         sources = {s["strategy"] for s in signals if s.get("strategy")} | {"news_sentiment"}
         with connect() as conn:
-            resolved = store.resolve_due(conn, now, price)
-            states = store.skill_states(conn, sources, regime)
-            buckets = store.calibration_buckets(conn)
+            store.adopt_legacy(conn)
+            resolved = store.resolve_due(conn, now, lambda tk: provider.get_close_series(tk, days=400))
+            evidence = store.evidence(conn, sources, regime, now)
             statuses = store.statuses(conn)
         ensemble = combiner.build_ensemble(
-            signals, regime, skill_states=states, calibration_buckets=buckets, statuses=statuses,
+            signals, regime, evidence=evidence, statuses=statuses,
             mode=TRADING_MODE, news_sentiment=news, regime_confidence=regime_result.get("confidence"),
         )
         raw = [(c["source"], e["ticker"], c["score"]) for e in ensemble for c in e["components"]]
         with connect() as conn:
             recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, price, cost=cost)
-        skills = {src: combiner.skill_for(src, regime, states) for src in sources}
-        kg_written = feedback.write_skills(self.regime_agent.db, regime, skills, now.isoformat())
+        skills = {src: combiner.skill_for(evidence[src]) for src in sources}
+        kg_written = feedback.write_skills(get_db(write=True), regime, skills, now.isoformat())
         for e in ensemble:
             logger.info(f"Ensemble {e['ticker']}: {e['rationale']}")
         return ensemble, {"tickers": len(tickers), "ensemble": len(ensemble), "resolved": resolved,
                           "recorded": recorded, "kg_skills_written": kg_written,
-                          "calibration_evidence": sum(b["n"] for b in buckets)}
+                          "proven_sources": sorted(s for s, sk in skills.items() if sk["weight"] > 0)}
 
     # ── Background cycles ──────────────────────────────────────────────────────
 

@@ -55,8 +55,14 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-graphalpha}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
       POSTGRES_DB: ${POSTGRES_DB:-graphalpha}
+    # Every finished piece of the change log is archived, at least every 5 minutes (plan PAR1).
+    command: >-
+      postgres -c wal_level=replica -c archive_mode=on -c archive_timeout=300
+      -c "archive_command=sh /backup-scripts/archive.sh %p %f"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ${BACKUP_DIR:-${HOME}/graphalpha-backups}:/backup
+      - ./infra/postgres/backup:/backup-scripts:ro
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
       - ./infra/postgres/migrations:/docker-entrypoint-initdb.d/migrations:ro
     ports:
@@ -66,6 +72,27 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # ── Backups: nightly, with a restore test every week (docs/runbook_backups.md) ──
+  postgres-backup:
+    image: postgres:16-alpine
+    container_name: graphalpha-postgres-backup
+    network_mode: "service:postgres"   # the server accepts replication only from its own address
+    environment:
+      PGUSER: ${POSTGRES_USER:-graphalpha}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      PGDATABASE: ${POSTGRES_DB:-graphalpha}
+      BACKUP_HOUR: ${BACKUP_HOUR:-02}
+    entrypoint: ["sh", "-c", "mkdir -p /backup && chown postgres:postgres /backup && chmod 700 /backup && exec gosu postgres sh /backup-scripts/backup.sh \"$$@\"", "backup"]
+    command: ["loop"]
+    init: true
+    volumes:
+      - ${BACKUP_DIR:-${HOME}/graphalpha-backups}:/backup
+      - ./infra/postgres/backup:/backup-scripts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
 
   # ── Inter-agent message queue ─────────────────────────────────────────────────
   redis:
@@ -89,6 +116,7 @@ services:
       dockerfile: Dockerfile
     container_name: graphalpha-api
     env_file: .env
+    extra_hosts: ["host.docker.internal:host-gateway"]   # a local AI model (Ollama)
     environment:
       # In-container the relay is reachable by compose service name, not localhost.
       - DREAMDEX_RELAY_URL=http://somnia-relay:8450
@@ -119,6 +147,7 @@ services:
       dockerfile: Dockerfile
     container_name: graphalpha-agent
     env_file: .env
+    extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       # In-container the relay is reachable by compose service name, not localhost.
       - DREAMDEX_RELAY_URL=http://somnia-relay:8450
@@ -219,6 +248,11 @@ services:
       context: ./dreamdex
       dockerfile: Dockerfile
     container_name: graphalpha-somnia-relay
+    # Settings page first, .env otherwise; restarted when the settings change.
+    command: ["node", "/boot/boot.mjs", "dreamdex", "dist/index.js"]
+    volumes:
+      - ./infra/relay:/boot:ro
+    restart: unless-stopped
     env_file:
       - .env
     environment:
@@ -237,6 +271,11 @@ services:
     build:
       context: ./creditgraph/attestation-service
     container_name: graphalpha-attestation
+    # Settings page first, .env otherwise; restarted when the settings change.
+    command: ["node", "/boot/boot.mjs", "creditgraph", "dist/index.js"]
+    volumes:
+      - ./infra/relay:/boot:ro
+    restart: unless-stopped
     env_file:
       - .env
     environment:
@@ -251,6 +290,11 @@ services:
     build:
       context: ./creditgraph/execution-service
     container_name: graphalpha-execution
+    # Settings page first, .env otherwise; restarted when the settings change.
+    command: ["node", "/boot/boot.mjs", "creditgraph", "dist/index.js"]
+    volumes:
+      - ./infra/relay:/boot:ro
+    restart: unless-stopped
     env_file:
       - .env
     environment:
@@ -265,6 +309,11 @@ services:
     build:
       context: ./web3
     container_name: graphalpha-web3-relay
+    # Settings page first, .env otherwise; restarted when the settings change.
+    command: ["node", "/boot/boot.mjs", "web3", "dist/index.js"]
+    volumes:
+      - ./infra/relay:/boot:ro
+    restart: unless-stopped
     env_file:
       - .env
     environment:

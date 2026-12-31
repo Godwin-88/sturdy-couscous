@@ -20,11 +20,9 @@ import feedparser
 import httpx
 import numpy as np
 from common.graph import get_db
+from common.connectors import llm
 from loguru import logger
 
-LLM_URL = os.getenv("GROQ_BASE_URL", os.getenv("FEATHERLESS_BASE_URL", "https://api.groq.com/openai/v1"))
-LLM_KEY = os.getenv("GROQ_API_KEY", os.getenv("FEATHERLESS_API_KEY", ""))
-LLM_MODEL = os.getenv("GROQ_MODEL", os.getenv("FEATHERLESS_MODEL", "llama-3.3-70b-versatile"))
 
 # ── RSS feed registry ─────────────────────────────────────────────────────────
 RSS_FEEDS = {
@@ -95,7 +93,7 @@ def _article_id(url: str, title: str) -> str:
 
 class NewsAgent:
     def __init__(self):
-        self.db = get_db()
+        self.db = get_db(write=True)
 
     async def run(self, max_articles: int = 40) -> dict[str, Any]:
         """
@@ -107,10 +105,10 @@ class NewsAgent:
             return {"ticker_sentiment": {}, "concept_sentiment": {}, "articles": 0}
 
         # Optional: enrich with LLM for top 5 articles
-        if LLM_KEY and articles:
+        if (ai := llm.active()) and articles:
             top = sorted(articles, key=lambda a: abs(a["score"]), reverse=True)[:5]
             for art in top:
-                art["llm_score"] = await self._llm_score(art["title"] + " " + art.get("summary", ""))
+                art["llm_score"] = await self._llm_score(ai, art["title"] + " " + art.get("summary", ""))
 
         # Persist to KG
         nodes_written = self._write_to_kg(articles)
@@ -198,70 +196,49 @@ class NewsAgent:
 
     # ── LLM enrichment ────────────────────────────────────────────────────────
 
-    async def _llm_score(self, text: str) -> float:
+    async def _llm_score(self, ai: llm.Model, text: str) -> float:
         prompt = (
             "You are a financial analyst. Score the sentiment of this headline "
             "from -1.0 (very bearish) to +1.0 (very bullish) for equities. "
             "Reply with a single float only.\n\n" + text[:600]
         )
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                r = await client.post(
-                    f"{LLM_URL}/chat/completions",
-                    json={"model": LLM_MODEL,
-                          "messages": [{"role": "user", "content": prompt}],
-                          "max_tokens": 8, "temperature": 0.0},
-                    headers={"Authorization": f"Bearer {LLM_KEY}"},
-                )
-                return float(np.clip(float(r.json()["choices"][0]["message"]["content"].strip()), -1, 1))
+            answer = await llm.achat(ai, [{"role": "user", "content": prompt}], 8, 0.0, timeout=20.0)
+            return float(np.clip(float(answer.strip()), -1, 1))
         except Exception:
             return 0.0
 
     # ── KG persistence ────────────────────────────────────────────────────────
 
+    # A headline is written by strangers: it only ever travels as a parameter.
+    _MERGE_NEWS = """
+        MERGE (n:NewsEvent {id: $id})
+        SET n.title = $title, n.sentiment = $score, n.source = $source,
+            n.pub_date = $pub_date, n.fetched_at = $fetched_at
+    """
+    _LINK_TICKER = """
+        MATCH (t:Ticker {symbol: $symbol}) MATCH (n:NewsEvent {id: $id})
+        MERGE (n)-[:SENTIMENT_ON {score: $score}]->(t)
+    """
+    _LINK_CONCEPT = """
+        MATCH (c:Concept {name: $concept}) MATCH (n:NewsEvent {id: $id})
+        MERGE (n)-[:RELATED_TO {score: $score}]->(c)
+    """
+
     def _write_to_kg(self, articles: list[dict]) -> int:
         written = 0
         for art in articles:
-            art_id  = art["id"]
-            title   = art["title"].replace("'", "\\'")[:200]
-            score   = art.get("llm_score", art["score"])
-            pub     = art["pub_date"]
+            key = {"id": art["id"], "score": float(art.get("llm_score", art["score"]))}
             try:
-                # Create/update NewsEvent node
-                self.db.execute(f"""
-                MERGE (n:NewsEvent {{id: '{art_id}'}})
-                SET n.title     = '{title}',
-                    n.sentiment = {score},
-                    n.source    = '{art["source"]}',
-                    n.pub_date  = '{pub}',
-                    n.fetched_at = '{datetime.utcnow().date()}'
-                """)
+                self.db.execute(self._MERGE_NEWS, {
+                    **key, "title": str(art["title"])[:200], "source": str(art["source"]),
+                    "pub_date": str(art["pub_date"]), "fetched_at": str(datetime.utcnow().date()),
+                })
                 written += 1
-
-                # Link to Ticker nodes
                 for tk in art.get("tickers", []):
-                    try:
-                        self.db.execute(f"""
-                        MATCH (t:Ticker {{symbol: '{tk}'}})
-                        MATCH (n:NewsEvent {{id: '{art_id}'}})
-                        MERGE (n)-[:SENTIMENT_ON {{score: {score}}}]->(t)
-                        """)
-                    except Exception:
-                        pass
-
-                # Link to matching Concept nodes
+                    self.db.execute(self._LINK_TICKER, {**key, "symbol": tk})
                 for concept in art.get("concepts", []):
-                    concept_esc = concept.replace("'", "\\'")
-                    try:
-                        self.db.execute(f"""
-                        MATCH (c:Concept {{name: '{concept_esc}'}})
-                        MATCH (n:NewsEvent {{id: '{art_id}'}})
-                        MERGE (n)-[:RELATED_TO {{score: {score}}}]->(c)
-                        """)
-                    except Exception:
-                        pass
-
+                    self.db.execute(self._LINK_CONCEPT, {**key, "concept": concept})
             except Exception as e:
-                logger.debug(f"KG write failed for article {art_id}: {e}")
-
+                logger.warning(f"KG write failed for article {art['id']}: {e}")
         return written

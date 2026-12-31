@@ -10,6 +10,7 @@ for each of them. The request and decision are stored; replay must agree.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from . import config, store
@@ -39,11 +40,31 @@ def build_request(conn, strategy: str, requested: str, thresholds: Optional[Dict
         "requested": requested,
         "returns": store.track_record(conn, strategy),
         "n_trials": n_trials(conn),
+        "rules": 2,
+        "sells_options": strategy in config.OPTION_SELLERS,
+        "first_pass_at": first_pass(conn, strategy, requested),
     }
     th = dict(thresholds or {})
-    th.setdefault("label_horizon", config.HORIZON_DAYS)
+    th.setdefault("label_horizon", 1)  # the record holds one figure per non-overlapping holding period
     req["thresholds"] = th
     return req
+
+
+def first_pass(conn, strategy: str, requested: str) -> Optional[int]:
+    """Length of the record when a strategy with rare large losses first passed this step.
+
+    It counts only since the strategy last changed status: after a demotion both passes
+    are due again.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT jsonb_array_length(request->'returns') FROM strategy_promotions p
+               WHERE strategy = %s AND requested = %s AND decision->'rare_loss'->>'first_pass' = 'true'
+                 AND id > COALESCE((SELECT MAX(id) FROM strategy_promotions
+                                    WHERE strategy = p.strategy AND approved AND requested <> current_status), 0)
+               ORDER BY id LIMIT 1""", (strategy, requested))
+        row = cur.fetchone()
+    return int(row[0]) if row else None
 
 
 def decide_and_apply(conn, strategy: str, requested: str, who: str,
@@ -121,11 +142,13 @@ def summary(conn) -> list:
         sources = [r[0] for r in cur.fetchall()]
     statuses = store.statuses(conn)
     trials = n_trials(conn)
-    states = store.skill_states(conn, sources, "*")
+    evidence = store.evidence(conn, sources, "*", datetime.now(timezone.utc))
     out = []
     for s in sources:
         r = store.track_record(conn, s)
-        sk = q.alpha.skill_posterior(states.get((s, "*")), config.prior_ic(s), config.PRIOR_N)
+        ev = evidence[s]["all"]
+        sk = {**q.alpha.skill_weight(ev["estimate"], ev["n_eff"], 0.0, config.PRIOR_N, config.MIN_SKILL_PROB),
+              "n_obs": ev["n_obs"]}
         sh = q.alpha.sharpe(r, n_trials=trials) if len(r) >= 3 else {"stats": None}
         out.append({
             "strategy": s,

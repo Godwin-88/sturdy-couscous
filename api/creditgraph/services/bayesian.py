@@ -10,9 +10,11 @@ import math
 import uuid
 from datetime import datetime, timezone
 
+from scipy.stats import beta as beta_dist
+
 MODEL_ID = "m_bayesian_pd"
 MODEL_NAME = "Bayesian Probability of Default"
-MODEL_VERSION = "1.0.0"
+MODEL_VERSION = "2.0.0"  # 1.x counted evidence in the wrong direction
 
 PRIOR_ALPHA = 2.0
 PRIOR_BETA = 18.0
@@ -49,41 +51,15 @@ def _provenance(parameters: dict, inputs: dict, outputs: dict) -> dict:
 def _pd_to_beta(pd: float, n: float = PRIOR_STRENGTH) -> tuple[float, float]:
     alpha = n * pd
     beta = n * (1.0 - pd)
-    return max(alpha, 1e-9), max(beta, 1e-9)
-
-
-def _beta_ppf_approx(alpha: float, beta: float, p: float) -> float:
-    """Approximate the Beta quantile function (inverse CDF) via normal."""
-    mean = alpha / (alpha + beta)
-    variance = (alpha * beta) / ((alpha + beta) ** 2 * (alpha + beta + 1))
-    std = math.sqrt(variance) if variance > 0 else 0.0
-    if std == 0:
-        return mean
-    z = _inv_cdf_std_normal(p)
-    return max(0.0, min(1.0, mean + z * std))
-
-
-def _inv_cdf_std_normal(p: float) -> float:
-    """Approximate the inverse CDF of the standard normal distribution."""
-    if p <= 0:
-        return -1e9
-    if p >= 1:
-        return 1e9
-    if p < 0.5:
-        sign = -1.0
-        q = p
-    else:
-        sign = 1.0
-        q = 1.0 - p
-    t = math.sqrt(-2.0 * math.log(q))
-    c0, c1, c2 = 2.515517, 0.802853, 0.010328
-    d1, d2, d3 = 1.432788, 0.189269, 0.001308
-    x = t - (c0 + c1 * t + c2 * t * t) / (1.0 + d1 * t + d2 * t * t + d3 * t * t * t)
-    return sign * x
+    return alpha, beta
 
 
 def update_with_evidence(prior_pd: float, evidence: list[dict]) -> dict:
     """Update posterior PD given new evidence items using Beta-binomial conjugacy.
+
+    α counts evidence for default and β evidence against it: liabilities and exposure
+    raise the PD, collateral and attestations lower it. A Beta(2, 18) prior (10%) with
+    ten full-strength liabilities gives 12/30 = 40%, with ten of collateral 2/30.
 
     Args:
         prior_pd: Prior probability of default (0.0-1.0).
@@ -94,34 +70,39 @@ def update_with_evidence(prior_pd: float, evidence: list[dict]) -> dict:
     Returns:
         Provenance dict with prior/posterior Beta parameters and PD.
     """
-    prior_pd = max(0.001, min(0.999, prior_pd))
+    if not 0.0 < prior_pd < 1.0:
+        raise ValueError("prior_pd must be strictly between 0 and 1")
 
-    alpha, beta = _pd_to_beta(prior_pd)
-    positive_strength = 0.0
-    negative_strength = 0.0
+    prior_alpha, prior_beta = _pd_to_beta(prior_pd)
+    alpha, beta = prior_alpha, prior_beta
+    for_default = 0.0
+    against_default = 0.0
 
     for item in evidence:
         etype = item.get("type", "").lower()
         strength = float(item.get("strength", 0.0))
-        strength = max(0.0, min(1.0, strength))
+        if not 0.0 <= strength <= 1.0:
+            raise ValueError(f"evidence strength must be between 0 and 1, got {strength}")
 
-        if etype in ("attestation", "collateral"):
+        if etype in ("liability", "exposure"):
             alpha += strength
-            positive_strength += strength
-        elif etype in ("liability", "exposure"):
+            for_default += strength
+        elif etype in ("attestation", "collateral"):
             beta += strength
-            negative_strength += strength
+            against_default += strength
+        else:
+            raise ValueError(f"unknown evidence type {etype!r}")
 
     posterior_pd = alpha / (alpha + beta)
 
     return _provenance(
         parameters={
-            "prior_alpha": round(alpha - positive_strength - negative_strength, 6),
-            "prior_beta": round(beta - positive_strength - negative_strength, 6),
+            "prior_alpha": round(prior_alpha, 6),
+            "prior_beta": round(prior_beta, 6),
             "prior_pd": round(prior_pd, 6),
-            "evidence_total_strength": round(positive_strength + negative_strength, 6),
-            "positive_evidence_strength": round(positive_strength, 6),
-            "negative_evidence_strength": round(negative_strength, 6),
+            "evidence_total_strength": round(for_default + against_default, 6),
+            "evidence_for_default": round(for_default, 6),
+            "evidence_against_default": round(against_default, 6),
         },
         inputs={
             "prior_pd": round(prior_pd, 6),
@@ -133,8 +114,8 @@ def update_with_evidence(prior_pd: float, evidence: list[dict]) -> dict:
             "posterior_alpha": round(alpha, 6),
             "posterior_beta": round(beta, 6),
             "confidence_interval_95": {
-                "lower": round(_beta_ppf_approx(alpha, beta, 0.025), 6),
-                "upper": round(_beta_ppf_approx(alpha, beta, 0.975), 6),
+                "lower": round(float(beta_dist.ppf(0.025, alpha, beta)), 6),
+                "upper": round(float(beta_dist.ppf(0.975, alpha, beta)), 6),
             },
         },
     )

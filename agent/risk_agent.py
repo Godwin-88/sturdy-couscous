@@ -1,6 +1,6 @@
 """
 Risk Agent
-Validates signals, sizes positions (half-Kelly), checks VaR, enforces
+Validates signals, sizes positions (half-Kelly on the proven net edge), checks VaR, enforces
 concentration limits, and returns only risk-approved orders.
 """
 
@@ -55,10 +55,30 @@ def _quant():
     return quant
 
 
+def _agency_config():
+    try:
+        from agent.agency import config
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.agency"):
+            raise
+        from agency import config
+    return config
+
+
 def order_contract(order: dict) -> dict:
     """The approved-order schema's own fields of an order dict."""
     props = get_order_schema().get("properties", {})
     return {k: order[k] for k in props if k in order}
+
+
+def _marks():
+    try:
+        from agent.trading import marks
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        from trading import marks
+    return marks
 
 
 class RiskAgent:
@@ -102,14 +122,16 @@ class RiskAgent:
                 self._write_shadow(cycle_id, sig, {"action": "reject", "reason": "no_price"}, nav)
                 continue
 
-            # Kelly net of what the trade costs (spread, impact, fees, borrow) over
-            # the signal's holding horizon; an edge smaller than the cost is no bet.
-            kelly_fraction, cost = self._net_kelly(sig, nav, price, position_cap_pct)
+            # Half-Kelly on the edge the record supports, net of what the trade costs
+            # (spread, impact, fees, borrow) over its holding horizon.
+            edge, cost = self._edge(sig, nav, price, position_cap_pct)
+            kelly_fraction = min(edge["fraction"], position_cap_pct)
             if kelly_fraction <= 0:
-                why = "no_edge_after_costs" if cost is not None else "no_edge"
+                why = edge["reason"].replace(" ", "_")
+                logger.info(f"No bet on {ticker}: {edge['reason']} (confidence {edge['confidence']:.0%})")
                 self._write_shadow(cycle_id, sig, {"action": "reject", "reason": why}, nav)
                 continue
-            target_notional = nav * kelly_fraction * position_cap_pct
+            target_notional = nav * kelly_fraction
 
             sector = SECTOR_MAP.get(ticker, "other")
             sector_exposure = sum(
@@ -149,6 +171,9 @@ class RiskAgent:
                 "quantity":        decision["quantity"],
                 "notional_usd":    decision["notional_usd"],
                 "kelly_fraction":  decision["kelly_fraction"],
+                "win_prob":        edge["win_prob"],
+                "confidence":      round(edge["confidence"], 4),
+                "expected_edge":   round(edge["edge"], 6),
                 "round_trip_cost": round(cost.round_trip, 6) if cost is not None else None,
                 "cost_detail":     ({"half_spread": cost.half_spread, "impact": cost.impact, "fees": cost.fees,
                                      "borrow": cost.borrow, "participation": cost.participation}
@@ -214,39 +239,11 @@ class RiskAgent:
 
     # ── Portfolio state ───────────────────────────────────────────────────────
     async def get_portfolio_state(self) -> dict:
-        """Read open positions and NAV from PostgreSQL."""
+        """Open positions and net worth at the last marks (shorts count negative, options times 100)."""
         try:
+            marks = _marks()
             with psycopg2.connect(self._db_conn_str) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("""
-                        SELECT ticker, direction, quantity, avg_entry_price,
-                               current_price, (quantity * current_price) AS notional
-                        FROM positions WHERE status = 'open'
-                    """)
-                    rows = cur.fetchall()
-                    cols = ["ticker", "direction", "quantity",
-                            "avg_entry_price", "current_price", "notional"]
-                    positions = {
-                        r[0]: dict(zip(cols, r)) for r in rows
-                    }
-                    total_notional = sum(p["notional"] for p in positions.values())
-
-                    cur.execute("SELECT cash_balance FROM portfolio_state ORDER BY id DESC LIMIT 1")
-                    row = cur.fetchone()
-                    cash = row[0] if row else INITIAL_CAPITAL
-
-                    nav = cash + total_notional
-                    pnl = sum(
-                        p["quantity"] * (p["current_price"] - p["avg_entry_price"])
-                        * (1 if p["direction"] == "buy" else -1)
-                        for p in positions.values()
-                    )
-                    return {
-                        "nav":               nav,
-                        "cash":              cash,
-                        "positions":         positions,
-                        "unrealised_pnl_usd": pnl,
-                    }
+                return marks.portfolio(conn)
         except Exception as e:
             logger.error(f"Portfolio state error: {e}")
             return {
@@ -256,46 +253,31 @@ class RiskAgent:
                 "unrealised_pnl_usd": 0.0,
             }
 
-    # ── Kelly criterion ───────────────────────────────────────────────────────
-    def _kelly_fraction(self, signal: dict) -> float:
-        """
-        Half-Kelly from the Rust engine. With a calibrated `win_prob` (ensemble
-        signals, agent/agency) Kelly uses it directly; otherwise the score
-        (clipped to [-1, 1]) maps the win probability from breakeven 1/(1+b) at
-        0 (no edge, no bet) to 0.75 at ±1. Odds b = 1.5, f* = (p(1+b) − 1)/b,
-        halved, scaled by the KG `risk_weight` and capped at 1.
-        """
-        rw = signal.get("risk_weight")
-        rw = float(rw) if isinstance(rw, (int, float)) else None
-        wp = signal.get("win_prob")
-        wp = float(wp) if isinstance(wp, (int, float)) else None
-        sized = _quant().size_position(float(signal.get("score") or 0.0), nav=1.0, price=1.0,
-                                       risk_weight=rw, max_position_pct=1.0, min_quantity=0.0,
-                                       win_prob=wp)
-        return sized.kelly_fraction
+    # ── Confidence and size ───────────────────────────────────────────────────
+    def _edge(self, signal: dict, nav: float, price: float, position_cap: float):
+        """Confidence, net edge and Kelly fraction of NAV (Rust `alpha.edge`), and the cost.
 
-    def _net_kelly(self, signal: dict, nav: float, price: float, position_scale: float):
-        """Half-Kelly net of trading costs (Rust `size_with_costs`), for the signal's horizon.
-
-        Risk unit σ_d·√H with σ_d from the last 60 daily returns and H the
-        prediction horizon (SIGNAL_HORIZON_DAYS); ADV is the 20-day mean volume
-        (without it the engine charges impact at max participation). No
-        volatility estimate → no bet. Returns (fraction, cost or None).
+        σ is √H times the volatility of the last 60 daily returns, H the forecast horizon
+        in sessions. The cost is charged at the largest size the cap allows, so it is
+        never understated. No evidence, volatility or price: no bet.
         """
-        rw = signal.get("risk_weight")
-        rw = float(rw) if isinstance(rw, (int, float)) else None
-        wp = signal.get("win_prob")
-        wp = float(wp) if isinstance(wp, (int, float)) else None
-        score = signal.get("score")
-        score = float(score) if isinstance(score, (int, float)) else 0.0
+        q, cfg = _quant(), _agency_config()
+        ev = signal.get("evidence") or {}
         rets = self.last_returns_history.get(signal.get("ticker"), [])[-60:]
         vol = float(np.std(rets, ddof=1)) if len(rets) >= 20 else None
-        horizon = float(signal.get("horizon_days") or os.getenv("SIGNAL_HORIZON_DAYS", "5"))
-        sized, cost = _quant().gateway.size_with_costs(
-            score, nav, price, daily_vol=vol, horizon_days=horizon, position_scale=position_scale,
-            adv=self._adv(signal.get("ticker")), risk_weight=rw, win_prob=wp,
-            opens_short=signal.get("opens_short"))
-        return sized.kelly_fraction, cost
+        horizon = cfg.HORIZON_DAYS
+        cost = None
+        if vol and nav > 0 and price > 0:
+            short = signal.get("direction") == "sell"
+            cost = q.gateway.transaction_cost(
+                price, nav * position_cap / price, side="sell" if short else "buy",
+                adv=self._adv(signal.get("ticker")), daily_vol=vol, holding_days=horizon,
+                opens_short=signal.get("opens_short", short))
+        rw = signal.get("risk_weight")
+        edge = q.alpha.edge(ev.get("n", 0.0), ev.get("z_bar", 0.0), vol * horizon ** 0.5 if vol else None,
+                            cost.round_trip if cost is not None else None, cfg.EDGE_SPREAD,
+                            cfg.KELLY_MULTIPLIER, rw if isinstance(rw, (int, float)) else None)
+        return edge, cost
 
     def _adv(self, ticker) -> float | None:
         """20-day mean daily volume in shares, or None if unavailable."""

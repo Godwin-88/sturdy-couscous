@@ -193,9 +193,10 @@ export default function AnalyticsPanel() {
         const ticker = selectedSeries.split(":")[1];
         if (ticker) {
           const opt = await analyticsApi.optimize({
-            tickers: [ticker, "SPY", "TLT", "GLD"],
+            tickers: [...new Set([ticker, "SPY", "TLT", "GLD"])],
             method: "mvo",
-          }).catch(() => null);
+            max_weight: 0.5,
+          }).catch((e) => { setError(String(e)); return null; });
           setOptimization(opt);
         }
       } else if (activeTier === "cognitive") {
@@ -1606,6 +1607,10 @@ function OptimizationPanel({ data }: { data: PortfolioOptimizationResult }) {
         <span className="text-xs font-semibold text-slate-200">Portfolio Optimization ({data.method.toUpperCase()})</span>
       </div>
 
+      <div className="text-[11px] text-amber-300">
+        {data.label} {data.shared_days} shared days, {data.from} to {data.to}.
+      </div>
+
       {/* Optimal weights */}
       <div>
         <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1.5">Optimal Weights</div>
@@ -1638,6 +1643,22 @@ function OptimizationPanel({ data }: { data: PortfolioOptimizationResult }) {
           </div>
         </div>
       </div>
+
+      {data.later_data ? (
+        <div className="bg-slate-800 rounded-lg p-3 border border-slate-700">
+          <div className="text-[10px] text-slate-500 uppercase">
+            On the {data.later_data.quarters} quarters after each fit
+          </div>
+          <div className="text-xs font-mono text-slate-200 mt-1">
+            This method: Sharpe {fmtN(data.later_data.method.sharpe_ratio, 2)}, return {fmtPct(data.later_data.method.return)}
+          </div>
+          <div className="text-xs font-mono text-slate-400">
+            Equal weights: Sharpe {fmtN(data.later_data.equal_weight.sharpe_ratio, 2)}, return {fmtPct(data.later_data.equal_weight.return)}
+          </div>
+        </div>
+      ) : (
+        <div className="text-[10px] text-slate-500">Too little history to test this method on later data.</div>
+      )}
 
       {/* Correlation matrix */}
       {data.correlation_matrix && (
@@ -1729,7 +1750,7 @@ function InterpretationPanel({ data }: { data: AIInterpretation }) {
       </div>
       {data.status === "unconfigured" ? (
         <div className="text-xs text-slate-500 font-mono">
-          Set AI_API_KEY, AI_BASE_URL, and AI_MODEL in .env to enable AI interpretation.
+          Connect an AI model under Settings to get an interpretation.
         </div>
       ) : data.status === "error" ? (
         <div className="text-xs text-red-400 font-mono">{data.interpretation}</div>

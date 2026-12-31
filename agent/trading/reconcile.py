@@ -7,11 +7,12 @@ persisted kill switch: new orders stop until a person has looked.
 from __future__ import annotations
 
 import os
+import time
 from typing import Any, Dict, Iterable, Mapping
 
 from loguru import logger
 
-from . import controls
+from . import controls, expiry
 from .db import dict_cursor, jsonb
 from .quant import gateway
 
@@ -51,8 +52,11 @@ def halt_on_break() -> bool:
 
 def run(conn, broker_raw: Iterable[Mapping[str, Any]], venue: str = "alpaca",
         abs_tolerance: float = 1e-6, rel_tolerance: float = 1e-4) -> Dict[str, Any]:
-    result = gateway.reconcile(ledger_positions(conn, venue), broker_positions(broker_raw), abs_tolerance,
-                               rel_tolerance)
+    ledger, broker, awaiting = expiry.split_awaiting(conn, ledger_positions(conn, venue),
+                                                     broker_positions(broker_raw), time.time())
+    result = gateway.reconcile(ledger, broker, abs_tolerance, rel_tolerance)
+    if awaiting:
+        logger.warning(f"expired options not settled yet: {[a['symbol'] for a in awaiting]}")
     halted = False
     if not result["ok"] and halt_on_break():
         summary = ", ".join(f"{b['symbol']} {b['kind']} ({b['ledger_qty']:g} vs {b['broker_qty']:g})"
@@ -63,4 +67,4 @@ def run(conn, broker_raw: Iterable[Mapping[str, Any]], venue: str = "alpaca",
     with conn.cursor() as cur:
         cur.execute("INSERT INTO reconciliation_runs (ok, checked, breaks, halted) VALUES (%s,%s,%s,%s)",
                     (result["ok"], result["checked"], jsonb(result["breaks"]), halted))
-    return {**result, "halted": halted}
+    return {**result, "halted": halted, "awaiting_assignment": awaiting}
