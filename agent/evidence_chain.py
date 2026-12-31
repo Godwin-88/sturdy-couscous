@@ -36,7 +36,7 @@ import math
 import os
 import time
 import uuid
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 try:
     from eth_account import Account  # type: ignore  (optional, paper mode)

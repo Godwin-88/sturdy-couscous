@@ -270,6 +270,7 @@ async def _worst_case(symbol: str, req, mids: dict[str, float]) -> dict:
                       "mid": mids[sym]})
     if len(roots) != 1 or len(expiries) != 1:
         return {"note": "legs with different expiries or underlyings: worst case unknown"}
+    from agent.hedge_agent import hedge_agent
     spot = await hedge_agent.spot(roots.pop())
     try:
         b = payoff("", built, spot, expiries.pop())
