@@ -11,12 +11,13 @@ only *builds* a draft card; the chat UI then runs the two-phase proposal flow
 from __future__ import annotations
 
 import os
-import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 from loguru import logger
 
+from common.connectors import llm
 from common.graph import get_db
 
 API_BASE = f"http://localhost:{os.getenv('API_PORT', '8000')}"
@@ -29,8 +30,6 @@ def _import(name: str):
         "options_provider": ("agent.options_market", "options_market", "options_provider"),
         "compute_suggestions": ("agent.option_signal", "option_signal", "compute_suggestions"),
         "graphrag": ("agent.financial_engineer", "financial_engineer", "graphrag_retrieve"),
-        "lexicon": ("agent.news_agent", "news_agent", "_lexicon_score"),
-        "concepts": ("agent.news_agent", "news_agent", "_match_concepts"),
     }
     pkg, flat, attr = mods[name]
     try:
@@ -122,37 +121,46 @@ def option_chain(underlying: str, expiration: str | None = None,
         return {"ok": False, "error": str(e)}
 
 
-# ── Tool 4: news_sentiment (per-ticker Yahoo RSS + lexicon + KG concepts) ──────
+# ── Tool 4: news_sentiment ────────────────────────────────────────────────────
 def news_sentiment(ticker: str, limit: int = 8) -> dict:
-    url = f"https://finance.yahoo.com/rss/headline?s={ticker.upper()}"
+    """What our news store has on a name in the last 5 days, else its own feed read now. `items` holds fixed fields; the
+    `headlines` are for the screen and never reach the model that has the tools (fe_agent.OUTSIDE)."""
     try:
-        resp = httpx.get(url, timeout=15.0)
-        if resp.status_code != 200:
-            return {"ok": False, "error": f"rss http {resp.status_code}"}
-        titles: list[str] = []
-        try:
-            import feedparser  # type: ignore
-            for e in feedparser.parse(resp.text).entries[:limit]:
-                titles.append(str(getattr(e, "title", "")).strip())
-        except Exception:
-            titles = re.findall(r"<title>(.*?)</title>", resp.text, re.S)[:limit]
-        titles = [t for t in titles if t and not t.startswith("Yahoo")]
-        score_fn = _import("lexicon")
-        conc_fn = _import("concepts")
-        items = []
-        for t in titles:
-            sent = score_fn(t) if score_fn else 0.0
-            items.append({
-                "headline": t,
-                "sentiment": round(float(sent), 3),
-                "concepts": conc_fn(t) if conc_fn else [],
-            })
-        agg = round(float(sum(i["sentiment"] for i in items)) / len(items), 3) if items else 0.0
-        return {"ok": True, "result": {"ticker": ticker.upper(),
-                                       "items": items[:limit],
-                                       "aggregate_sentiment": agg}}
+        from agent import news_agent
+    except ModuleNotFoundError as e:
+        if e.name != "agent":
+            raise
+        import news_agent
+    news, names = news_agent.news, news_agent.names
+    now = datetime.now(timezone.utc)
+    name = names.prices.canonical(ticker)
+    if not names.known([name]):
+        return {"ok": False, "error": "the asset register does not know this name"}
+    try:
+        with news_agent.connect() as conn:
+            rows = news.recent(conn, now, timedelta(days=news.LIKE_DAYS), name, 60)
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": f"the news store does not answer ({type(e).__name__})"}
+    if not rows:
+        try:
+            r = httpx.get(news_agent.TICKER_FEED + name.replace("/", "-"), timeout=15.0, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True)
+            r.raise_for_status()
+        except Exception as e:
+            return {"ok": False, "error": f"no stored news, and the feed did not answer ({type(e).__name__})"}
+        rows = news_agent.items_of(f"yahoo:{name.replace('/', '-')}", r.text, now)[:limit]
+        news_agent.label(rows, llm.active())
+        earlier: list = []
+        for i in rows:
+            i["first_seen_at"] = now
+            i["novelty"], i["copy_of"] = news.novelty(i["title"], earlier)
+            earlier.append((i["id"], i["title"], i["copy_of"]))
+    first = [r for r in rows if not r["copy_of"]]
+    score = news.scores(news.current(rows, now)).get(name)
+    age = lambda r: round((now - (r["published_at"] or r["first_seen_at"])).total_seconds() / 3600, 1)
+    return {"ok": True, "result": {
+        "ticker": name, "stories": len(first), "score": score["score"] if score else None,
+        "items": [{"tone": r["tone"], "event": r["event"], "tickers": sorted(r["tickers"]), "age_hours": age(r)} for r in first[:limit]],
+        "headlines": [{"headline": r["title"], "sentiment": r["tone"], "event": r["event"], "link": r["link"]} for r in first[:limit]]}}
 
 
 # ── Tool 5: strategy_matrix (all active strategies x regimes from KG) ────────
@@ -272,7 +280,7 @@ def prefill_order(underlying: str, expiration: str | None = None,
             "budget_pct": top.get("budget_pct"),
             "liquidity_ok": top.get("liquidity_ok"),
             "notes": (top.get("notes") or [])[:4],
-            "nav": nav or 100000.0,
+            "nav": nav,
         }
         return {"ok": True, "result": draft}
     except Exception as e:

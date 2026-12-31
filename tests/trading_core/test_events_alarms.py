@@ -381,12 +381,13 @@ def test_email_is_encrypted_and_its_errors_carry_no_password(monkeypatch):
 
 # ── Health ───────────────────────────────────────────────────────────────────
 
-GOOD = {"database": True, "agent": True, "broker": True, "engine": True, "backup": True, "prices": True, "messages": True, "graph": True, "disk": True}
+GOOD = {"database": True, "agent": True, "broker": True, "engine": True, "backup": True, "news": True, "prices": True, "messages": True, "graph": True, "disk": True}
 
 
 @pytest.fixture
 def well(db, monkeypatch):
     put(db, datetime.now(timezone.utc))
+    health.news.heard(db, "ft", datetime.now(timezone.utc), True, None)
     db.commit()
     for name in ("_redis", "_graph"):
         monkeypatch.setattr(health, name, lambda: None)
@@ -414,7 +415,7 @@ def test_each_stopped_part_changes_only_its_own_line(db, well, monkeypatch):
     health._kept.clear()
     with monkeypatch.context() as m:
         m.setattr(health, "connect", lambda *a: 1 / 0)
-        assert seen() == {**GOOD, "database": False, **dict.fromkeys(("agent", "broker", "engine", "backup"))}
+        assert seen() == {**GOOD, "database": False, **dict.fromkeys(("agent", "broker", "engine", "backup", "news"))}
 
 
 def test_the_questions_themselves_are_right(monkeypatch):

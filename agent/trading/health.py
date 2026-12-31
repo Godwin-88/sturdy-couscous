@@ -10,9 +10,10 @@ import os
 import shutil
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import backups, comparison, market, prices
+from . import backups, comparison, market, news, prices
 from .db import connect, dict_cursor
 from .quant import engine_build, engine_version
 
@@ -106,6 +107,20 @@ def _backup(conn) -> Dict[str, Any]:
     return _part("backup", "Backups", not bad, "; ".join(bad) or f"last backup {ago(old or 0)} ago", old, "/operate/backups")
 
 
+def _news(conn, now: Optional[datetime] = None) -> Dict[str, Any]:
+    now = now or datetime.now(timezone.utc)
+    rows = news.feeds(conn, now)
+    if not rows:
+        return _part("news", "News", None, "no feed has been read yet", link="/research/news")
+    silent = [r["feed"] + (f" ({r['problem']})" if r["problem"] else "") for r in rows if r["silent"]]
+    last = max((r["last_new"] for r in rows if r["last_new"]), default=None)
+    age = (now - last).total_seconds() if last else None
+    says = f"{len(rows)} feeds" + (f", last item {ago(age)} ago" if age is not None else "")
+    if silent:
+        says += f"; nothing new for a day from {', '.join(silent)}"
+    return _part("news", "News", len(silent) < len(rows), says, age, "/research/news")
+
+
 def _redis() -> None:
     import redis
 
@@ -146,7 +161,7 @@ def _price_issues() -> Optional[int]:
 def parts(now: Optional[float] = None) -> List[Dict[str, Any]]:
     now = now if now is not None else time.time()
     out = [_answers("database", "Database", _database)]
-    for id, name, ask in (("agent", "Agent", _agent), ("broker", "Broker", _broker), ("engine", "Risk engine", _engine), ("backup", "Backups", _backup)):
+    for id, name, ask in (("agent", "Agent", _agent), ("broker", "Broker", _broker), ("engine", "Risk engine", _engine), ("backup", "Backups", _backup), ("news", "News", _news)):
         if not out[0]["ok"]:
             out.append(_part(id, name, None, "not known without the database"))
             continue

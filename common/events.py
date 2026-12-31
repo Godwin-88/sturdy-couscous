@@ -34,7 +34,7 @@ FIELDS = frozenset("""
     client_order_id symbol symbols side quantity order_type asset_class agent venue broker state autonomy_level decision_id
     notional price price_source price_age_s asked got missing filled_qty attempt lag_s
     engine_version engine_build mode regime confidence source sources signals articles events candidates tradable sized orders synced
-    checked breaks halted tick in_session fresh step error_type method route status interval_s
+    checked breaks halted tick in_session fresh failed step error_type method route status interval_s
 """.split())
 MAX_TEXT, MAX_LIST, QUEUE, BATCH = 300, 30, 5000, 200
 

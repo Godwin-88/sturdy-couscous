@@ -425,6 +425,21 @@ def synthesize(context: dict, question: str = "") -> dict:
         if rag_lines:
             answer += "\n\n" + "\n".join(rag_lines[:6])
 
+    else:
+        # This model has no tools and cites no source ids, so its numbers must be somewhere on the screen it was given.
+        try:
+            from agent import answers
+        except ModuleNotFoundError as e:
+            if e.name != "agent":
+                raise
+            import answers
+        seen = {"screen": answers.facts(screen_data), "books": answers.facts(retrieval)}
+        said = "\n".join(str(m.get("content")) for m in history if m.get("role") == "user") + f"\n{question}\n{_json.dumps(page_context, default=str)}"
+        c = answers.check(answer, seen, user=said, need_cite=False, held=answers.holdings(screen_data))
+        answer = c["answer"]
+        if c["failed"] or c["claims"]:
+            answer += "\n\n> ⚠ Checked against the screen: what it does not show is marked or replaced."
+
     suggestions = [
         "What is the current regime and what does it imply?",
         "Break down the risk exposure of this screen.",
@@ -439,25 +454,9 @@ def synthesize(context: dict, question: str = "") -> dict:
 # all-regime strategies + prefill draft. NEVER executes an order; the chat UI
 # runs the two-phase proposal flow (preview -> token -> confirm) for execution.
 # ──────────────────────────────────────────────────────────────────────────────
-_STOP_TICKERS = {"SPY", "QQQ", "XLF", "XLE", "GLD", "TLT", "BTC", "ETH", "IWM",
-                 "US", "ETF", "THE", "AND", "FOR", "WITH", "FROM", "THIS",
-                 "THAT", "THEN", "WHEN", "WHAT", "WHICH", "WOULD", "SHOULD",
-                 "YOUR", "PAGE", "SCREEN", "CHAIN", "NEWS", "REGIME", "RISK"}
-
 _INTENT_WORDS = {"analyze", "trade", "order", "buy", "sell", "call", "put",
                  "chain", "prefill", "straddle", "spread", "option", "earnings",
                  "news", "hedge", "contract", "suggest"}
-
-
-def _find_tickers(text: str) -> list[str]:
-    words = re.findall(r"\b[A-Z][A-Z0-9\.\-]{1,6}\b", (text or "").upper())
-    seen, out = set(), []
-    for w in words:
-        if w in _STOP_TICKERS or w in seen or w.isdigit() or "." in w:
-            continue
-        seen.add(w)
-        out.append(w)
-    return out[:3]
 
 
 def run_agentic(question: str, page_context: dict | None = None,
@@ -476,12 +475,14 @@ def run_agentic(question: str, page_context: dict | None = None,
     page_context = page_context or {}
     # With an LLM key the model chooses its own tools (fe_agent.run, bounded and
     # grounding-checked); the fixed sequence below is the fallback without one.
+    try:
+        from agent import fe_agent
+    except ModuleNotFoundError as e:
+        if e.name != "agent":
+            raise
+        import fe_agent
     if (ai := llm.active()) and os.getenv("FE_AGENT_LOOP", "1") != "0":
         try:
-            try:
-                from agent import fe_agent
-            except ModuleNotFoundError:
-                import fe_agent
             out = fe_agent.run(
                 question or "", fe_agent.chosen_model(ai),
                 page_context=page_context, history=history, call_tool=call_tool,
@@ -493,7 +494,7 @@ def run_agentic(question: str, page_context: dict | None = None,
         except Exception as err:
             logger.warning(f"FE agent loop failed, using the scripted pipeline: {err}")
     q = (question or "").strip()
-    tickers = _find_tickers(q + " " + page_context.get("underlying", ""))
+    tickers = sorted(fe_agent._names.by_user(q)) or [t for t in (page_context.get("underlying"),) if t]
     tl = q.lower()
     has_intent = any(w in tl for w in _INTENT_WORDS)
     ticker = tickers[0] if tickers else None
@@ -501,12 +502,11 @@ def run_agentic(question: str, page_context: dict | None = None,
     if not has_intent or not ticker:
         return {"agentic": False}
 
-    nav = 100000.0
+    nav = None      # unknown stays unknown: the cards then carry no share of the account
     try:
         p = call_tool("portfolio")
-        nav = float((p.get("result", {}).get("alpaca_account") or {}).get(
-            "equity")) or 100000.0
-    except Exception:
+        nav = float((p.get("result", {}).get("alpaca_account") or {}).get("equity")) or None
+    except (TypeError, ValueError):
         pass
 
     steps: list[dict] = []
@@ -537,10 +537,10 @@ def run_agentic(question: str, page_context: dict | None = None,
         market = r["result"]
 
     # 3. Per-ticker news sentiment (fusion: news -> strategy choice)
-    r = call_tool("news_sentiment", ticker=ticker)
+    r = r_news = call_tool("news_sentiment", ticker=ticker)
     _step("news_sentiment", {"ticker": ticker}, r)
     if r.get("ok"):
-        news = (r["result"].get("items") or [])[:8]
+        news = (r["result"].get("headlines") or [])[:8]
 
     # 4. Strategy matrix across ALL regimes (regime-independent view)
     r = call_tool("strategy_matrix")
@@ -562,9 +562,9 @@ def run_agentic(question: str, page_context: dict | None = None,
 
     # 6. Prefill order draft (top card; human reviews/executes via UI)
     best = reg_cards[0].get("strategy") if reg_cards else None
-    r = call_tool("prefill_order", underlying=ticker, expiration=expiration,
-                  contract_type=ctype, strategy=best,
-                  lens="defensive", nav=nav)
+    why = fe_agent._draft_allowed(q, page_context, {"underlying": ticker})
+    r = {"ok": False, "error": f"refused: {why}"} if why else call_tool(
+        "prefill_order", underlying=ticker, expiration=expiration, contract_type=ctype, strategy=best, lens="defensive", nav=nav)
     _step("prefill_order", {"strategy": best, "lens": "defensive"}, r)
     if r.get("ok"):
         order_drafts.append({**r["result"], "agentic": True})
@@ -575,7 +575,7 @@ def run_agentic(question: str, page_context: dict | None = None,
         "return_5d": market.get("return_5d"),
         "vol_21d": market.get("vol_21d_annualized"),
         "news_headlines": len(news),
-        "news_aggregate_sentiment": round(sum((n.get("sentiment") or 0) for n in news) / len(news), 3) if news else 0.0,
+        "news_aggregate_sentiment": (r_news.get("result") or {}).get("score"),
         "strategies_across_regimes": len(matrix),
         "scored_suggestions": len(reg_cards),
     }

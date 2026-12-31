@@ -1,12 +1,17 @@
 """
-Intelligence endpoints — news sentiment and macro calendar data
-cached by the agent loop into Redis.
+News from our own store (agent/trading/news.py) and the macro calendar the agent keeps in Redis.
 """
 
 import json
 import os
-from fastapi import APIRouter
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Optional
+
 import redis
+from fastapi import APIRouter, Query
+
+from agent.trading import news, prices
+from agent.trading.db import connect
 
 router = APIRouter(prefix="/intelligence", tags=["intelligence"])
 
@@ -20,18 +25,20 @@ def _redis():
 
 
 @router.get("/news")
-def get_news():
-    """Latest news sentiment snapshot written by NewsAgent."""
-    r   = _redis()
-    raw = r.get("graphalpha:news_latest")
-    if not raw:
-        return {
-            "ticker_sentiment":  {},
-            "concept_sentiment": {},
-            "articles":          0,
-            "top_headlines":     [],
-        }
-    return json.loads(raw)
+def get_news(name: Optional[str] = Query(None, max_length=12), hours: int = Query(24, ge=1, le=120)):
+    """Stories first seen in the period, one per event, with the scores a forecast made now would use."""
+    now = datetime.now(timezone.utc)
+    with connect() as conn:
+        rows = news.recent(conn, now, timedelta(hours=hours), prices.canonical(name) if name else None)
+        day = rows if hours == 24 and not name else news.recent(conn, now)
+        feeds = news.feeds(conn, now)
+    copies: Dict[str, List[str]] = {}
+    for r in rows:
+        if r["copy_of"]:
+            copies.setdefault(r["copy_of"], []).append(r["feed"])
+    items = [{k: r[k] for k in ("id", "title", "link", "feed", "tickers", "concepts", "event", "tone", "tone_words", "reader", "model", "novelty", "published_at", "first_seen_at")}
+             | {"also": copies.get(r["id"], [])} for r in rows if not r["copy_of"]]
+    return {"items": items, "scores": news.scores(news.current(day, now)), "min_stories": news.MIN_STORIES, "feeds": feeds, "failed": sum(r["reader"] == "failed" for r in rows)}
 
 
 @router.get("/macro")

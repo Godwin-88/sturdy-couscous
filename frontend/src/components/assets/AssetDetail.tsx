@@ -50,6 +50,7 @@ export function AssetDetail({ symbol, universes, changed, loaded }: { symbol: st
         {a.status.optimise && <p className="mt-2 text-xs text-slate-400">Not ready for a portfolio: {a.status.optimise}.</p>}
       </div>
       <Forecasts a={a} />
+      <Related key={a.symbol} symbol={a.symbol} />
       <Holding symbol={a.symbol} />
       <Lists a={a} universes={universes} done={() => { refresh(); changed(); }} />
       {ticket && <OrderTicket of={{ symbol: a.symbol, quantity: 1 }} onClose={() => setTicket(false)} />}
@@ -111,6 +112,21 @@ function Forecasts({ a }: { a: Asset }) {
         : <p className="text-slate-300">{s.score > 0 ? "Up" : "Down"}, strength {Math.abs(s.score).toFixed(2)} of 1{s.sources ? `, from ${s.sources} sources` : ""}, {new Date(s.at).toLocaleString()}. {s.proven ? `Chance to win ${pct(s.win_prob, 0).replace("+", "")}.` : "No source behind it has a proven record yet, so it counts for nothing and no order follows."}</p>}
     </div>
   );
+}
+
+const KINDS: [string, string, (w: number) => string][] = [["MOVES_WITH", "Move alike", w => `${Math.round(100 * w)}% alike`], ["CUSTOMER", "Its customers", w => `${Math.round(100 * w)}% of its sales`],
+  ["SUPPLIER", "Its suppliers", w => `${Math.round(100 * w)}% of their sales`], ["HELD_WITH", "Held in the same funds", () => ""], ["NAMED_WITH", "In the same news", w => `${w} stories`], ["SAME_SECTOR", "Same sector", () => ""]];
+
+function Related({ symbol }: { symbol: string }) {
+  const { data, error } = usePolling(() => assetsApi.links(symbol), 600_000), [all, setAll] = useState<string>();
+  const kinds = KINDS.filter(([k]) => data?.links[k]?.length);
+  return <div><H>Related names</H>
+    {error && !data ? <p role="alert" className="text-red-400">{error}</p> : !data ? <p className="text-slate-400">Loading…</p> : !kinds.length ? <p className="text-slate-300">None known. Links are read once a week, for the companies of the S&amp;P 500 and the names in your lists.</p>
+      : <dl>{kinds.map(([k, label, says]) => { const v = data.links[k], shown = all === k ? v : v.slice(0, 6);
+        return <div key={k} className="flex gap-4 border-b border-slate-700 py-2"><dt className="w-36 shrink-0 text-slate-400">{label}</dt><dd className="flex flex-wrap gap-x-4 gap-y-1">{shown.map(o => <span key={o.symbol} title={o.name ?? undefined}><Link className="text-brand-400 hover:underline" to={sectionUrl("assets", o.symbol)}>{o.symbol}</Link>{says(o.weight) && <span className="text-xs text-slate-400"> {says(o.weight)}</span>}</span>)}
+          {v.length > shown.length && <button className="text-slate-300 underline" onClick={() => setAll(k)}>All {v.length}</button>}</dd></div>; })}</dl>}
+    {kinds.some(([k]) => k === "MOVES_WITH") && <p className="mt-2 text-xs text-slate-400">“Move alike” is what two names share over a year beyond the market as a whole.</p>}
+  </div>;
 }
 
 function Holding({ symbol }: { symbol: string }) {

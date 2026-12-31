@@ -70,7 +70,7 @@ DO $$
 DECLARE t TEXT;
 BEGIN
     FOREACH t IN ARRAY ARRAY['risk_decisions', 'order_events', 'fills', 'reconciliation_runs', 'evidence_entries', 'evidence_checks',
-                             'evidence_store', 'cash_entries', 'trading_control_log', 'connector_log', 'system_events', 'system_event_days', 'yield_curve']
+                             'evidence_store', 'cash_entries', 'trading_control_log', 'connector_log', 'system_events', 'system_event_days', 'yield_curve', 'news_items']
     LOOP
         IF to_regclass('public.' || t) IS NOT NULL THEN
             EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON public.%I FROM ga_app', t);
@@ -90,7 +90,7 @@ END $$;
 DO $$
 DECLARE t TEXT;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['price_bars', 'corporate_actions']
+    FOREACH t IN ARRAY ARRAY['price_bars', 'corporate_actions', 'graph_edges']
     LOOP
         IF to_regclass('public.' || t) IS NOT NULL THEN
             EXECUTE format('REVOKE DELETE, TRUNCATE ON public.%I FROM ga_app', t);

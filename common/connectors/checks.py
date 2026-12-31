@@ -10,6 +10,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import re
 import time
 import urllib.parse
 from typing import Any, Dict, List, Mapping
@@ -133,6 +134,15 @@ async def fred(v: Mapping[str, str]) -> Dict[str, Any]:
             if r.status_code == 400 else _status(r, "FRED")}
 
 
+async def sec_edgar(v: Mapping[str, str]) -> Dict[str, Any]:
+    contact = v["contact"].strip()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", contact):
+        return {"ok": False, "message": "That is not an e-mail address."}
+    async with httpx.AsyncClient(timeout=15.0) as http:
+        r = await http.get("https://www.sec.gov/files/company_tickers.json", headers={"User-Agent": f"GraphAlpha {contact}"})
+    return {"ok": True, "message": "The SEC answers."} if r.status_code == 200 else _status(r, "The SEC")
+
+
 async def speechmatics(v: Mapping[str, str]) -> Dict[str, Any]:
     async with httpx.AsyncClient(timeout=12.0) as http:
         r = await http.get("https://asr.api.speechmatics.com/v2/jobs", headers={"Authorization": f"Bearer {v['api_key']}"})
@@ -214,7 +224,7 @@ async def check(cid: str, v: Mapping[str, str]) -> Dict[str, Any]:
         elif cid in venues.VENUES:
             out = await practice(cid, v)
         else:
-            out = await {"alpaca": alpaca, "kraken": kraken, "ibkr": ibkr, "fred": fred, "speechmatics": speechmatics,
+            out = await {"alpaca": alpaca, "kraken": kraken, "ibkr": ibkr, "fred": fred, "sec_edgar": sec_edgar, "speechmatics": speechmatics,
                          "embeddings": embeddings, "email": email}[cid](v)
     except (httpx.TimeoutException, asyncio.TimeoutError):
         out = {"ok": False, "message": f"{c.name} did not answer in time."}

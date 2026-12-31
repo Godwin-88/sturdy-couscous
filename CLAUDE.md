@@ -60,6 +60,10 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/screener.py` | Every name measured once a day (returns, volatility, beta, volume) and the exchanges' pairs; hourly, beside the cycles; live prices for the rows on the screen |
 | `agent/trading/where.py` | What buying a coin costs at each exchange now: order book, fee, in dollars |
 | `agent/trading/pricing_context.py`, `common/treasury.py`, `infra/postgres/migrations/018_rates.sql` | What an option is priced with: the Treasury rate of its expiry, each cash dividend, our own volatility, and the tests of its quote |
+| `agent/trading/news.py`, `news_agent.py`, `infra/postgres/migrations/019_news.sql` | News store: `first_seen_at` is the only time a test may use; novelty, copies, scores |
+| `common/reader.py`, `agent/trading/names.py` | The one model call that sees outside text (no tools, fixed fields); which names a text or the user means |
+| `agent/answers.py` | Each number of an answer against the source it cites; false claims of a trade; the chat's calculator |
+| `agent/trading/edges.py`, `infra/postgres/migrations/020_graph_edges.sql` | Links between companies with dates: `at(conn, t)` is what was known at t |
 | `agent/trading/costs.py` | The only price list for trading costs: sizing, scoring, paper fills, backtests |
 | `agent/trading/option_view.py`, `frontend/src/components/options/` | Invest → Options: a set of contracts before it is ordered; the position is in the address (`legs=`) |
 | `agent/trading/book_view.py`, `frontend/src/components/book/`, `components/orders/` | Holdings, Risk, Orders, Approvals, Order checks. `/trading/book` reads our own books only |
@@ -92,8 +96,9 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
   names go through `common.graph.label()` / `rel_type()`, and `get_db()` is read-only
   (Neo4j refuses writes); writers ask for `get_db(write=True)`. `tests/test_graph_safety.py`
   fails the build otherwise. `/graph/edit` needs an admin key.
-- Tool output is untrusted data in `fe_agent`: it is enveloped and neutralised,
-  and `prefill_order` needs a user trade request on a ticker the user named.
+- The model with tools never sees text written by strangers: `common/reader.py` turns it into fixed fields, `fe_agent.OUTSIDE`
+  holds a tool's result to them. `prefill_order` needs a user trade request on a name the user wrote or the page shows.
+- Every number in a chat answer is checked by `answers.check`; a new tool returns its numbers as fields, not in prose.
 - Whoever changes positions or cash takes `lock(conn, LEDGER)` before the first read; order of locks:
   order row, `GATE`, `LEDGER`. Cash moves only through `oms.move_cash`. A fill is never dropped
   (`oms.book_reported`), and the broker is never asked twice.

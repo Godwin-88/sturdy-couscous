@@ -77,7 +77,16 @@ export const SECTIONS: Section[] = [
   },
   { id: "analytics", label: "Analytics" },
   { id: "hypotheses", label: "Hypotheses", entityNoun: "Hypothesis" },
-  { id: "intelligence", label: "Intelligence" },
+  {
+    id: "intelligence", label: "News", entityNoun: "Item",
+    subviews: [
+      { id: "stories", label: "Stories" },
+      { id: "names", label: "Names" },
+      { id: "calendar", label: "Calendar" },
+      { id: "regimes", label: "Regimes" },
+      { id: "feeds", label: "Feeds" },
+    ],
+  },
   {
     id: "graph", label: "KG Explorer", entityNoun: "Node",
     subviews: ["Concept", "Strategy", "Regime", "Formula", "Ticker", "Category", "QuizQuestion"].map(t => ({ id: t, label: t })),
