@@ -146,6 +146,9 @@ CONNECTORS: List[Connector] = [
     # ── Data ─────────────────────────────────────────────────────────────────
     Connector("fred", "FRED", "data", "US economic data: interest rates, inflation, release dates.",
               (_key("FRED_API_KEY"),), signup="https://fredaccount.stlouisfed.org/apikeys"),
+    Connector("sec_edgar", "SEC EDGAR", "data", "Annual reports of US companies: which customers they name, and for how much of their revenue.",
+              (Field("contact", "Contact e-mail", "SEC_EDGAR_CONTACT", required=True, help="The SEC asks every program for one and shuts out those without. It is sent with each request to sec.gov and nowhere else."),),
+              signup="https://www.sec.gov/os/webmaster-faq#developers"),
     Connector("embeddings", "Text embeddings", "data", "Finds passages in your books by meaning, not only by words.", (
         _key("EMBEDDING_API_KEY"),
         Field("base_url", "Address", "EMBEDDING_BASE_URL", "url", default="https://api.jina.ai/v1", required=True),

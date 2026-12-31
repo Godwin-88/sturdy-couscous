@@ -12,7 +12,7 @@ import OrdersPage          from "@/components/orders/OrdersPage";
 import BacktestWorkspace   from "@/components/BacktestWorkspace";
 import ContradictionsPanel from "@/components/ContradictionsPanel";
 import BookPage            from "@/components/book/BookPage";
-import IntelligencePanel   from "@/components/IntelligencePanel";
+import NewsPage from "@/components/NewsPage";
 import { AgentSteps }      from "@/components/book/AgentSteps";
 import CryptoPanel from "@/components/CryptoPanel";
 import DreamDEXPanel from "@/components/DreamDEXPanel";
@@ -168,7 +168,7 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "backtest":     return <div className="h-full overflow-hidden"><BacktestWorkspace /></div>;
     case "analytics":    return scroll(<div className="p-3"><AnalyticsPanel /></div>);
     case "hypotheses":   return scroll(<div className="p-3"><HypothesisBoard key={spot.rest[0] === "new" ? "new" : "board"} initialMode={spot.rest[0] === "new" ? "create" : undefined} /></div>);
-    case "intelligence": return scroll(<IntelligencePanel />);
+    case "intelligence": return scroll(<NewsPage />);
     case "graph":        return <GraphTab />;
     case "dreamdex":     return <AssetsFrame><DreamDEXPanel /></AssetsFrame>;
     case "defi":         return scroll(<DefiWorkspace />);

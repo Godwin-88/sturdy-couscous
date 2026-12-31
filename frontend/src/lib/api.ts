@@ -282,12 +282,12 @@ export interface RiskMetrics {
   }[];
 }
 
-export interface NewsResult {
-  ticker_sentiment:  Record<string, number>;
-  concept_sentiment: Record<string, number>;
-  articles:          number;
-  top_headlines:     string[];
+export interface NewsItem {
+  id: string; title: string; link: string; feed: string; also: string[]; tickers: string[]; concepts: string[]; event: string | null;
+  tone: number | null; tone_words: number | null; reader: "off" | "ok" | "failed"; model: string | null; novelty: number; published_at: string | null; first_seen_at: string;
 }
+export interface NewsFeed { feed: string; since: string; last_answer: string | null; last_new: string | null; problem: string | null; silent: boolean }
+export interface NewsResult { items: NewsItem[]; scores: Record<string, { score: number; stories: number }>; min_stories: number; feeds: NewsFeed[]; failed: number }
 
 export interface MacroEvent {
   name:     string;
@@ -810,7 +810,7 @@ export const agentApi = {
     apiFetch<{ ok: boolean }>("/backtest/suggestions/action", {
       method: "POST", body: JSON.stringify({ suggestion_id, action, notes }),
     }),
-  newsLatest:  () => apiFetch<NewsResult>("/intelligence/news"),
+  news: (name?: string, hours = 24) => apiFetch<NewsResult>(`/intelligence/news?hours=${hours}${name ? `&name=${encodeURIComponent(name)}` : ""}`),
   macroLatest: () => apiFetch<MacroResult>("/intelligence/macro"),
 };
 
@@ -2010,6 +2010,7 @@ export const assetsApi = {
   live: (symbols: string[]) => apiFetch<{ prices: Record<string, LivePrice>; problem: string | null }>(`/assets/live?symbols=${encodeURIComponent(symbols.join(","))}`),
   venues: (symbol: string, amount: number) => apiFetch<{ symbol: string; amount: number; places: TradePlace[] }>(`/assets/venues?symbol=${encodeURIComponent(symbol)}&amount=${amount}`),
   compare: (symbols: string[], days = 365) => apiFetch<Comparison>(`/assets/compare?symbols=${encodeURIComponent(symbols.join(","))}&days=${days}`),
+  links: (symbol: string) => apiFetch<{ links: Record<string, { symbol: string; name: string | null; weight: number; source: string; since: string; known_at: string }[]>; runs: Record<string, { ran_at: string; says: string }> }>(`/assets/links?symbol=${encodeURIComponent(symbol)}`),
   universes: () => apiFetch<Universe[]>("/universes"),
   create: (name: string, filter?: Record<string, unknown>) => adminFetch<{ name: string }>("/universes", { method: "POST", body: JSON.stringify({ name, filter }) }),
   setMember: (universe: string, symbol: string, member: boolean) =>

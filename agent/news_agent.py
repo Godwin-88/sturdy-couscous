@@ -1,216 +1,130 @@
 """
-News Agent — fetches financial news, scores sentiment, maps entities to the KG.
+News Agent: reads the feeds, stores each item once (agent/trading/news.py) and scores names.
 
-Sources (all free, no API key required by default):
-  - Yahoo Finance RSS per ticker
-  - Reuters RSS (markets)
-  - FRED release calendar
-
-Entity matching: news mentions are linked to existing Concept/Ticker nodes
-so the KG captures sentiment context for downstream signal fusion.
+A headline is written by strangers. It is read by a model without tools (common/reader.py), stored as data, and
+reaches the graph only as a parameter. Without a model the tone comes from a list of words.
 """
 
-import hashlib
-import os
+import asyncio
 import re
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Dict, List
 
 import feedparser
 import httpx
-import numpy as np
-from common.graph import get_db
+from common import reader
 from common.connectors import llm
+from common.graph import get_db
 from loguru import logger
 
+try:
+    from agent.trading import names, news, register
+    from agent.trading.db import connect
+except ModuleNotFoundError as e:
+    if e.name not in ("agent", "agent.trading"):
+        raise
+    from trading import names, news, register
+    from trading.db import connect
 
-# ── RSS feed registry ─────────────────────────────────────────────────────────
+# Checked on 2026-12-31. Reuters closed its feeds; the general ones of Yahoo and the WSJ answer 404.
 RSS_FEEDS = {
-    "yahoo_markets":  "https://finance.yahoo.com/news/rssindex",
-    "reuters_biz":    "https://feeds.reuters.com/reuters/businessNews",
-    "reuters_mkts":   "https://feeds.reuters.com/reuters/financialsNews",
-    "seeking_alpha":  "https://seekingalpha.com/market_currents.xml",
-    "ft_markets":     "https://www.ft.com/markets?format=rss",
-    "wsj_markets":    "https://feeds.content.dowjones.io/public/rss/mktw_topstories",
+    "seeking_alpha": "https://seekingalpha.com/market_currents.xml",
+    "ft_markets":    "https://www.ft.com/markets?format=rss",
+    "cnbc_markets":  "https://www.cnbc.com/id/20910258/device/rss/rss.html",
+    "fed_press":     "https://www.federalreserve.gov/feeds/press_all.xml",
 }
-
-# Per-ticker Yahoo Finance RSS
-TICKER_FEEDS = {
-    "SPY":  "https://finance.yahoo.com/rss/headline?s=SPY",
-    "QQQ":  "https://finance.yahoo.com/rss/headline?s=QQQ",
-    "BTC":  "https://finance.yahoo.com/rss/headline?s=BTC-USD",
-    "ETH":  "https://finance.yahoo.com/rss/headline?s=ETH-USD",
-    "XLF":  "https://finance.yahoo.com/rss/headline?s=XLF",
-    "GLD":  "https://finance.yahoo.com/rss/headline?s=GLD",
-}
-
-# Financial lexicon for fast VADER-style scoring (no model download needed)
-BULL_WORDS = {
-    "surge", "rally", "soar", "gain", "rise", "beat", "exceed", "strong",
-    "bullish", "upgrade", "buy", "outperform", "record", "growth", "positive",
-    "recovery", "boom", "robust", "accelerate", "upside", "breakout",
-}
-BEAR_WORDS = {
-    "crash", "plunge", "fall", "drop", "miss", "weak", "bearish", "downgrade",
-    "sell", "underperform", "recession", "decline", "loss", "risk", "concern",
-    "fear", "volatile", "crisis", "inflation", "hawkish", "tighten", "default",
-}
-
-# Macro concept keywords → KG Concept node names
-MACRO_KEYWORDS: dict[str, list[str]] = {
-    "Interest Rates":          ["rate", "fed", "fomc", "yield", "treasury", "monetary"],
-    "Inflation":               ["inflation", "cpi", "ppi", "price", "consumer price"],
-    "Volatility":              ["vix", "volatility", "vol", "fear"],
-    "Credit Risk":             ["credit", "spread", "default", "bond", "debt"],
-    "Market Momentum":         ["momentum", "trend", "breakout", "moving average"],
-    "Earnings":                ["earnings", "eps", "revenue", "guidance", "profit"],
-    "Geopolitical Risk":       ["war", "sanction", "geopolit", "conflict", "trade war"],
-    "Liquidity":               ["liquidity", "repo", "funding", "balance sheet"],
-}
+TICKER_FEED = "https://finance.yahoo.com/rss/headline?s="
+PER_FEED, READ_AT_ONCE = 20, 60
 
 
-def _lexicon_score(text: str) -> float:
-    """Fast lexicon-based sentiment: range [-1, 1]."""
-    words  = re.findall(r"\b\w+\b", text.lower())
-    bull   = sum(1 for w in words if w in BULL_WORDS)
-    bear   = sum(1 for w in words if w in BEAR_WORDS)
-    total  = bull + bear
-    if total == 0:
-        return 0.0
-    return round((bull - bear) / total, 3)
+def feed_list(symbols: List[str]) -> Dict[str, str]:
+    return {**RSS_FEEDS, **{f"yahoo:{s}": TICKER_FEED + s for s in symbols}}
 
 
-def _match_concepts(text: str) -> list[str]:
-    """Return KG concept names whose keywords appear in the text."""
-    tl = text.lower()
-    return [concept for concept, kws in MACRO_KEYWORDS.items()
-            if any(kw in tl for kw in kws)]
+def items_of(feed: str, text: str, now: datetime) -> List[Dict[str, Any]]:
+    """The items of one feed. A name's own feed says what the item is about."""
+    hint = {names.prices.canonical(feed.split(":", 1)[1])} if feed.startswith("yahoo:") else set()
+    out = []
+    for e in feedparser.parse(text).entries[:PER_FEED]:
+        title = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", str(getattr(e, "title", "")))).strip()[:300]
+        link = str(getattr(e, "link", ""))[:500]
+        if not title:
+            continue
+        out.append({"id": news.item_id(link, title), "feed": feed, "link": link, "title": title,
+                    "published_at": news.published(getattr(e, "published", None) or getattr(e, "updated", None), now),
+                    "tickers": sorted(hint | names.in_text(title)), "concepts": news.concepts(title), "tone_words": news.tone_of_words(title)})
+    return out
 
 
-def _article_id(url: str, title: str) -> str:
-    return hashlib.md5(f"{url}{title}".encode()).hexdigest()[:16]
+def label(items: List[Dict[str, Any]], ai) -> int:
+    """Tone and event of each item. Returns how many the model failed on; those keep the tone of the word list."""
+    got = reader.read([i["title"] for i in items], reader.with_model(ai), names.known) if ai else [None] * len(items)
+    for i, g in zip(items, got):
+        i.update(tone=i["tone_words"], event=None, reader="off" if not ai else "failed", model=ai.model if ai else None)
+        if g:
+            i.update(tone=g["tone"], event=g["event"], reader="ok", tickers=sorted(set(i["tickers"]) | set(g["tickers"])))
+    return sum(i["reader"] == "failed" for i in items)
 
 
 class NewsAgent:
     def __init__(self):
         self.db = get_db(write=True)
 
-    async def run(self, max_articles: int = 40) -> dict[str, Any]:
-        """
-        Fetch headlines, score sentiment, write NewsEvent nodes to KG,
-        return aggregated sentiment signals per ticker and concept.
-        """
-        articles = await self._fetch_all(max_articles)
-        if not articles:
-            return {"ticker_sentiment": {}, "concept_sentiment": {}, "articles": 0}
+    async def run(self) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        feeds = feed_list(await asyncio.to_thread(register.agent_names))
+        answers = await self._fetch(feeds)
+        return await asyncio.to_thread(self._keep, feeds, answers, now)
 
-        # Optional: enrich with LLM for top 5 articles
-        if (ai := llm.active()) and articles:
-            top = sorted(articles, key=lambda a: abs(a["score"]), reverse=True)[:5]
-            for art in top:
-                art["llm_score"] = await self._llm_score(ai, art["title"] + " " + art.get("summary", ""))
+    async def _fetch(self, feeds: Dict[str, str]) -> Dict[str, Any]:
+        """{feed: text or the exception}"""
+        async def one(client, url):
+            try:
+                r = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+                r.raise_for_status()
+                return r.text
+            except httpx.HTTPStatusError as e:
+                return RuntimeError(f"answered {e.response.status_code}")
+            except Exception as e:
+                return RuntimeError(f"did not answer ({type(e).__name__})")
 
-        # Persist to KG
-        nodes_written = self._write_to_kg(articles)
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+            return dict(zip(feeds, await asyncio.gather(*(one(client, u) for u in feeds.values()))))
 
-        # Aggregate by ticker and concept
-        ticker_sentiment: dict[str, list[float]] = {}
-        concept_sentiment: dict[str, list[float]] = {}
-
-        for art in articles:
-            eff_score = art.get("llm_score", art["score"])
-            for tk in art.get("tickers", []):
-                ticker_sentiment.setdefault(tk, []).append(eff_score)
-            for concept in art.get("concepts", []):
-                concept_sentiment.setdefault(concept, []).append(eff_score)
-
-        agg_ticker  = {k: round(float(np.mean(v)), 3) for k, v in ticker_sentiment.items()}
-        agg_concept = {k: round(float(np.mean(v)), 3) for k, v in concept_sentiment.items()}
-
-        logger.info(f"NewsAgent: {len(articles)} articles | "
-                    f"tickers={list(agg_ticker.keys())} | "
-                    f"{nodes_written} KG nodes written")
-
+    def _keep(self, feeds: Dict[str, str], answers: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+        found: Dict[str, List[Dict[str, Any]]] = {}
+        problems = {f: str(a) for f, a in answers.items() if isinstance(a, Exception)}
+        for f, a in answers.items():
+            if f not in problems:
+                found[f] = items_of(f, a, now)
+                if not found[f]:
+                    problems[f] = "answered without any news"
+        with connect() as conn:
+            fresh = news.unseen(conn, [i for v in found.values() for i in v])[:READ_AT_ONCE]
+        failed = label(fresh, llm.active()) if fresh else 0
+        with connect() as conn:
+            stored = news.add(conn, fresh, now)
+            new = {i["feed"] for i in stored}
+            for f in feeds:
+                news.heard(conn, f, now, f in new, problems.get(f))
+            news.forget_feeds(conn, feeds)
+        with connect() as conn:
+            rows = news.current(news.recent(conn, now), now)
+        self._write_to_kg(stored)
+        scored = news.scores(rows)
+        by_concept: Dict[str, List[float]] = {}
+        for s in news.stories(rows):
+            for c in s["concepts"] if s["tone"] is not None else ():
+                by_concept.setdefault(c, []).append(s["tone"])
+        logger.info(f"news: {len(stored)} new, {len(rows)} in a day, {len(scored)} names scored, reader failed on {failed}")
         return {
-            "ticker_sentiment":  agg_ticker,
-            "concept_sentiment": agg_concept,
-            "articles":          len(articles),
-            "top_headlines":     [a["title"] for a in articles[:5]],
+            "ticker_sentiment": {k.replace("/", "-"): v["score"] for k, v in scored.items()},
+            "concept_sentiment": {k: round(sum(v) / len(v), 3) for k, v in sorted(by_concept.items())},
+            "articles": len(rows), "new": len(stored), "reader_failed": failed, "feeds_down": sorted(problems),
+            "top_headlines": [r["title"] for r in rows if not r["copy_of"]][:5],
         }
 
-    # ── Feed fetching ─────────────────────────────────────────────────────────
-
-    async def _fetch_all(self, max_articles: int) -> list[dict]:
-        articles: list[dict] = []
-        feeds = {**RSS_FEEDS, **{f"ticker_{tk}": url for tk, url in TICKER_FEEDS.items()}}
-
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
-            for feed_name, url in feeds.items():
-                try:
-                    resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
-                    parsed = feedparser.parse(resp.text)
-                    ticker_hint = feed_name.replace("ticker_", "") if "ticker_" in feed_name else None
-
-                    for entry in parsed.entries[:8]:
-                        title   = getattr(entry, "title", "")
-                        summary = getattr(entry, "summary", "")
-                        link    = getattr(entry, "link", "")
-                        pub     = getattr(entry, "published", datetime.utcnow().isoformat())
-                        text    = f"{title} {summary}"
-
-                        art = {
-                            "id":       _article_id(link, title),
-                            "title":    title,
-                            "summary":  summary[:400],
-                            "url":      link,
-                            "source":   feed_name,
-                            "pub_date": str(pub)[:10],
-                            "score":    _lexicon_score(text),
-                            "tickers":  ([ticker_hint] if ticker_hint else []) + self._extract_tickers(text),
-                            "concepts": _match_concepts(text),
-                        }
-                        articles.append(art)
-
-                except Exception as e:
-                    logger.debug(f"Feed {feed_name} failed: {e}")
-
-        # Deduplicate by id, keep most recent
-        seen: set[str] = set()
-        unique = []
-        for a in articles:
-            if a["id"] not in seen:
-                seen.add(a["id"])
-                unique.append(a)
-
-        return unique[:max_articles]
-
-    def _extract_tickers(self, text: str) -> list[str]:
-        known = list(TICKER_FEEDS.keys()) + ["AAPL", "MSFT", "AMZN", "NVDA", "META",
-                                              "TSLA", "JPM", "GS", "GLD", "TLT"]
-        found = []
-        for tk in known:
-            pattern = rf"\b{re.escape(tk)}\b"
-            if re.search(pattern, text, re.IGNORECASE):
-                found.append(tk)
-        return list(set(found))
-
-    # ── LLM enrichment ────────────────────────────────────────────────────────
-
-    async def _llm_score(self, ai: llm.Model, text: str) -> float:
-        prompt = (
-            "You are a financial analyst. Score the sentiment of this headline "
-            "from -1.0 (very bearish) to +1.0 (very bullish) for equities. "
-            "Reply with a single float only.\n\n" + text[:600]
-        )
-        try:
-            answer = await llm.achat(ai, [{"role": "user", "content": prompt}], 8, 0.0, timeout=20.0)
-            return float(np.clip(float(answer.strip()), -1, 1))
-        except Exception:
-            return 0.0
-
-    # ── KG persistence ────────────────────────────────────────────────────────
-
-    # A headline is written by strangers: it only ever travels as a parameter.
+    # A headline is written by strangers: it only ever travels as a parameter. The graph keeps a link to the row.
     _MERGE_NEWS = """
         MERGE (n:NewsEvent {id: $id})
         SET n.title = $title, n.sentiment = $score, n.source = $source,
@@ -225,20 +139,21 @@ class NewsAgent:
         MERGE (n)-[:RELATED_TO {score: $score}]->(c)
     """
 
-    def _write_to_kg(self, articles: list[dict]) -> int:
+    def _write_to_kg(self, items: List[Dict[str, Any]]) -> int:
         written = 0
-        for art in articles:
-            key = {"id": art["id"], "score": float(art.get("llm_score", art["score"]))}
+        for i in items:
+            if i.get("tone") is None:       # nothing to say about a name
+                continue
+            key = {"id": i["id"], "score": float(i["tone"])}
+            day = i["published_at"].date().isoformat() if i.get("published_at") else "unknown"
             try:
-                self.db.execute(self._MERGE_NEWS, {
-                    **key, "title": str(art["title"])[:200], "source": str(art["source"]),
-                    "pub_date": str(art["pub_date"]), "fetched_at": str(datetime.utcnow().date()),
-                })
+                self.db.execute(self._MERGE_NEWS, {**key, "title": str(i["title"])[:200], "source": str(i["feed"]),
+                                                   "pub_date": day, "fetched_at": i["first_seen_at"].date().isoformat()})
                 written += 1
-                for tk in art.get("tickers", []):
-                    self.db.execute(self._LINK_TICKER, {**key, "symbol": tk})
-                for concept in art.get("concepts", []):
-                    self.db.execute(self._LINK_CONCEPT, {**key, "concept": concept})
+                for tk in i["tickers"]:
+                    self.db.execute(self._LINK_TICKER, {**key, "symbol": tk.split("/")[0]})
+                for c in i["concepts"]:
+                    self.db.execute(self._LINK_CONCEPT, {**key, "concept": c})
             except Exception as e:
-                logger.warning(f"KG write failed for article {art['id']}: {e}")
+                logger.warning(f"graph: news item {i['id']} not written: {type(e).__name__}")
         return written

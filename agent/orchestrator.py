@@ -43,7 +43,7 @@ from kg_signal_generator import KGSignalGenerator
 from common import events
 from common.db import connect
 from hedge_agent import HedgeAgent
-from trading import costs as trading_costs, register, screener
+from trading import costs as trading_costs, edges, news as news_items, register, screener
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
@@ -182,14 +182,15 @@ class Orchestrator:
             if self._tick % NEWS_EVERY == 0:
                 try:
                     with events.span("news") as ev:
-                        news_result = await self.news_agent.run(max_articles=40)
-                        ev.set(articles=news_result.get("articles", 0))
+                        news_result = await self.news_agent.run()
+                        ev.set(articles=news_result.get("articles", 0), failed=news_result.get("reader_failed", 0))
                     await self._cache_news(news_result)
                     audit["steps"].append({"agent": "NewsAgent", "status": "ok",
                                            "articles": news_result.get("articles", 0)})
                     logger.info(f"NewsAgent: {news_result.get('articles', 0)} articles")
                 except Exception as e:
                     logger.warning(f"NewsAgent failed: {e}")
+                    self._last_news = {}     # yesterday's news is not today's forecast
 
             # ── Step 2b: Macro calendar (slower cycle) ─────────────────────────
             macro_result: dict = {}
@@ -628,6 +629,9 @@ class Orchestrator:
         raw = [(c["source"], e["ticker"], c["score"]) for e in ensemble for c in e["components"]]
         with connect() as conn:
             recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, price, cost=cost)
+            # Does news go on or turn around? Both are recorded; neither has weight before its outcomes show skill (TUR3).
+            for source, days, tk, z in news_items.forecasts({k: {"score": v} for k, v in news.items()}):
+                recorded += store.record_predictions(conn, cycle_id, regime, now, [(source, tk, z)], [], price, horizon_days=days, cost=cost)
         skills = {src: combiner.skill_for(evidence[src]) for src in sources}
         kg_written = feedback.write_skills(get_db(write=True), regime, skills, now.isoformat())
         for e in ensemble:
@@ -687,7 +691,6 @@ class Orchestrator:
 
     async def _cache_news(self, news_result: dict):
         r = aioredis.from_url(self._redis_url())
-        await r.set("graphalpha:news_latest", json.dumps(news_result), ex=1800)
         await r.publish("graphalpha:events", json.dumps({
             "event":     "news_updated",
             "articles":  news_result.get("articles", 0),
@@ -854,6 +857,7 @@ class Orchestrator:
         async def work():
             try:
                 await asyncio.to_thread(screener.refresh)
+                await asyncio.to_thread(edges.refresh)       # the links between companies, once a week
             except Exception as exc:
                 logger.warning(f"asset list not refreshed: {exc}")
         self._screening = asyncio.create_task(work())

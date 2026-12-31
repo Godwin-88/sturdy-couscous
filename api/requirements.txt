@@ -31,3 +31,4 @@ groq>=0.15.0
 
 # quant_engine (Rust pricing & risk engine) is built in the Dockerfile's engine stage,
 # pinned by QUANT_ENGINE_REF; for local dev see CLAUDE.md.
+feedparser==6.0.11         # RSS feed parsing for NewsAgent

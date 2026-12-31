@@ -11,6 +11,7 @@ import random
 import re
 import string
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -54,8 +55,8 @@ def news_agent(db):
 
 
 def article(title, i=0):
-    return {"id": f"n{i}", "title": title, "score": -0.5, "source": title[:30], "pub_date": title[:10],
-            "tickers": ["SPY"], "concepts": ["Inflation"]}
+    return {"id": f"n{i}", "title": title, "tone": -0.5, "feed": title[:30], "published_at": None,
+            "first_seen_at": datetime(2026, 12, 31, tzinfo=timezone.utc), "tickers": ["SPY"], "concepts": ["Inflation"]}
 
 
 # ── hermetic ────────────────────────────────────────────────────────────────

@@ -281,3 +281,27 @@ def test_a_short_call_is_reported_before_the_dividend_its_holder_wants(db, monke
     assert expiry.report(db, NOW, quotes)["assignments"] == []
     monkeypatch.setattr(pc, "dividends", lambda s, u, n: {x: divs for x in s})
     assert expiry.report(db, NOW, {**quotes, "SPY": Q(440, 440.1, ts=NOW)})["assignments"] == []
+
+
+def test_every_expiry_is_asked_for_not_only_this_week(monkeypatch):
+    """Alpaca answers up to the coming weekend unless a last day is given: SPY showed 1 expiry of 36 (2026-12-31)."""
+    import types
+    from datetime import date, timedelta
+
+    om = pytest.importorskip("options_market")
+    asked = []
+
+    class Client:
+        def get_option_contracts(self, req):
+            asked.append(req)
+            last = req.expiration_date_lte or date.today() + timedelta(days=3)
+            days = [date.today() + timedelta(days=d) for d in (1, 30, 90, 400)]
+            rows = [types.SimpleNamespace(model_dump=lambda d=d, k=k: {"expiration_date": d, "strike_price": k}) for d in days if d <= last for k in (99.0, 100.0)]
+            return types.SimpleNamespace(option_contracts=rows, next_page_token=None)
+
+    p = om.OptionsDataProvider.__new__(om.OptionsDataProvider)
+    p._cache, p._trading_client = {}, Client()
+    monkeypatch.setattr(om.OptionsDataProvider, "is_configured", lambda self: True)
+    monkeypatch.setattr(om.OptionsDataProvider, "_spot", staticmethod(lambda u: 100.0))
+    assert len(p.get_expirations("SPY")) == 4
+    assert float(asked[0].strike_price_gte) == 97.0 and asked[0].expiration_date_lte > date.today() + timedelta(days=1000)

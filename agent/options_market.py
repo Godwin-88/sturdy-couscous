@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pandas as pd
@@ -41,6 +41,7 @@ except ImportError:  # pragma: no cover - api container mounts agent/ as a packa
 CONTRACT_CACHE_TTL = float(os.getenv("ALPACA_DATA_CACHE_TTL", 240))
 QUOTE_CACHE_TTL = 20.0        # seconds: quotes are asked again, the list of contracts is not
 PAGE = 10_000                 # Alpaca's largest page of contracts
+LAST_EXPIRY_DAYS = 1200       # the longest options run about three years
 
 
 class OptionsDataProvider:
@@ -111,6 +112,9 @@ class OptionsDataProvider:
             underlying_symbols=[underlying.upper()],
             status="active",
             expiration_date=expiration,
+            # Without a last day Alpaca lists only what expires by the coming weekend.
+            expiration_date_gte=None if expiration else date.today(),
+            expiration_date_lte=None if expiration else date.today() + timedelta(days=LAST_EXPIRY_DAYS),
             type=t,
             strike_price_gte=str(strike_gte) if strike_gte is not None else None,
             strike_price_lte=str(strike_lte) if strike_lte is not None else None,
@@ -132,7 +136,13 @@ class OptionsDataProvider:
 
     def get_expirations(self, underlying: str) -> list[str]:
         """Distinct available option expirations for an underlying (ISO dates, sorted)."""
-        contracts = self.get_contracts(underlying, limit=3 * PAGE)
+        contracts: list[dict] = []
+        if spot := self._spot(underlying):       # every expiry has strikes near the price; all strikes would be over 10,000 contracts
+            for width in (0.03, 0.15):
+                contracts = self.get_contracts(underlying, strike_gte=round(spot * (1 - width), 2), strike_lte=round(spot * (1 + width), 2), limit=3 * PAGE)
+                if len(contracts) >= 6:
+                    break
+        contracts = contracts or self.get_contracts(underlying, limit=5 * PAGE)
         return sorted({str(c.get("expiration_date")) for c in contracts if c.get("expiration_date")})
 
     def get_strikes(self, underlying, expiration=None, contract_type=None):
@@ -140,6 +150,19 @@ class OptionsDataProvider:
                                        contract_type=contract_type, limit=2000)
         return sorted({float(c["strike_price"]) for c in contracts
                        if c.get("strike_price") is not None})
+
+    @staticmethod
+    def _spot(underlying: str) -> float | None:
+        try:
+            from trading import quotes
+        except ImportError:
+            from agent.trading import quotes
+        try:
+            q = quotes.alpaca_quotes({underlying.upper(): "equity"}).get(underlying.upper())
+        except Exception as e:
+            logger.debug(f"no price for {underlying}: {type(e).__name__}")
+            return None
+        return (q.bid + q.ask) / 2 if q and q.bid > 0 and q.ask > 0 else None
 
     # ── Quotes, priced by our own engine ───────────────────────────────────────
     def get_snapshot(self, contract_symbol: str) -> dict:

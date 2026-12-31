@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 import numpy as np
@@ -13,7 +13,7 @@ from common.db import connect, reports
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from agent.trading import assets, market, prices, register, screener, where
+from agent.trading import assets, edges, market, prices, register, screener, where
 from routes.trading import _jsonable, require_admin
 
 router = APIRouter(tags=["assets"])
@@ -117,6 +117,28 @@ def compare(symbols: str = Query(max_length=200), days: int = Query(365, ge=60, 
     return {"symbols": names, "days": len(table), "first": str(table.index[0])[:10], "last": str(table.index[-1])[:10],
             "dates": [str(d)[:10] for d in growth.index], "growth": {n: [round(float(x), 3) for x in growth[n]] for n in names},
             "correlation": [[round(float(x), 4) for x in row] for row in r[names].corr().to_numpy()]}
+
+
+@router.get("/assets/links")
+def links(symbol: str = Query(max_length=20), at: Optional[datetime] = None) -> Dict[str, Any]:
+    """The names this one is linked to, now or as known at a past moment, and when each kind was last read."""
+    t = at or datetime.now(timezone.utc)
+    t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    s = prices.canonical(symbol)
+    with reports() as conn:
+        rows = edges.at(conn, t, symbol=s)
+        with conn.cursor() as cur:
+            cur.execute("SELECT type, ran_at, says FROM graph_edge_runs")
+            runs = {k: {"ran_at": a, "says": w} for k, a, w in cur.fetchall()}
+            others = sorted({r["to_symbol"] if r["from_symbol"] == s else r["from_symbol"] for r in rows})
+            cur.execute("SELECT symbol, name FROM assets WHERE symbol = ANY(%s)", (others,))
+            names = dict(cur.fetchall())
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        o = r["to_symbol"] if r["from_symbol"] == s else r["from_symbol"]
+        kind = r["type"] if r["type"] != "SUPPLIES" else "CUSTOMER" if r["from_symbol"] == s else "SUPPLIER"
+        out.setdefault(kind, []).append({"symbol": o, "name": names.get(o), "weight": r["weight"], "source": r["source"], "since": r["valid_from"], "known_at": r["known_at"]})
+    return _jsonable({"links": out, "runs": runs})
 
 
 @router.get("/assets/{symbol:path}")
