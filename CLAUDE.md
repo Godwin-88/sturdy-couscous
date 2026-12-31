@@ -48,10 +48,12 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `infra/postgres/postgresql.conf` | Every server setting that differs from the default, with its reason |
 | `infra/postgres/migrations/012_ledger_checks.sql` | Known states, quantities and classes; the order state machine as a trigger |
 | `infra/postgres/migrations/013_evidence_entries.sql` | `evidence_entries`, `evidence_checks` |
+| `infra/postgres/migrations/015_prices.sql` | `price_bars`, `corporate_actions` (never changed, only closed), `price_loads`, `price_issues`, `price_confirmations` |
 | `infra/postgres/migrations/014_system_events.sql` | Events, daily totals, cycle outcome and error, alarms and messages, `promise_state` |
 | `infra/postgres/migrations/011_comparison_state.sql` | State, venue and reason of each comparison with a broker |
 | `infra/postgres/migrations/009_connectors.sql` | `connector_settings`, `connector_choices`, `connector_log` |
 | `agent/trading/evidence.py` | EvidenceChain in Postgres, one row for each entry; checked whole every day and after a restore |
+| `agent/trading/prices.py` | Our own daily prices as traded and as known (`load`, `table`, `closes`, `as_of`), splits and dividends, held prices, `annualise` |
 | `common/events.py` | One event for each step (`trace`, `span`); never blocks or changes an order; new body fields go in `FIELDS` |
 | `agent/trading/health.py`, `promises.py`, `alarms.py` | Parts and their age; five promises with failure budgets; alarms, e-mail and the daily "all is well" (watched by the API's process) |
 | `api/routes/operate.py` | `/operate/*`: health, events, causes, traces, alarms |
@@ -103,6 +105,8 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
   `cash_entries`, `evidence_entries`, …): correct with a new row. A new table of that kind goes on the list in
   `infra/postgres/migrations/roles.sql`; tests that tamper use `db_roles.as_admin`.
 - Before a release with a migration: `scripts/rehearse_migrations.sh` (the newest backup, every migration twice).
+- Daily prices are downloaded only in `prices.py`; everyone else reads the store. Missing prices are an error, never an invented series.
+  Finished days only; `today=True` adds the running day for a price now, never for a forecast or a test. Several names are joined by date.
 - A cycle ends `ok`, `failed` or `unknown` (old prices) and is always stored. A step that everything rests on goes in `Orchestrator.NEEDED`.
 - An alarm's text has no balance and no position in it. A new rule goes in `alarms.wrong` and in the drill (`test_events_alarms.py`).
 - Nobody opens a connection except `common/db.py`. No broker call, download or long calculation inside `connect()`:

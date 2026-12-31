@@ -109,27 +109,14 @@ def download_market_data(req: DataDownloadRequest):
     # ── yfinance data ──────────────────────────────────────────────────────
     if req.tickers:
         try:
-            raw = yf.download(
-                req.tickers,
-                start=req.start,
-                end=req.end,
-                interval=req.interval,
-                auto_adjust=True,
-                progress=False,
-            )
-            if raw.empty:
-                result["error_yfinance"] = "yfinance returned empty data for the given tickers/range"
+            from datetime import date
+            from agent.trading import prices
+            if req.interval != "1d":
+                raise ValueError("only daily prices are kept")
+            closes, _ = prices.table(req.tickers, date.fromisoformat(req.start), date.fromisoformat(req.end))
+            if closes.empty:
+                result["error_yfinance"] = "no prices for these tickers in this range"
             else:
-                # Normalise multi-index columns
-                if isinstance(raw.columns, pd.MultiIndex):
-                    # Reorganise: for each ticker, get Close prices
-                    closes = raw.xs("Close", axis=1, level=0, drop_level=True) if "Close" in raw.columns.get_level_values(0) else raw
-                else:
-                    closes = raw
-
-                closes = closes.loc[:, ~closes.columns.duplicated()]
-                closes = closes.sort_index()
-
                 if req.combine:
                     # Build a combined structure with each ticker as a column + date index
                     price_data = []

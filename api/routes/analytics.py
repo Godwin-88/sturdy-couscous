@@ -18,7 +18,6 @@ import pandas as pd
 from common.db import reports
 import psycopg2.extras
 import redis
-import yfinance as yf
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from scipy import stats as sp_stats
@@ -79,40 +78,6 @@ def _sanitize(obj: Any) -> Any:
     return obj
 
 
-def _fetch_yfinance(
-    ticker: str,
-    start_date: str,
-    end_date: str,
-    interval: str = "1d",
-) -> Optional[pd.DataFrame]:
-    """Fetch OHLCV data from yfinance with Redis caching."""
-    cache_key = f"graphalpha:analytics:yf:{ticker}:{start_date}:{end_date}:{interval}"
-    r = _redis()
-    cached = r.get(cache_key)
-    if cached:
-        return pd.read_json(pd.io.common.StringIO(cached))
-
-    try:
-        t = yf.Ticker(ticker)
-        df = t.history(start=start_date, end=end_date, interval=interval)
-        if df.empty:
-            return None
-        if isinstance(df.columns, pd.MultiIndex):
-            if df.columns.nlevels >= 2:
-                df.columns = df.columns.get_level_values(0)
-            else:
-                df.columns = [str(c) for c in df.columns]
-        df.columns = [str(c)[0].upper() + str(c)[1:] for c in df.columns]
-        df = df.loc[:, [c for c in ("Open", "High", "Low", "Close", "Volume") if c in df.columns]].dropna()
-        if df.empty:
-            return None
-        # Cache
-        r.setex(cache_key, CACHE_TTL, df.to_json(date_format="iso"))
-        return df
-    except Exception:
-        return None
-
-
 def _market_data_source() -> str:
     """'alpaca' when the market-data provider is enabled, else 'yfinance'."""
     try:
@@ -130,36 +95,17 @@ def _fetch_price_series(
     end_date: str,
     interval: str = "1d",
 ) -> Optional[pd.DataFrame]:
-    """Fetch OHLCV price data — Alpaca market data first, yfinance fallback.
+    """Adjusted OHLCV from the platform's own price store (weekly and hourly bars: from the supplier)."""
+    from agent.alpaca_data import provider
+    df = provider.get_ohlcv_range(ticker, start_date, end_date, interval)
+    return None if df is None or df.empty else df
 
-    The analytics stack is Alpaca-primary (the platform trades Alpaca paper
-    and its market data is authoritative). The legacy yfinance helper remains
-    only as a fallback for unconfigured/empty Alpaca feeds and symbols Alpaca
-    does not carry (^VIX/^VXN). Results are Redis-cached like the old helper.
-    """
-    cache_key = f"graphalpha:analytics:px:{ticker}:{start_date}:{end_date}:{interval}"
-    r = _redis()
-    cached = r.get(cache_key)
-    if cached:
-        return pd.read_json(pd.io.common.StringIO(cached))
 
-    df = None
-    try:
-        from agent.alpaca_data import provider as _alpaca_feed
-        if _alpaca_feed.is_enabled():
-            df = _alpaca_feed.get_ohlcv_range(ticker, start_date, end_date, interval)
-    except Exception:
-        df = None
-
-    if df is None or df.empty:
-        df = _fetch_yfinance(ticker, start_date, end_date, interval)
-    if df is None or df.empty:
-        return None
-    try:
-        r.setex(cache_key, CACHE_TTL, df.to_json(date_format="iso"))
-    except Exception:
-        pass
-    return df
+def _closes_by_date(tickers: list[str]) -> dict[str, np.ndarray]:
+    """Closes on the days all tickers share, so that row n is the same day for each."""
+    got = {t: d["Close"] for t in tickers if (d := _fetch_price_series(t, "2020-01-01", datetime.utcnow().strftime("%Y-%m-%d"))) is not None}
+    both = pd.concat(got, axis=1, join="inner").dropna() if got else pd.DataFrame()
+    return {t: both[t].to_numpy() for t in both.columns}
 
 
 def _fetch_system_series(
@@ -1224,9 +1170,7 @@ def _run_forecast_inner(req_dict: dict) -> dict:
     vecm_k_ar_diff = req_dict.get("vecm_k_ar_diff", 2)
 
     # Fetch data inside subprocess
-    import yfinance as yf
-    t = yf.Ticker(ticker)
-    df = t.history(start="2020-01-01", end=datetime.utcnow().strftime("%Y-%m-%d"))
+    df = _fetch_price_series(ticker, "2020-01-01", datetime.utcnow().strftime("%Y-%m-%d"))
     if df is None or df.empty:
         return {"error": f"No data for {ticker}"}
 
@@ -1351,11 +1295,7 @@ def _run_forecast_inner(req_dict: dict) -> dict:
         from statsmodels.tsa.api import VAR as VARModel
 
         all_tickers = [ticker] + [t for t in compare_tickers if t != ticker]
-        price_data: dict[str, np.ndarray] = {}
-        for t in all_tickers:
-            t_df = yf.Ticker(t).history(start="2020-01-01", end=datetime.utcnow().strftime("%Y-%m-%d"))
-            if t_df is not None and not t_df.empty:
-                price_data[t] = t_df["Close"].dropna().values
+        price_data = _closes_by_date(all_tickers)
 
         if len(price_data) < 2:
             return {"error": "Need at least 2 tickers with valid data for VAR"}
@@ -1424,11 +1364,7 @@ def _run_forecast_inner(req_dict: dict) -> dict:
         from statsmodels.tsa.vector_ar.vecm import VECM as VECMModel, select_coint_rank
 
         all_tickers = [ticker] + [t for t in compare_tickers if t != ticker]
-        price_data: dict[str, np.ndarray] = {}
-        for t in all_tickers:
-            t_df = yf.Ticker(t).history(start="2020-01-01", end=datetime.utcnow().strftime("%Y-%m-%d"))
-            if t_df is not None and not t_df.empty:
-                price_data[t] = t_df["Close"].dropna().values
+        price_data = _closes_by_date(all_tickers)
 
         if len(price_data) < 2:
             return {"error": "Need at least 2 tickers with valid data for VECM"}

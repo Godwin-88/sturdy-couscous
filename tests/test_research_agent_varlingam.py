@@ -12,10 +12,11 @@ from agent import research_agent as ra
 def test_varlingam_edges_use_the_fitted_ticker_order(monkeypatch):
     tickers = ra.VARLINGAM_TICKERS
     growth = {t: 1.01 + 0.01 * i for i, t in enumerate(tickers)}
-    ordered = sorted(tickers)  # the column order yfinance returns
+    ordered = sorted(tickers)  # not the order of the labels
     assert ordered != tickers
     close = pd.DataFrame({t: 100 * growth[t] ** np.arange(6) for t in ordered})
-    monkeypatch.setattr(ra.yf, "download", lambda *a, **k: pd.concat({"Close": close}, axis=1))
+    from agent.trading import prices
+    monkeypatch.setattr(prices, "closes", lambda symbols, start: close[list(symbols)])
 
     seen = {}
 

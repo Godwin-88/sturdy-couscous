@@ -222,7 +222,7 @@ class HedgeAgent:
                 from agent.alpaca_data import provider
             except ImportError:  # the agent container has no package named `agent`
                 from alpaca_data import provider  # type: ignore
-            df = provider.get_ohlcv(underlying.upper(), days=4)
+            df = provider.get_ohlcv(underlying.upper(), days=4, today=True)
             if df is not None and not getattr(df, "empty", True) and "Close" in df.columns:
                 return float(df["Close"].iloc[-1])
         except Exception as e:

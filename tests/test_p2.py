@@ -9,6 +9,8 @@ os.environ.setdefault("AGENT_MAX_DRAWDOWN_HALT", "0.10")
 
 import sys
 import unittest
+
+import pytest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -190,6 +192,7 @@ class RiskSimNoPriceTest(unittest.TestCase):
         self.assertEqual(order.rejection_reason, "no_price")
 
 
+@pytest.mark.usefixtures("stored_prices")
 class EventEngineIntegrationTest(unittest.TestCase):
     def test_produces_output_arrays(self):
         from backtest.event_engine import EventEngine
@@ -224,6 +227,7 @@ class EventEngineIntegrationTest(unittest.TestCase):
             self.assertIn("timestamp", e)
 
 
+@pytest.mark.usefixtures("stored_prices")
 class CLISmokeTest(unittest.TestCase):
     def test_single_run(self):
         from backtest.cli import main

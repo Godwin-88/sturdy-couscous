@@ -30,7 +30,7 @@ def _r() -> redis.Redis:
 def tape(pair: str, days: int = 90):
     """Price/vol tape for a crypto pair (the chain-equivalent)."""
     try:
-        df = provider.get_ohlcv(pair, days=days)
+        df = provider.get_ohlcv(pair, days=days, today=True)
     except Exception as e:
         logger.warning(f"crypto tape failed {pair}: {e}")
         return {"pair": pair, "rows": 0, "prices": []}
@@ -67,7 +67,7 @@ def _quote_usd_rate(pair: str) -> float:
     if quote == "USD":
         return 1.0
     try:
-        df = provider.get_ohlcv(f"{quote}/USD", days=2)
+        df = provider.get_ohlcv(f"{quote}/USD", days=2, today=True)
         if df is not None and not getattr(df, "empty", True):
             return float(df["Close"].iloc[-1])
     except Exception:
@@ -96,7 +96,7 @@ def preview(req: PreviewRequest):
     _r().setex(key, 600, __import__("json").dumps(proposal))
     spot = 0.0
     try:
-        df = provider.get_ohlcv(req.pair, days=2)
+        df = provider.get_ohlcv(req.pair, days=2, today=True)
         if df is not None and not getattr(df, "empty", True):
             spot = float(df["Close"].iloc[-1])
     except Exception:

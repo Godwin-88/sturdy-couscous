@@ -38,7 +38,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import Today from "@/components/Today";
 import PlannedPage from "@/components/PlannedPage";
 import BackupsPage from "@/components/BackupsPage";
-import { AlarmsPage, CyclesPage, HealthPage } from "@/components/OperatePages";
+import { AlarmsPage, CyclesPage, PricesPage, HealthPage } from "@/components/OperatePages";
 import Workspace from "@/components/workspace/Workspace";
 import { locate, redirectFor, sectionUrl } from "@/lib/nav";
 import { researchApi, hypothesisApi } from "@/lib/api";
@@ -153,6 +153,7 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "account":      return scroll(<div className="p-4"><PnLDashboard onNavigate={onNavigate} /></div>);
     case "optionpnl":    return scroll(<div className="p-4"><OptionPnlPanel /></div>);
     case "cycles":       return <CyclesPage />;
+    case "prices":       return <PricesPage />;
     case "health":       return <HealthPage />;
     case "alarms":       return <AlarmsPage />;
     case "backups":      return <BackupsPage />;

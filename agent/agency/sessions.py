@@ -22,6 +22,9 @@ OPEN, CLOSE = time(9, 30), time(16, 0)
 # By 20:30 New York both the stock close and the day's crypto bar (00:00 UTC) are final.
 SETTLED = time(20, 30)
 EPOCH = "2000-01-03"
+# Closed for a whole day outside the rules: 11 September 2001, the funerals of four presidents, hurricane Sandy.
+CLOSED = ["2001-09-11", "2001-09-12", "2001-09-13", "2001-09-14", "2004-06-11", "2007-01-02", "2012-10-29", "2012-10-30",
+          "2018-12-05", "2025-01-09"]
 
 
 class _Nyse(AbstractHolidayCalendar):
@@ -37,7 +40,7 @@ class _Nyse(AbstractHolidayCalendar):
 
 @lru_cache(maxsize=1)
 def _calendar() -> np.busdaycalendar:
-    days = _Nyse().holidays("2000-01-01", "2060-12-31").values.astype("datetime64[D]")
+    days = np.concatenate([_Nyse().holidays("2000-01-01", "2060-12-31").values.astype("datetime64[D]"), np.array(CLOSED, "datetime64[D]")])
     return np.busdaycalendar(holidays=days)
 
 

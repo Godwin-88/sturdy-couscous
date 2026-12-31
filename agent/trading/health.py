@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import backups, comparison, market
+from . import backups, comparison, market, prices
 from .db import connect, dict_cursor
 from .quant import engine_build, engine_version
 
@@ -135,6 +135,14 @@ def _answers(id: str, name: str, ask: Callable[[], None]) -> Dict[str, Any]:
         return _part(id, name, False, str(exc) if type(exc) is RuntimeError else f"does not answer ({type(exc).__name__})")
 
 
+def _price_issues() -> Optional[int]:
+    try:
+        with connect() as conn:
+            return len(prices.issues(conn))
+    except Exception:
+        return None
+
+
 def parts(now: Optional[float] = None) -> List[Dict[str, Any]]:
     now = now if now is not None else time.time()
     out = [_answers("database", "Database", _database)]
@@ -148,7 +156,9 @@ def parts(now: Optional[float] = None) -> List[Dict[str, Any]]:
         except Exception as exc:
             out.append(_part(id, name, None, f"could not be checked ({type(exc).__name__})"))
     why = _keep("prices", 60, lambda: market.problem(now))
-    out.append(_part("prices", "Price history", why is None, why or f"complete to {market.last_session(now)}", link="/markets"))
+    waiting = _keep("price_issues", 60, _price_issues) if out[0]["ok"] else None
+    more = "" if not waiting else f"; {waiting} {'price needs' if waiting == 1 else 'prices need'} a look"
+    out.append(_part("prices", "Price history", why is None, (why or f"complete to {market.last_session(now)}") + more, link="/operate/prices"))
     out.append(_answers("messages", "Message store (Redis)", _redis))
     out.append(_answers("graph", "Knowledge graph", _graph))
     used = disk()

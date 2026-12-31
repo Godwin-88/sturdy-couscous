@@ -25,6 +25,7 @@ from loguru import logger
 
 from common import events
 
+from . import prices
 from ._compat import agent_module
 from .quant import gateway
 
@@ -67,43 +68,12 @@ def sessions_until(expiry: date, now: float) -> int:
 
 
 def fetch_bars(symbols: Mapping[str, str], start: date, end: date) -> Dict[str, pd.DataFrame]:
-    """Adjusted daily bars (Close, Volume in units) by date. Missing symbols are left out."""
-    provider = agent_module("alpaca_data").provider
-    out: Dict[str, pd.DataFrame] = {}
-    stocks = [s for s, c in symbols.items() if c != "crypto"]
-    if stocks and provider.is_enabled():
-        from alpaca.data.enums import Adjustment, DataFeed
-        from alpaca.data.requests import StockBarsRequest
-        from alpaca.data.timeframe import TimeFrame
-
-        # The free feed sees one exchange, a few percent of all volume; the full tape is
-        # free for finished days, so it is asked first.
-        for feed in (DataFeed.SIP, None):
-            try:
-                resp = provider.stock_client.get_stock_bars(StockBarsRequest(
-                    symbol_or_symbols=stocks, timeframe=TimeFrame.Day, adjustment=Adjustment.ALL, feed=feed,
-                    start=datetime.combine(start, datetime.min.time()),
-                    end=datetime.combine(end, datetime.max.time())))
-                for s in stocks:
-                    f = provider._barset_to_frame(resp, s)
-                    if f is not None and not f.empty:
-                        out[s] = f
-                break
-            except Exception as exc:
-                logger.warning(f"adjusted bars ({feed or 'default feed'}) failed: {exc}")
-    for s, c in symbols.items():
-        if s in out:
-            continue
-        if c == "crypto" and provider.is_enabled():
-            f = provider._fetch_alpaca_range(s, start.isoformat(), end.isoformat())
-        else:
-            f = provider._fetch_yfinance_range(s.replace("/", "-"), start.isoformat(),
-                                               (pd.Timestamp(end) + pd.Timedelta(days=1)).date().isoformat())
-            if c == "crypto" and f is not None and not f.empty and "Volume" in f:
-                f = f.assign(Volume=f["Volume"] / f["Close"])  # Yahoo quotes crypto volume in dollars
-        if f is not None and not f.empty:
-            out[s] = f
-    return out
+    """Adjusted daily bars (Close, Volume in units) by date from our own store. Missing symbols are left out."""
+    got = prices.load(symbols, start, end)
+    for s, f in got.items():
+        if f.attrs["missing"]:
+            logger.warning(f"{s}: no price for {len(f.attrs['missing'])} sessions, last {f.attrs['missing'][-1]}")
+    return got
 
 
 def fetch_open_interest(symbol: str) -> Optional[float]:
@@ -134,9 +104,17 @@ def bars(symbols: Mapping[str, str], now: float, fetch: bool = True) -> Dict[str
             f.index = [pd.Timestamp(t).date() for t in f.index]
             f = f[[d <= end and s.is_session(d) for d in f.index]]
             if len(f):
-                _bars[(k, end)] = f[~f.index.duplicated(keep="last")].sort_index()
+                attrs = dict(f.attrs)
+                f = f[~f.index.duplicated(keep="last")].sort_index()
+                f.attrs = attrs
+                _bars[(k, end)] = f
         _down.clear()
     return {k: _bars[(k, end)] for k in symbols if (k, end) in _bars}
+
+
+def forget() -> None:
+    """Read the store again at the next question."""
+    _bars.clear()
 
 
 def _judge(f: Optional[pd.DataFrame], end: date) -> Optional[str]:
@@ -146,6 +124,9 @@ def _judge(f: Optional[pd.DataFrame], end: date) -> Optional[str]:
     bad = [d for d, x in f["Close"].items() if not (math.isfinite(x) and x > 0)]
     if bad:
         return f"unusable price on {bad[-1]}"
+    if held := [d for d in f.attrs.get("held", {}) if d <= end]:
+        d = max(held)
+        return f"price of {d} {f.attrs['held'][d]}"
     s = _sessions()
     old = s.number(end) - s.number(f.index[-1])
     return f"last price is {old} sessions old" if old > MAX_STALE else None

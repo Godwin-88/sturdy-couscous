@@ -1986,6 +1986,8 @@ interface AlarmMessage { kind: string; at: string; sent: boolean; error: string 
 interface AlarmBase { id: number; code: string; urgent: boolean; what: string; done: string | null; link: string; opened_at: string; closed_at: string | null }
 export interface AlarmRow extends AlarmBase { messages: number; last_message: AlarmMessage | null }
 
+export interface PriceIssue { symbol: string; session: string; source: string; kind: "held" | "bad_bar" | "sources_differ"; detail: string; at: string }
+
 export const operateApi = {
   health: () => apiFetch<{ ready: boolean; parts: HealthPart[]; promises: PlatformPromise[] | null }>("/operate/health"),
   causes: (hours: number) => apiFetch<EventCause[]>(`/operate/causes?hours=${hours}`),
@@ -1994,6 +1996,9 @@ export const operateApi = {
     for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "") p.set(k, String(v));
     return apiFetch<SystemEvent[]>(`/operate/events?${p}`);
   },
+  prices: () => apiFetch<{ issues: PriceIssue[]; names: { symbol: string; source: string; first: string; last: string; days: number }[] }>("/operate/prices"),
+  confirmPrice: (symbol: string, session: string, reason: string) =>
+    adminFetch<{ confirmed: boolean }>("/operate/prices/confirm", { method: "POST", body: JSON.stringify({ symbol, session, reason }) }),
   trace: (id: string) => apiFetch<SystemEvent[]>(`/operate/traces/${encodeURIComponent(id)}`),
   alarms: () => apiFetch<{ alarms: AlarmRow[]; email: boolean; last_well: { session: string; at: string; sent: boolean; error: string | null } | null }>("/operate/alarms"),
   alarm: (id: string) => apiFetch<AlarmBase & { messages: AlarmMessage[] }>(`/operate/alarms/${encodeURIComponent(id)}`),

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import unittest
+
+import pytest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -30,25 +32,15 @@ class UniverseTestCase(unittest.TestCase):
 
 
 class LoaderTestCase(unittest.TestCase):
-    def test_load_equity(self):
-        from backtest.loaders import load_for_ticker
-        df = load_for_ticker("SPY", "2023-01-01", "2023-01-31")
-        self.assertIn("SPY", df.columns)
-        self.assertFalse(df.empty)
+    """The store itself: tests/trading_core/test_prices.py."""
 
-    def test_load_crypto(self):
-        from backtest.loaders import load_for_ticker
-        df = load_for_ticker("BTC-USD", "2023-01-01", "2023-01-31")
-        self.assertIn("BTC-USD", df.columns)
-        self.assertFalse(df.empty)
-
-    def test_no_gap(self):
-        from backtest.loaders import load_for_ticker
-        with patch("backtest.loaders._is_crypto", return_value=True), \
-             patch("backtest.loaders._load_coinbase_crypto") as mock_cb:
-            mock_cb.return_value = None
-            with self.assertRaises(Exception):
-                load_for_ticker("BTC-USD", "2020-01-01", "2023-01-31")
+    def test_no_prices_is_an_error_and_never_an_invented_series(self):
+        from agent.trading import prices
+        from backtest.loaders import DataGapError, load_for_ticker
+        with patch.object(prices, "load", return_value={}):
+            for t in ("SPY", "BTC-USD"):
+                with self.assertRaisesRegex(DataGapError, t):
+                    load_for_ticker(t, "2023-01-01", "2023-01-31")
 
 
 class OverlaysTestCase(unittest.TestCase):
@@ -85,6 +77,7 @@ class StrategiesTestCase(unittest.TestCase):
         self.assertEqual(out["ticker"], "SPY")
 
 
+@pytest.mark.usefixtures("stored_prices")
 class EventEngineTestCase(unittest.TestCase):
     def test_mini_run(self):
         from backtest.event_engine import EventEngine
@@ -114,6 +107,7 @@ class FeesTestCase(unittest.TestCase):
         self.assertEqual(fee, 0.0010)
 
 
+@pytest.mark.usefixtures("stored_prices")
 class ReplayExportTestCase(unittest.TestCase):
     def test_export_smoke(self):
         from backtest.event_engine import EventEngine

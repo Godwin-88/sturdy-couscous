@@ -27,7 +27,7 @@ def _crypto_spot(ticker: str) -> float:
     """Best-effort live spot for a crypto pair via the Alpaca provider."""
     try:
         from agent.alpaca_data import provider as _prov
-        df = _prov.get_ohlcv(ticker, days=2)
+        df = _prov.get_ohlcv(ticker, days=2, today=True)
         if df is not None and not getattr(df, "empty", True):
             return float(df["Close"].iloc[-1])
     except Exception:
@@ -105,7 +105,7 @@ def _live_mark(symbol: str):
                 if last:
                     return round(float(last), 2)
         from agent.alpaca_data import provider as _dprov
-        df = _dprov.get_ohlcv(symbol, days=2)
+        df = _dprov.get_ohlcv(symbol, days=2, today=True)
         if df is not None and not getattr(df, "empty", True) and "Close" in df.columns:
             return round(float(df["Close"].iloc[-1]), 2)
     except Exception:

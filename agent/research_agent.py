@@ -7,13 +7,12 @@ Runs on a slower cadence (~1 hour). Three responsibilities:
 """
 
 import os
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import httpx
 import numpy as np
 import pandas as pd
-import yfinance as yf
 from common.graph import get_db
 from common.connectors import env, llm
 from lingam import VARLiNGAM
@@ -64,10 +63,12 @@ class ResearchAgent:
         Fit VARLiNGAM on 1y daily returns. Return list of significant
         causal edges: {source, target, lag, coefficient}.
         """
-        raw = yf.download(VARLINGAM_TICKERS, period="1y",
-                          auto_adjust=True, progress=False)["Close"]
-        # yfinance sorts columns by ticker; the edges below are labelled by position.
-        raw = raw[VARLINGAM_TICKERS].dropna()
+        try:
+            from agent.trading import prices
+        except ImportError:  # the agent container has no package named `agent`
+            from trading import prices
+        # In the order asked for: the edges below are labelled by position.
+        raw = prices.closes(VARLINGAM_TICKERS, date.today() - timedelta(days=365))
         rets = raw.pct_change().dropna().values
 
         model  = VARLiNGAM(lags=VARLINGAM_LAG)

@@ -314,7 +314,7 @@ class RiskAgent:
     # ── Price helpers ─────────────────────────────────────────────────────────
     def _fetch_recent_prices(self) -> dict:
         tickers = list(SECTOR_MAP.keys())
-        close = provider.get_close_series_many(tickers, days=90)
+        close = provider.get_close_series_many(tickers, days=90, today=True)
         if close.empty:
             logger.warning("RiskAgent: no price data available")
             return {}

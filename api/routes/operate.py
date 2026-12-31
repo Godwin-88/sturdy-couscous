@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import time
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 from common.db import connect, reports
 from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg2.extras import RealDictCursor
+from pydantic import BaseModel, Field
 
-from agent.trading import alarms, health, promises
+from agent.trading import alarms, health, market, prices, promises
 from routes.trading import _jsonable, require_admin
 
 router = APIRouter(prefix="/operate", tags=["operate"])
@@ -59,6 +61,34 @@ def get_trace(trace_id: str) -> List[Dict[str, Any]]:
     if not rows:
         raise HTTPException(404, "Nothing is recorded under this number.")
     return rows
+
+
+@router.get("/prices")
+def get_prices() -> Dict[str, Any]:
+    """Prices that wait for a look, and what the store holds."""
+    with reports() as conn:
+        waiting = prices.issues(conn)
+    held = _rows("""SELECT b.symbol, b.source, min(b.session) AS first, max(b.session) AS last, count(*) AS days
+                    FROM price_bars b WHERE b.replaced_at IS NULL GROUP BY 1, 2 ORDER BY 1, 2 LIMIT 1000""")
+    return {"issues": waiting, "names": held}
+
+
+class ConfirmPrice(BaseModel):
+    symbol: str = Field(min_length=1, max_length=20)
+    session: date
+    reason: str = Field(min_length=3, max_length=300)
+
+
+@router.post("/prices/confirm")
+def confirm_price(body: ConfirmPrice, who: str = Depends(require_admin)) -> Dict[str, Any]:
+    """The owner has checked a held price and found it right."""
+    with connect() as conn:
+        try:
+            prices.confirm(conn, body.symbol, body.session, who, body.reason, time.time())
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+    market.forget()
+    return {"confirmed": True}
 
 
 @router.get("/alarms")

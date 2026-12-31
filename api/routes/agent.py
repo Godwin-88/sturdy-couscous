@@ -361,7 +361,7 @@ def regime_bench(regime: str = Query("", description="Override regime; empty = l
     spot_info = {"spot": None, "d1": None, "d5": None, "d1_pct": None, "d5_pct": None}
     try:
         from agent.alpaca_data import provider
-        df = provider.get_ohlcv(underlying, days=10)
+        df = provider.get_ohlcv(underlying, days=10, today=True)
         if df is not None and not df.empty:
             last = float(df["Close"].iloc[-1])
             prev1 = float(df["Close"].iloc[-2]) if len(df) > 1 else last

@@ -86,6 +86,18 @@ BEGIN
     END IF;
 END $$;
 
+-- Prices: a correction closes the old row, so changing is allowed (a trigger limits it) but not deleting.
+DO $$
+DECLARE t TEXT;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['price_bars', 'corporate_actions']
+    LOOP
+        IF to_regclass('public.' || t) IS NOT NULL THEN
+            EXECUTE format('REVOKE DELETE, TRUNCATE ON public.%I FROM ga_app', t);
+        END IF;
+    END LOOP;
+END $$;
+
 -- ga_read: everything but people and keys. A new table is closed to it until the next start has looked at its name.
 DO $$
 DECLARE t TEXT;

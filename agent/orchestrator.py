@@ -584,7 +584,7 @@ class Orchestrator:
         def price(tk: str):
             if tk not in prices:
                 try:
-                    ser = provider.get_close_series(tk, days=10)
+                    ser = provider.get_close_series(tk, days=10, today=True)
                     prices[tk] = float(ser.dropna().iloc[-1]) if ser is not None and len(ser.dropna()) else None
                 except Exception as exc:
                     logger.warning(f"Agency price for {tk} unavailable: {exc}")

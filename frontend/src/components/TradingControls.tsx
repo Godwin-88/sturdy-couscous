@@ -95,7 +95,7 @@ function NarrowList({ rows, openId, onOpen }: { rows: { id: string; title: strin
 
 // ── Shared bits ──────────────────────────────────────────────────────────────
 
-function AdminKeyBox() {
+export function AdminKeyBox() {
   const [key, setKey] = useState(tradingAdminKey.get());
   const [editing, setEditing] = useState(false);
   return (

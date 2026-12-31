@@ -2,7 +2,8 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, CircleHelp, X, XCircle } from "lucide-react";
 import AgentLog from "@/components/AgentLog";
-import { operateApi, type AlarmRow, type HealthPart, type PlatformPromise, type SystemEvent } from "@/lib/api";
+import { AdminKeyBox } from "@/components/TradingControls";
+import { operateApi, type AlarmRow, type HealthPart, type PlatformPromise, type PriceIssue, type SystemEvent } from "@/lib/api";
 import { usePolling } from "@/hooks/usePolling";
 import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
 import { sectionUrl } from "@/lib/nav";
@@ -197,6 +198,77 @@ function Steps({ trace }: { trace: string }) {
       {e.reason && <div className="mt-1 break-words text-slate-300">{e.reason}</div>}
       <Facts e={e} />
     </li>))}</ol>;
+}
+
+// ── Prices ───────────────────────────────────────────────────────────────────
+
+const around = (day: string, days: number) => new Date(+new Date(`${day}T12:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+const issueKey = (i: PriceIssue) => [i.symbol, i.session, i.source, i.kind].join("|");
+const ISSUE: Record<PriceIssue["kind"], { label: string; means: string }> = {
+  held: { label: "Held back", means: "This price is not used until a second source or the next session confirms it, or you do. Until then the platform takes no new risk in this name." },
+  bad_bar: { label: "Refused", means: "This day cannot be right, so it is left out. It is read again within a week." },
+  sources_differ: { label: "Sources differ", means: "Two sources are more than 0.5% apart on this day. The first one is used." },
+};
+
+/** Operate, Prices: which stored prices need a look, and what the store holds. */
+export function PricesPage() {
+  const { levels, go } = useDrillDown("prices");
+  const { data, error, refresh } = usePolling(operateApi.prices, 60_000);
+  const open = data?.issues.find(i => issueKey(i) === levels[0]);
+  const title = open ? `${open.symbol}, ${open.session}` : levels[0] ? "Price" : undefined;
+  useCrumbLabel(levels[0] ? sectionUrl("prices", levels[0]) : null, title);
+  if (error && !data) return <Failed what="The prices could not be read" error={error} />;
+  if (!data) return <Loading />;
+  const n = data.issues.length;
+  const list = (
+    <>
+      <h1 className="text-xl font-semibold text-slate-100">{n ? `${n} ${n === 1 ? "price needs" : "prices need"} a look` : "No price needs a look"}</h1>
+      <ul className="mt-4">{data.issues.map(i => (
+        <li key={issueKey(i)} className="border-t border-slate-600">
+          <button onClick={() => go(issueKey(i))} aria-current={levels[0] === issueKey(i)} className={`flex w-full flex-wrap items-baseline gap-x-4 gap-y-1 px-2 py-2.5 text-left text-sm hover:bg-slate-800 ${levels[0] === issueKey(i) ? "bg-slate-800" : ""}`}>
+            <span className="w-20 shrink-0 font-medium text-slate-100">{i.symbol}</span>
+            <span className="w-24 shrink-0 tabular-nums text-slate-300">{i.session}</span>
+            <span className="w-28 shrink-0 text-amber-300">{ISSUE[i.kind].label}</span>
+            <span className="min-w-0 flex-1 break-words text-slate-300">{i.detail}</span>
+          </button>
+        </li>))}</ul>
+      <h2 className="mt-8 text-base font-semibold text-slate-100">What is stored</h2>
+      {data.names.length ? <table className="mt-2 w-full text-sm"><thead className="text-left text-slate-400"><tr>
+        <th className="py-2 font-normal">Name</th><th className="font-normal">Source</th><th className="font-normal">From</th><th className="font-normal">To</th><th className="text-right font-normal">Days</th></tr></thead>
+        <tbody>{data.names.map(r => <tr key={r.symbol + r.source} className="border-t border-slate-600 text-slate-200">
+          <td className="py-2">{r.symbol}</td><td className="capitalize">{r.source}</td><td className="tabular-nums">{r.first}</td><td className="tabular-nums">{r.last}</td><td className="text-right tabular-nums">{r.days.toLocaleString()}</td></tr>)}</tbody></table>
+        : <p className="mt-2 text-sm text-slate-300">Nothing yet. A name's prices are stored the first time it is looked at.</p>}
+    </>
+  );
+  return <Split list={list} title={title} onClose={() => go()}
+    open={levels[0] ? open ? <PriceDetail key={levels[0]} i={open} done={() => { refresh(); go(); }} /> : <p className="text-sm text-slate-300">This price no longer needs a look.</p> : undefined} />;
+}
+
+function PriceDetail({ i, done }: { i: PriceIssue; done: () => void }) {
+  const [reason, setReason] = useState("");
+  const [state, setState] = useState<{ busy?: boolean; error?: string }>({});
+  const confirm = async () => {
+    setState({ busy: true });
+    try { await operateApi.confirmPrice(i.symbol, i.session, reason); done(); } catch (e) { setState({ error: (e as Error).message }); }
+  };
+  return (
+    <div className="space-y-4 text-sm text-slate-200">
+      <p>{i.symbol} {i.detail}.</p>
+      <p className="text-slate-300">{ISSUE[i.kind].means}</p>
+      <Link to={`/research/market?series=${encodeURIComponent(`px:${i.symbol}:Close`)}&start=${around(i.session, -90)}&end=${around(i.session, 30)}`} className="text-brand-400 hover:underline">Look at the chart</Link>
+      {i.kind === "held" && (
+        <form className="space-y-3 border-t border-slate-600 pt-4" onSubmit={e => { e.preventDefault(); void confirm(); }}>
+          <label className="block"><span className="text-slate-300">Why is this price right?</span>
+            <input value={reason} onChange={e => setReason(e.target.value)} maxLength={300} placeholder="Results came out below forecasts"
+              className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-slate-100" /></label>
+          <div className="flex flex-wrap items-center gap-3">
+            <button disabled={state.busy || reason.trim().length < 3} className="rounded-lg bg-brand-600 px-3 py-2 font-medium text-white hover:bg-brand-500 disabled:opacity-50">Use this price</button>
+            <AdminKeyBox />
+          </div>
+          {state.error && <p role="alert" className="text-red-400">Not saved: {state.error}</p>}
+        </form>)}
+    </div>
+  );
 }
 
 // ── Alarms ───────────────────────────────────────────────────────────────────

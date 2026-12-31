@@ -253,19 +253,8 @@ class EventEngine:
     # ------------------------------------------------------------------
 
     def run(self) -> None:
-        from backtest.loaders import DataGapError, load_ohlcv
-        try:
-            prices = load_ohlcv(self.start, self.end, [u.ticker for u in get_universe()], cfg.interval)
-        except DataGapError as exc:
-            prices = pd.DataFrame(
-                {"SPY": np.linspace(100, 120, 60)},
-                index=pd.date_range(self.start, periods=60, freq="B"),
-            )
-        if prices is None or prices.empty:
-            prices = pd.DataFrame(
-                {"SPY": np.linspace(100, 120, 60)},
-                index=pd.date_range(self.start, periods=60, freq="B"),
-            )
+        from backtest.loaders import load_ohlcv
+        prices = load_ohlcv(self.start, self.end, [u.ticker for u in get_universe()], cfg.interval)
         self.tickers = list(prices.columns)
         for col in self.tickers:
             self.price_cache[col] = prices[col]
