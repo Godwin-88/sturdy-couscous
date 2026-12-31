@@ -43,6 +43,17 @@ EQUITY_SYMBOLS = {"SPY", "QQQ", "XLF", "XLE", "GLD", "TLT", "HYG", "IWM",
 DATA_CACHE_TTL_SECONDS = float(os.getenv("ALPACA_DATA_CACHE_TTL", 240))
 
 
+def _flatten_yf_columns(df):
+    """Single-ticker yf.download frame -> plain OHLCV column names.
+
+    yfinance >= 0.2.51 returns (field, ticker) MultiIndex columns even for one
+    ticker; older versions return plain names.
+    """
+    names = [str(c[0] if isinstance(c, tuple) else c) for c in df.columns]
+    df.columns = [n[0].upper() + n[1:] for n in names]
+    return df
+
+
 def _normalize_index(df):
     """Daily bars arrive tz-aware UTC; normalise to naive dates and dedupe."""
     if df.empty:
@@ -220,16 +231,7 @@ class AlpacaDataProvider:
                              progress=False, auto_adjust=True)
             if df is None or df.empty or len(df) < 2:
                 return pd.DataFrame()
-            # yf.download with auto_adjust=True returns MultiIndex columns
-            # (("Close","SPY"),...); flatten to the simple OHLCV names the
-            # analytics pipeline expects (pandas 2.x drops the last level via
-            # get_level_values selectively, older versions need the fallback).
-            if isinstance(df.columns, pd.MultiIndex):
-                if df.columns.nlevels >= 2 and df.columns.get_level_values(1).nunique() == 1:
-                    df.columns = df.columns.get_level_values(0)
-                else:
-                    df.columns = [str(c[0]) for c in df.columns]
-            df.columns = [str(c)[0].upper() + str(c)[1:] for c in df.columns]
+            df = _flatten_yf_columns(df)
             df = df.loc[:, [c for c in ("Open", "High", "Low", "Close", "Volume") if c in df.columns]].dropna()
             return _normalize_index(df)
         except Exception as e:
@@ -274,7 +276,7 @@ class AlpacaDataProvider:
             df = yf.download(symbol, start=start, end=end, progress=False, auto_adjust=True)
             if df is None or df.empty or len(df) < 2:
                 return pd.DataFrame()
-            df.columns = [str(c)[0].upper() + str(c)[1:] for c in df.columns]
+            df = _flatten_yf_columns(df)
             return _normalize_index(df)
         except Exception as e:
             logger.debug(f"yfinance fallback failed for {symbol}: {e}")

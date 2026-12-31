@@ -69,7 +69,9 @@ class ResearchAgent:
         causal edges: {source, target, lag, coefficient}.
         """
         raw = yf.download(VARLINGAM_TICKERS, period="1y",
-                          auto_adjust=True, progress=False)["Close"].dropna()
+                          auto_adjust=True, progress=False)["Close"]
+        # yfinance sorts columns by ticker; the edges below are labelled by position.
+        raw = raw[VARLINGAM_TICKERS].dropna()
         rets = raw.pct_change().dropna().values
 
         model  = VARLiNGAM(lags=VARLINGAM_LAG)

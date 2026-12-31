@@ -21,8 +21,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc g++ curl && \
     rm -rf /var/lib/apt/lists/*
 
+# Slow or flaky links: wait longer, retry, and resume a download that stalls midway
+# (needs pip >= 25.1). The cache mount keeps finished wheels when a build fails, so
+# the next run continues instead of starting over; it is not part of the image.
+ENV PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10 PIP_RESUME_RETRIES=20
+RUN --mount=type=cache,target=/root/.cache/pip pip install "pip>=25.1,<27"
+
+# pgmpy needs torch; the default Linux wheel pulls gigabytes of CUDA libraries that
+# this CPU-only container never uses, so install the CPU build first.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install "torch==2.16.0+cpu" --extra-index-url https://download.pytorch.org/whl/cpu
+
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
 COPY --from=engine /wheels /wheels
 RUN pip install --no-cache-dir /wheels/quant_engine-*.whl && rm -rf /wheels
 
