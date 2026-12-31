@@ -61,6 +61,22 @@ CATEGORY_REGIME_AFFINITY: dict[str, list[str]] = {
 }
 
 
+def _net_worth() -> float:
+    """The book's value; 0 (no size) while it is not known."""
+    try:
+        from agent.trading import marks
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        from trading import marks  # type: ignore
+    from common.db import connect
+    with connect() as conn:
+        try:
+            return marks.net_worth(conn)
+        except LookupError:
+            return 0.0
+
+
 class DreamDEXAgent:
     """Scores live DreamDEX EC windows and produces sized candidate intents."""
 
@@ -198,7 +214,7 @@ class DreamDEXAgent:
         p_side = p_up if side == "up" else (1 - p_up)
         price = ask_up if side == "up" else ask_down
         kelly = max(0.0, (p_side - price) / (1.0 - price))
-        nav = float(os.getenv("INITIAL_CAPITAL_USD", 10000))
+        nav = _net_worth()
         size_usd = min(
             kelly * nav * 0.5,                    # half-Kelly prudence
             nav * MAX_EC_POSITION_PCT_PORTFOLIO,  # hard per-market cap

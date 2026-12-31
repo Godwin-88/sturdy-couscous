@@ -118,3 +118,48 @@ def test_crypto_confirm_does_not_audit_a_rejected_order(monkeypatch):
     with pytest.raises(HTTPException) as e:
         asyncio.run(crypto_routes.confirm(body))
     assert e.value.status_code == 422 and "kill_switch" in e.value.detail
+
+
+def _alpaca(monkeypatch, **result):
+    class Broker:
+        paper = True
+
+        def is_configured(self):
+            return True
+
+        async def place_order(self, *a, **k):
+            return types.SimpleNamespace(**({"order_id": "b1", "status": "accepted", "filled_qty": 0, "filled_avg_price": 0.0, "raw": {"client_order_id": "manual-1"}} | result))
+
+    monkeypatch.setattr(agent_alpaca, "alpaca", Broker())
+
+
+def test_an_accepted_order_is_not_reported_as_filled(audit, monkeypatch):
+    """Regression: an order the broker had only accepted came back with the market's price as its fill."""
+    _alpaca(monkeypatch)
+    r = sig.place_order(req(order_type="limit", limit_price=90.0))
+    assert r["status"] == "accepted" and r["fill_price"] is None and r["filled_qty"] == 0 and r["client_order_id"] == "manual-1"
+    assert audit.rows[0][5] is None and audit.rows[0][6] is None
+
+
+def test_a_fill_is_reported_with_its_own_price(audit, monkeypatch):
+    _alpaca(monkeypatch, status="filled", filled_qty=1, filled_avg_price=101.25)
+    r = sig.place_order(req())
+    assert (r["status"], r["fill_price"], r["filled_qty"]) == ("filled", 101.25, 1)
+
+
+def test_a_preview_without_a_price_is_refused(audit, monkeypatch):
+    """Regression: the preview assumed $100 when it had no price."""
+    class Store(dict):
+        def setex(self, k, t, v):
+            self[k] = v
+
+    monkeypatch.setattr(sig.redis, "Redis", lambda **k: Store())
+    monkeypatch.setattr(sig, "_price", lambda t: None)
+    with pytest.raises(HTTPException) as e:
+        sig.place_order(req(preview=True))
+    assert e.value.status_code == 503 and "no market price" in e.value.detail
+    monkeypatch.setattr(sig, "_price", lambda t: {"price": 50.0, "bid": 49.95, "ask": 50.05, "at": 1.0})
+    monkeypatch.setattr(sig, "_traded", lambda t: (0.01, 1e6))
+    v = sig.place_order(req(preview=True, quantity=10))["risk_preview"]
+    # Half the spread is 10 bp of $500 = $0.50; the fee and the impact come on top.
+    assert v["market_price"] == 50.0 and v["estimated_notional_usd"] == 500 and 0.5 < v["estimated_fee_usd"] < 1.5

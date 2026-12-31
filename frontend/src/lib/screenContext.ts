@@ -1,5 +1,3 @@
-import type { OrderDraft, OptionSuggestion } from "@/lib/api";
-
 /**
  * Live "page session context" shared between screen components and the
  * Financial Engineer chat. Components publish what the user is currently
@@ -26,8 +24,6 @@ export interface ScreenContextData {
   regime?: string;
   /** Optional: crypto pair displayed (e.g. "BTC/USD") */
   pair?: string;
-  /** Optional: a pre-filled order draft from the Financial Engineer chat */
-  prefillDraft?: OrderDraft;
   /** Optional: free-form extra context (spot, dte, liquidity notes …) */
   extra?: Record<string, unknown>;
 }
@@ -37,24 +33,12 @@ const store = new Map<string, ScreenContextData>();
 export function setScreenContext(screen: string, data: Partial<ScreenContextData>): void {
   const merged = { screen, ...data };
   store.set(screen, merged);
-  // Notify listeners (OptionsPanel consumes order drafts even when already mounted)
+  // Notify listeners that the page's selection changed
   window.dispatchEvent(new CustomEvent("ga-screen-context", { detail: { screen, data: merged } }));
 }
 
 export function getScreenContext(screen: string): ScreenContextData | undefined {
   return store.get(screen);
-}
-
-// ── One-shot order-draft handoff (survives store overwrites / navigation remounts) ──
-let pendingOrderDraft: { screen: string; draft: OptionSuggestion; underlying?: string } | null = null;
-export function queueOrderDraft(screen: string, draft: OptionSuggestion, underlying?: string): void {
-  pendingOrderDraft = { screen, draft, underlying };
-}
-export function takeOrderDraft(screen: string): { draft: OptionSuggestion; underlying?: string } | null {
-  if (!pendingOrderDraft || pendingOrderDraft.screen !== screen) return null;
-  const out = pendingOrderDraft;
-  pendingOrderDraft = null;
-  return out;
 }
 
 /** Short human label for the chip, e.g. "Analyzing: MCHP · 2026-09-04 calls · strike 85.00" */

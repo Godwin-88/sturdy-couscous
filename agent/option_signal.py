@@ -33,9 +33,14 @@ except ImportError:  # pragma: no cover
     from option_utils import build_contract_symbol, parse_contract_symbol  # type: ignore
 
 try:
-    from common.graph import get_db
-except ImportError:  # pragma: no cover
-    from common.graph import get_db  # type: ignore
+    from agent.trading import marks, option_view as view
+except ModuleNotFoundError as e:
+    if e.name not in ("agent", "agent.trading"):
+        raise
+    from trading import marks, option_view as view  # type: ignore
+
+from common.db import connect
+from common.graph import get_db
 
 REGIME_CACHE_TTL = float(os.getenv("OPTION_REGIME_CACHE_TTL", "300"))
 _regime_cache: dict = {"at": 0.0, "regime": "Neutral", "confidence": 0.0}
@@ -51,7 +56,6 @@ LOSS_AVERSION_LAMBDA_DEFENSIVE = float(os.getenv("OPTION_LOSS_AVERSION_LAMBDA_DE
 # Hard gates: max_loss as % of NAV above these caps is EXCLUDED before ranking.
 MAX_LOSS_CAP_PCT_AVERAGE = float(os.getenv("OPTION_MAX_LOSS_CAP_PCT_AVERAGE", "10.0"))
 MAX_LOSS_CAP_PCT_DEFENSIVE = float(os.getenv("OPTION_MAX_LOSS_CAP_PCT_DEFENSIVE", "5.0"))
-DEFAULT_NAV = float(os.getenv("OPTION_DEFAULT_NAV", os.getenv("INITIAL_CAPITAL_USD", "10000")))
 
 SUGGESTIONS_CACHE_TTL = float(os.getenv("OPTION_SUGGESTIONS_CACHE_TTL", "60"))
 _suggestions_cache: dict[str, tuple[float, dict]] = {}
@@ -346,39 +350,15 @@ def _chain_rows(underlying: str, expiration: str | None, contract_type: str | No
                                          contract_type=ct, with_snapshots=True)
         if got:
             rows.extend(got)
+    # A quote that failed its tests, or gives no volatility, is no basis for an idea.
+    rows = [r for r in rows if view.usable(r) is None]
     rows.sort(key=lambda r: float(r.get("strike_price") or 0))
     return rows
 
 
-def _spot_estimate(rows: list[dict]) -> float | None:
-    """ATM proxy = strike whose |delta| is closest to 0.50 (standard ATM).
-
-    Falls back to the max-mid contract when greeks are unavailable.
-    """
-    best, best_err = None, 1e9
-    for r in rows:
-        if not r.get("bid") or not r.get("ask"):
-            continue
-        b = float(r["bid"])
-        a = float(r["ask"])
-        if b <= 0 or a <= 0 or a <= b:
-            continue
-        d = _abs_delta(r)
-        if d is None or d <= 0 or d >= 1:
-            continue
-        err = abs(d - 0.50)
-        if err < best_err:
-            best, best_err = r, err
-    if best is not None:
-        return float(best.get("strike_price"))
-    # fallback: max-mid contract
-    best2 = None
-    for r in rows:
-        if _mid(r) <= 0:
-            continue
-        if best2 is None or _mid(r) > _mid(best2):
-            best2 = r
-    return float(best2.get("strike_price")) if best2 is not None else None
+def _spot(rows: list[dict]) -> float | None:
+    """The underlying's own quote, the one the chain was priced with."""
+    return next((float(r["spot"]) for r in rows if r.get("spot")), None)
 
 
 def _iv_rank(row: dict, rows: list[dict]) -> float | None:
@@ -523,6 +503,7 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
             "spread_pct": r.get("spread_pct"),
             "open_interest": r.get("open_interest"),
             "implied_volatility": r.get("implied_volatility"),
+            "round_trip": view.round_trip(r, 1 if side.startswith("buy") else -1)["round_trip_usd"] if view.usable(r) is None else None,
         }
 
     if method == "covered_call":
@@ -783,7 +764,7 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
     cards: list[dict] = []
     rejected: list[dict] = []
     chain_label = f"{dte}DTE/{contract_type}"
-    spot = _spot_estimate(rows_c + rows_p)
+    spot = _spot(rows_c + rows_p)
 
     for strat in kg:
         method = strat["method"]
@@ -814,10 +795,19 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
                              "max_loss_pct_nav": None, "reason": f"payoff unknown: {exc}",
                              "expiration": expiration, "contract_type": contract_type})
             continue
-        # An unlimited loss is ranked and capped on its stress loss, never on 0.
+        # Plan SR4: what it costs to get in and out must leave something to win.
+        parts = [None if l.get("round_trip") is None else l["round_trip"] * int(l.get("contracts") or 1) for l in legs]
+        cost = None if None in parts else sum(parts)
+        best = bounds["max_profit"]
+        if cost is None or (best is not None and cost >= best):
+            rejected.append({"strategy": strat["name"], "signal_method": method, "max_loss": None, "max_loss_pct_nav": None,
+                             "reason": "its cost is not known" if cost is None else f"getting in and out costs ${cost:.0f}, it can win ${best:.0f} at most",
+                             "expiration": expiration, "contract_type": contract_type})
+            continue
+        # An unlimited loss is ranked and capped on its stress loss, never on 0. Profit and loss are after the way in.
         unlimited = bounds["max_loss"] is None
-        max_loss = bounds["stress_loss"] if unlimited else bounds["max_loss"]
-        max_profit = bounds["max_profit"]
+        max_loss = (bounds["stress_loss"] if unlimited else bounds["max_loss"]) + cost / 2
+        max_profit = None if best is None else best - cost / 2
         if unlimited:
             notes.append(f"Unlimited loss; {max_loss:.0f} if the price doubles")
         raw_score = _score(method, legs[0], strat["weight"], _iv_rank(legs[0], rows_c + rows_p),
@@ -841,6 +831,7 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
             _loss_aversion_score(raw_score, max_loss, nav, lambda_), 1)
         card["lens"] = lens
         card["loss_unlimited"] = unlimited
+        card["round_trip"] = round(cost, 2)
         card["break_evens"] = [round(x, 2) for x in bounds["break_evens"]]
         card["hedge"] = _hedge_requirement(method, legs, regime)
         # Tag with the chain this card was built from — the UI uses this to
@@ -916,7 +907,10 @@ def compute_suggestions(underlying: str, expiration: str | None,
 
     if lens not in ("average", "defensive"):
         lens = "average"
-    nav = float(nav) if nav and nav > 0 else DEFAULT_NAV
+    if not nav or nav <= 0:
+        with connect() as conn:
+            nav = marks.net_worth(conn)
+    nav = float(nav)
     lambda_ = LOSS_AVERSION_LAMBDA_DEFENSIVE if lens == "defensive" else LOSS_AVERSION_LAMBDA
     max_loss_cap_pct = MAX_LOSS_CAP_PCT_DEFENSIVE if lens == "defensive" else MAX_LOSS_CAP_PCT_AVERAGE
 
@@ -972,7 +966,7 @@ def compute_suggestions(underlying: str, expiration: str | None,
             rows = both
     rows_c = [r for r in rows if (r.get("contract_type") or "").lower() == "call"]
     rows_p = [r for r in rows if (r.get("contract_type") or "").lower() == "put"]
-    spot = _spot_estimate(rows)
+    spot = _spot(rows)
     dte = _dte(expiration or "")
 
     kg = _kg_option_strategies(regime)

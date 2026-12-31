@@ -9,60 +9,19 @@ Pure functions; every caller passes in already-fetched positions + NAV.
 """
 from __future__ import annotations
 
-import os
+import re
 from datetime import datetime
 
-RISK_FREE_RATE = float(os.getenv("OPTION_RISK_FREE_RATE", "0.05"))
-IV_FALLBACK = float(os.getenv("OPTION_IV_FALLBACK", "0.40"))
-DIVIDEND_YIELD = float(os.getenv("OPTION_DIVIDEND_YIELD", "0.0"))
-OPTION_STYLE = os.getenv("OPTION_STYLE", "american").lower()
 MULT = 100
 
 
 def _is_option_symbol(symbol: str) -> bool:
-    s = str(symbol or "").upper().lstrip("$")
-    return ("-" in s) or len(s) > 6
+    return bool(re.fullmatch(r"[A-Z.]{1,6}\d?\d{6}[CP]\d{8}", str(symbol or "").upper().lstrip("$")))
 
 
 def _is_crypto(symbol: str) -> bool:
     s = str(symbol or "").upper()
     return "/" in s or s in {"BTC-USD", "ETH-USD", "BTCUSD", "ETHUSD"}
-
-
-def _quant():
-    """agent/trading/quant.py (the Rust quant_engine), under either import root."""
-    try:
-        from agent.trading import quant
-    except ModuleNotFoundError as e:
-        if e.name not in ("agent", "agent.trading"):
-            raise
-        from trading import quant
-    return quant
-
-
-def black_scholes_greeks(S: float, K: float, T: float, sig: float,
-                         r: float = RISK_FREE_RATE, right: str = "C",
-                         q: float = DIVIDEND_YIELD) -> dict:
-    """Black-Scholes-Merton greeks for one leg (Rust engine), with dividend yield q.
-
-    Units: theta per calendar day, vega per vol point, rho per 1% rate move.
-    Returns zeros for invalid inputs.
-    """
-    return _quant().bsm_greeks(S or 0.0, K or 0.0, T or 0.0, sig or 0.0, r, q, right)
-
-
-def option_greeks(S: float, K: float, T: float, sig: float,
-                  r: float = RISK_FREE_RATE, right: str = "C",
-                  q: float = DIVIDEND_YIELD, style: str = OPTION_STYLE) -> dict:
-    """Greeks of a listed option. US equity options are American: delta and gamma
-    come from the early-exercise lattice; theta, vega and rho from BSM."""
-    g = black_scholes_greeks(S, K, T, sig, r, right, q)
-    if style == "american" and g["gamma"]:
-        am = _quant().american(S, K, T, sig, r, q, right)
-        if am["price"] > 0:
-            g["delta"], g["gamma"] = am["delta"], am["gamma"]
-            g["early_exercise_premium"] = am["early_exercise_premium"]
-    return g
 
 
 def _dte(expiry) -> int:
@@ -110,28 +69,20 @@ def build_risk_metrics(positions: list[dict], nav: float,
                 root = symbol
                 expiry, right, strike = None, None, None
             dte = _dte(expiry) if expiry else 0
-            spot = (spot_map or {}).get(root)
-            iv = None
-            greeks = None
+            iv = greeks = problem = None
             try:
                 try:
                     from agent.options_market import options_provider
                 except ImportError:  # the agent container has no package named `agent`
                     from options_market import options_provider  # type: ignore
                 snap = options_provider.get_snapshot(symbol) or {}
-                iv = snap.get("implied_volatility")
-                greeks = snap.get("greeks")
-            except Exception:
-                pass
-            if spot and spot > 0 and (greeks is None or greeks.get("delta") is None):
-                T = dte / 365.0 if dte else 1 / 365.0
-                bs = option_greeks(spot, strike or 0, T, iv or IV_FALLBACK, RISK_FREE_RATE, str(right or "C"))
-                greeks = bs if greeks is None else {**bs, **{k: greeks.get(k) for k in bs if greeks.get(k) is not None}}
-                iv = iv or IV_FALLBACK
+                iv, greeks, problem = snap.get("implied_volatility"), snap.get("greeks"), snap.get("problem")
+            except Exception as e:
+                problem = f"no quote ({type(e).__name__})"
             detail.update({"underlying": root, "expiry": str(expiry),
                            "right": right, "strike": strike,
                            "iv": iv, "greeks": greeks, "dte": dte,
-                           "greeks_source": "engine_local" if (greeks and not (snap or {}).get("greeks")) else "snapshot"})
+                           "problem": problem})      # without Greeks the risk of this option is unknown, never guessed
             option_book.append(detail)
         elif _is_crypto(symbol):
             root = symbol
@@ -162,4 +113,4 @@ def build_risk_metrics(positions: list[dict], nav: float,
     }
 
 
-__all__ = ["build_risk_metrics", "black_scholes_greeks", "option_greeks"]
+__all__ = ["build_risk_metrics"]

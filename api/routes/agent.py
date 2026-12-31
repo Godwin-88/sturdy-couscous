@@ -50,8 +50,7 @@ def agent_risk():
     NAV is sourced from the live Alpaca paper account (authoritative broker
     equity) so the chat assistant never sees a phantom "discrepancy" between
     the risk engine and the brokerage. Falls back to the local
-    ``portfolio_state`` table when Alpaca is unconfigured, and finally to
-    ``INITIAL_CAPITAL_USD`` if both sources are missing.
+    ``portfolio_state`` table when Alpaca is unconfigured; without either it answers 503.
     """
     # Pull positions and portfolio from Postgres. The risk screen fails
     # closed: without the ledger there is nothing true to show, so say so

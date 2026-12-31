@@ -43,7 +43,7 @@ from kg_signal_generator import KGSignalGenerator
 from common import events
 from common.db import connect
 from hedge_agent import HedgeAgent
-from trading import register, screener
+from trading import costs as trading_costs, register, screener
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
@@ -609,9 +609,9 @@ class Orchestrator:
                 market[tk] = (vol, adv)
             vol, adv = market[tk]
             agency_config = store.config
-            c = combiner._quant().gateway.transaction_cost(
-                px, agency_config.COST_REF_NOTIONAL / px, side="buy" if score > 0 else "sell",
-                adv=adv, daily_vol=vol, holding_days=agency_config.HORIZON_DAYS, opens_short=score < 0)
+            c = trading_costs.trade(
+                tk, px, agency_config.COST_REF_NOTIONAL / px, "buy" if score > 0 else "sell",
+                adv=adv, vol=vol, holding_days=agency_config.HORIZON_DAYS, opens_short=score < 0)
             return c.round_trip
 
         news = (self._last_news or {}).get("ticker_sentiment") or {}

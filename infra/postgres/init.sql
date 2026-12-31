@@ -384,4 +384,5 @@ CREATE TABLE IF NOT EXISTS user_risk_prefs (
 \ir migrations/015_prices.sql
 \ir migrations/016_assets.sql
 \ir migrations/017_screener.sql
+\ir migrations/018_rates.sql
 \ir migrations/roles.sql

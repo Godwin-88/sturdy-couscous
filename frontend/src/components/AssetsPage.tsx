@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Search, SlidersHorizontal, X } from "lucide-react";
-import { AdminKeyBox } from "@/components/TradingControls";
+import { AdminKeyBox } from "@/components/AdminKeyBox";
 import { Failed, Loading } from "@/components/OperatePages";
 import { AssetDetail } from "@/components/assets/AssetDetail";
 import { Compare } from "@/components/assets/Compare";

@@ -8,17 +8,17 @@ import {
 import RegimePanel         from "@/components/RegimePanel";
 import PnLDashboard        from "@/components/PnLDashboard";
 import GraphCanvas         from "@/components/GraphCanvas";
-import SignalsTable        from "@/components/SignalsTable";
+import OrdersPage          from "@/components/orders/OrdersPage";
 import BacktestWorkspace   from "@/components/BacktestWorkspace";
 import ContradictionsPanel from "@/components/ContradictionsPanel";
-import RiskWorkspace       from "@/components/RiskWorkspace";
+import BookPage            from "@/components/book/BookPage";
 import IntelligencePanel   from "@/components/IntelligencePanel";
-import BrokerTablePanel   from "@/components/BrokerTablePanel";
+import { AgentSteps }      from "@/components/book/AgentSteps";
 import CryptoPanel from "@/components/CryptoPanel";
 import DreamDEXPanel from "@/components/DreamDEXPanel";
 import DefiWorkspace from "@/components/DefiWorkspace";
 import CreditWorkspace from "@/components/credit/CreditWorkspace";
-import OptionsPanel       from "@/components/OptionsPanel";
+import OptionsPage        from "@/components/options/OptionsPage";
 import OptionPnlPanel     from "@/components/OptionPnlPanel";
 import AnalyticsPanel     from "@/components/AnalyticsPanel";
 import ContextMenu, { type ContextMenuSeries } from "@/components/ContextMenu";
@@ -150,7 +150,8 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
   switch (spot.place.section) {
     case "dashboard":    return spot.rest.length ? <NotFound /> : <Today overview={<DashboardTab onNavigate={onNavigate} />} />;
     case "workspace":    return <Workspace />;
-    case "holdings":     return scroll(<div className="p-4"><BrokerTablePanel onNavigate={onNavigate} /></div>);
+    case "holdings":     return <BookPage key="holdings" section="holdings" />;
+    case "agentwork":    return scroll(<AgentSteps />);
     case "account":      return scroll(<div className="p-4"><PnLDashboard onNavigate={onNavigate} /></div>);
     case "optionpnl":    return scroll(<div className="p-4"><OptionPnlPanel /></div>);
     case "cycles":       return <CyclesPage />;
@@ -159,11 +160,11 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "health":       return <HealthPage />;
     case "alarms":       return <AlarmsPage />;
     case "backups":      return <BackupsPage />;
-    case "orders":       return <SignalsTab onNavigate={onNavigate} />;
-    case "options":      return <OptionsPanel onNavigate={onNavigate} />;
+    case "orders":       return <OrdersPage />;
+    case "options":      return <OptionsPage />;
     case "crypto":       return <AssetsFrame><CryptoPanel /></AssetsFrame>;
     case "controls":     return <TradingControls />;
-    case "risk":         return <div className="h-full overflow-hidden"><RiskWorkspace onNavigate={onNavigate} /></div>;
+    case "risk":         return <BookPage key="risk" section="risk" />;
     case "backtest":     return <div className="h-full overflow-hidden"><BacktestWorkspace /></div>;
     case "analytics":    return scroll(<div className="p-3"><AnalyticsPanel /></div>);
     case "hypotheses":   return scroll(<div className="p-3"><HypothesisBoard key={spot.rest[0] === "new" ? "new" : "board"} initialMode={spot.rest[0] === "new" ? "create" : undefined} /></div>);
@@ -356,6 +357,3 @@ function StatBox({ label, value, color }: { label: string; value: string; color?
   );
 }
 
-function SignalsTab({ onNavigate }: { onNavigate?: (tab: string) => void }) {
-  return <div className="h-full p-3" data-series-id="signals-tab" data-series-name="Orders" data-series-source="postgres"><SignalsTable onNavigate={onNavigate} /></div>;
-}

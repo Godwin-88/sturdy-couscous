@@ -46,6 +46,7 @@ def _mk_market(market_id="m1", asset="BTC", strike=66000.0, interval_sec=300.0,
 def _stub_deps(monkeypatch):
     """Point the agent's module-level relay + KG imports at hermetic fakes."""
     monkeypatch.setattr(dmod, "get_markets", lambda: [])
+    monkeypatch.setattr(dmod, "_net_worth", lambda: 10_000.0)
     monkeypatch.setattr(DreamDEXAgent, "_cache", lambda self, k, v: None)
     # No Neo4j: KG upsert is best-effort; stub so hermetic tests never connect.
     monkeypatch.setattr("common.graph.get_db", lambda: None)

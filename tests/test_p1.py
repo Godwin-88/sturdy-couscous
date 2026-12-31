@@ -95,16 +95,15 @@ class EventEngineTestCase(unittest.TestCase):
         self.assertTrue(any(s.strategy == "MomentumOverlay" for s in ee.signals))
 
 
-class FeesTestCase(unittest.TestCase):
-    def test_crypto_fee(self):
-        from backtest.fees import fee_slippage_for
-        fee, slip = fee_slippage_for("BTC-USD", "crypto", "kraken")
-        self.assertEqual(fee, 0.0026)
+class CostTestCase(unittest.TestCase):
+    """The backtest charges what the platform charges, on the way in and on the way out."""
 
-    def test_equity_fee(self):
-        from backtest.fees import fee_slippage_for
-        fee, slip = fee_slippage_for("SPY", "equity_xstock", "ibkr")
-        self.assertEqual(fee, 0.0010)
+    def test_a_flat_round_trip_loses_both_sides(self):
+        from agent.trading import costs
+        for tk, fee in (("BTC-USD", 25), ("SPY", 0.5)):
+            c = costs.trade(tk, 100.0, 1.0, "buy", adv=1e9, vol=0.02)
+            self.assertAlmostEqual(c.fees, fee / 1e4)
+            self.assertLess(costs.fill(100.0, "sell", c), 100.0)
 
 
 @pytest.mark.usefixtures("stored_prices")

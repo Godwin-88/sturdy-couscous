@@ -1964,6 +1964,15 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
   - *Lists that follow filters,* compare two to six names on the days they share, and weights for a selection by the method of GOR2, beside what it did on later quarters. The optimiser with proof stays in step 9.
   - Crypto signals and Event contracts are now views of this page; their addresses are unchanged.
   - *Found:* one exchange that Alpaca's library does not know (TXSE) made it refuse the whole list.
+- **One option pricer** (engine 0.3.0, `src/option.rs`, `quotes.rs`; HR2 to HR6, SR4, TDR11).
+  - American options with each cash dividend and the Treasury's rate for the option's own expiry (`common/treasury.py`, 018, `pricing_context.py`). Our own volatility from the midpoint, the bid and the ask; a supplier's figure is not used. No rate, dividends or two-sided quote: no Greeks, and no new risk.
+  - Every quote is tested without a model: order and convexity in the strike, parity with dividends, longer never cheaper. *Found while building the page:* a broken rule names two or three quotes, and marking them all let one stale quote condemn half a chain. The quote that breaks most rules is now taken out first and the rest tested again.
+  - One price list for costs (`costs.py`) used by sizing, scoring, paper fills and backtests.
+- **The Options workspace** (`frontend/src/components/options/`, `option_view.py`): names, expiries, chain, volatility, ideas, holdings and hedge; a position of up to four contracts is built from the chain, with its cost in and out, most to win and lose, Greeks and value lines before the order. *Found:* a spread was sent as separate orders; the chat dropped the first leg; the ideas assumed an account of $10,000.
+- **Risk, Holdings and Orders** (`book_view.py`, `components/book/`, `components/orders/`). One view of the book with the gate's own numbers; a test compares its value at risk, size and one-name share with the gate's for the same book.
+  - *Found and removed:* invented hedge figures on the Risk page; a stress test that moved options in a straight line and assumed $10,000; "knowledge-graph weights" that were equal weights; a check of the C++ engine that no longer exists. Portfolios returns with step 9, the full scenario grid with step 7 (HR3).
+  - *Found and fixed:* the order preview assumed $100 when it had no price; an order that was only accepted was reported as filled; coins were counted as options.
+- *Open in the option items:* the rule "forecast edge above cost plus the volatility difference" (SR4 with GR6) needs the forecast of step 6. The test on a stored day of SPY quotes (HR4, TDR11) waits for the first day recorded from Alpaca.
 
 ## 15. Solution architecture
 

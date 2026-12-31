@@ -14,7 +14,7 @@ import alpaca_client as ac
 from trading import assets, controls, expiry, gate, manual, market as gate_market, oms, option_orders, packages, reconcile
 from trading.brokers import BrokerResult
 from trading.executor import Executor, OrderIntent
-from trading.quant import bsm_greeks, gateway
+from trading.quant import gateway, options
 
 NOW = 1_795_014_000.0  # 2026-11-18 in New York, in market hours
 CALL, PUT = "SPY261204C00500000", "SPY261204P00500000"
@@ -354,7 +354,7 @@ def test_one_ordinary_day_against_the_premium_left():
     vol = 0.01
     for n, want in ((5, 0.10), (2, 0.25), (1, 0.50)):
         # Premium of an at-the-money option, 0.4·S·sigma·sqrt(T), from its own gamma: S²·sigma²·T·Gamma.
-        g = bsm_greeks(100, 100, n / 252, vol * 252**0.5, 0.0)["gamma"]
+        g = options.greeks([options.Contract(100, 100, n / 252, 0.0, "call", vol * 252**0.5)])[0]["gamma"]
         price = g * 100**2 * vol**2 * n
         assert expiry.day_loss_ratio(100, 100, "call", price, vol, n, 0.0) == pytest.approx(want, rel=1e-6)
 
@@ -438,7 +438,7 @@ def test_decisions_carry_their_rules_and_old_ones_still_replay(db):
         cur.execute("SELECT id, request FROM risk_decisions")
         rows = cur.fetchall()
     for i, request in rows:
-        assert request["context"]["rules"] == 3
+        assert request["context"]["rules"] == 4
         assert gate.replay(db, i)["identical"]
     # A decision from before the new rules has no context and none of the new limits.
     old = json.loads(json.dumps(rows[1][1]))

@@ -57,7 +57,7 @@ Default venue assignment:
 
 | Venue | Paper Mode Implementation |
 |-------|--------------------------|
-| Kraken | Internal slippage model (`BACKTEST_CRYPTO_SLIP_PCT`) |
+| Kraken | Internal slippage model (`COST_CRYPTO_HALF_SPREAD_BPS`) |
 | IBKR | Actual Gateway simulated fills |
 
 This is a deliberate choice favoring IBKR fidelity over cross-venue consistency. Both are documented as paper in backtest metric metadata.

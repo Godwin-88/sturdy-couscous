@@ -104,10 +104,6 @@ class GraphEditRequest(BaseModel):
     properties: dict[str, Any] = Field(default_factory=dict)
 
 
-class StressTestRequest(BaseModel):
-    scenarios: list[dict[str, Any]] = Field(..., description="List of {ticker, shock_pct} shocks")
-
-
 class BacktestOptimizeRequest(BaseModel):
     strategy: str = Field(..., description="Strategy name to optimize")
     params: dict[str, list[Any]] = Field(..., description="Parameter grid: {param_name: [values]}")
@@ -1069,70 +1065,6 @@ def post_graph_sensitivity(req: GraphSensitivityRequest):
     })
 
 
-@router.post("/risk/stress-test")
-def post_risk_stress_test(req: StressTestRequest):
-    """What-if scenario: 'SPY -20%, VIX +50%, rates +100bp' returns portfolio impact."""
-    try:
-        with _conn() as conn:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("""
-                    SELECT ticker, direction, quantity, avg_entry_price,
-                           current_price * CASE WHEN direction = 'buy' THEN 1 ELSE -1 END
-                             * CASE WHEN asset_class = 'option' THEN 100 ELSE 1 END AS unit_value
-                    FROM positions WHERE status = 'open'
-                """)
-                positions = cur.fetchall()
-
-                cur.execute("""
-                    SELECT cash_balance AS cash, nav, drawdown_pct, halted
-                    FROM portfolio_state ORDER BY id DESC LIMIT 1
-                """)
-                portfolio = cur.fetchone()
-
-        if not portfolio:
-            return {"nav_impact_pct": 0.0, "drawdown_impact_pct": 0.0, "positions_breaching_cap": [], "halt_triggered": False}
-
-        nav = float(portfolio["nav"]) or 10000
-        cash = float(portfolio["cash"]) or 10000
-        current_dd = float(portfolio["drawdown_pct"] or 0.0)
-
-        # Build shock map
-        shock_map: dict[str, float] = {}
-        for s in req.scenarios:
-            ticker = s.get("ticker", "").upper()
-            shock_pct = float(s.get("shock_pct", 0.0))
-            shock_map[ticker] = shock_pct
-
-        # Apply shocks
-        total_impact = 0.0
-        breaching: list[str] = []
-        for p in positions:
-            ticker = p["ticker"]
-            shock = shock_map.get(ticker, 0.0)
-            mkt_val = float(p["quantity"]) * float(p["unit_value"])
-            impact = mkt_val * shock
-            total_impact += impact
-
-            # Check if position breaches cap (e.g., > 25% NAV after shock)
-            new_mkt_val = mkt_val + impact
-            new_pct_nav = new_mkt_val / nav if nav else 0
-            if abs(new_pct_nav) > 0.25:
-                breaching.append(ticker)
-
-        nav_impact_pct = total_impact / nav if nav else 0.0
-        new_dd = max(0.0, current_dd + abs(nav_impact_pct))
-        halt_triggered = new_dd > float(os.getenv("DRAWDOWN_LIMIT", "0.10"))
-
-        return _sanitize_for_json({
-            "nav_impact_pct": round(nav_impact_pct, 4),
-            "drawdown_impact_pct": round(new_dd - current_dd, 4),
-            "positions_breaching_cap": breaching,
-            "halt_triggered": halt_triggered,
-        })
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Stress test failed: {e}")
-
-
 # ═══════════════════════════════════════════════════════════════════════════════
 # 2.4 PRESCRIPTIVE — "What should I change?"
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1258,61 +1190,6 @@ def post_strategy_optimize(name: str, req: StrategyOptimizeRequest):
         "status": "simulated",
         "note": "Full optimization requires POST /backtest/optimize with the backtest engine",
     })
-
-
-@router.get("/portfolio/rebalance")
-def get_portfolio_rebalance():
-    """Current weights vs. KG-optimal weights for current regime."""
-    try:
-        with _conn() as conn:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("""
-                    SELECT ticker, direction, quantity, avg_entry_price, current_price,
-                           quantity * current_price
-                             * CASE WHEN asset_class = 'option' THEN 100 ELSE 1 END AS notional
-                    FROM positions WHERE status = 'open'
-                """)
-                positions = cur.fetchall()
-
-                cur.execute("""
-                    SELECT cash_balance AS cash, nav FROM portfolio_state ORDER BY id DESC LIMIT 1
-                """)
-                portfolio = cur.fetchone()
-
-        nav = float(portfolio["nav"]) if portfolio else 10000
-        cash = float(portfolio["cash"]) if portfolio else 10000
-
-        current_weights: dict[str, float] = {}
-        for p in positions:
-            notional = float(p["notional"])
-            current_weights[p["ticker"]] = round(notional / nav, 4) if nav else 0
-
-        # KG-optimal weights (simplified: equal weight with cash buffer)
-        n_positions = len(positions) or 1
-        target_per_position = (1.0 - 0.10) / n_positions  # 10% cash buffer
-        optimal_weights: dict[str, float] = {}
-        trades: list[dict] = []
-        for p in positions:
-            ticker = p["ticker"]
-            current_w = current_weights.get(ticker, 0)
-            target_w = round(target_per_position, 4)
-            optimal_weights[ticker] = target_w
-            diff = target_w - current_w
-            if abs(diff) > 0.02:  # 2% threshold
-                trades.append({
-                    "ticker": ticker,
-                    "action": "buy" if diff > 0 else "sell",
-                    "target_weight": target_w,
-                    "notional_usd": round(abs(diff) * nav, 2),
-                })
-
-        return _sanitize_for_json({
-            "current": current_weights,
-            "optimal": optimal_weights,
-            "trades_suggested": trades,
-        })
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to compute rebalance: {e}")
 
 
 @router.get("/venues/optimize")
@@ -1982,44 +1859,6 @@ def post_backtest_template(req: BacktestTemplateRequest):
         return {"id": template_id, "name": req.name, "status": "created"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save template: {e}")
-
-
-@router.get("/parity/status")
-def get_parity_status():
-    """C++ vs Python parity dashboard: diff count, latest discrepancies, trend."""
-    try:
-        with _conn() as conn:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("""
-                    SELECT COUNT(*) AS total_cycles,
-                           COUNT(*) FILTER (WHERE discrepancy = false) AS discrepancies
-                    FROM shadow_comparison
-                """)
-                summary = cur.fetchone()
-
-                cur.execute("""
-                    SELECT cycle_id, ticker, strategy, python_decision, cpp_decision,
-                           raw_discrepancy, created_at
-                    FROM shadow_comparison
-                    WHERE discrepancy = false
-                    ORDER BY created_at DESC LIMIT 10
-                """)
-                latest = cur.fetchall()
-
-        total = summary["total_cycles"] or 0
-        discrepancies = summary["discrepancies"] or 0
-        return _sanitize_for_json({
-            "total_cycles": total,
-            "discrepancies": discrepancies,
-            "last_discrepancy": latest[0]["created_at"] if latest else None,
-            "tolerance": 1e-6,
-            "cpp_version": os.getenv("CPP_VERSION", "0.3.0"),
-            "python_version": os.getenv("PYTHON_VERSION", "0.3.0"),
-            "status": "healthy" if discrepancies == 0 else "warning",
-            "latest_discrepancies": [dict(r) for r in latest],
-        })
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch parity status: {e}")
 
 
 @router.get("/reconciliation/status")

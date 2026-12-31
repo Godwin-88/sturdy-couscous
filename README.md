@@ -770,10 +770,13 @@ RISK_VAR_CONFIDENCE=0.99
 RISK_MAX_VAR_PCT=0.05
 
 # ── Backtest ────────────────────────────────────────────────────
-BACKTEST_CRYPTO_FEE_PCT=0.0026
-BACKTEST_CRYPTO_SLIP_PCT=0.0010
-BACKTEST_EQUITY_FEE_PCT=0.0010
-BACKTEST_EQUITY_SLIP_PCT=0.0005
+# What a trade costs, each side, in basis points; one schedule for sizing, paper fills and backtests
+COST_SHARES_FEE_BPS=0.5
+COST_SHARES_HALF_SPREAD_BPS=5
+COST_CRYPTO_FEE_BPS=25
+COST_CRYPTO_HALF_SPREAD_BPS=10
+# Dollars per option contract and side: set your broker's own fee
+COST_OPTION_FEE=0.65
 BT_TRADE_THRESHOLD=0.05
 
 # ── API ─────────────────────────────────────────────────────────

@@ -37,6 +37,7 @@ from ._compat import agent_module
 FIELDS = ["Open", "High", "Low", "Close", "Volume"]
 FULL_AGAIN = 7 * 86400     # the whole range is read again after a week, to find corrections
 ASK_AGAIN = 900            # seconds before a source that lacks the last session is asked again
+AHEAD = 90                 # days ahead for which announced dividends and splits are asked
 OVERLAP = 7                # days read again at each load
 SAME = 1e-5                # a source's own rounding (Yahoo sends 32-bit numbers) is not a correction
 APART = 0.0050             # two sources that differ by more than 50 bp are named
@@ -166,7 +167,9 @@ def _alpaca_actions(provider, stocks: List[str], start: date, now: float) -> Dic
     from alpaca.data.historical.corporate_actions import CorporateActionsClient
     from alpaca.data.requests import CorporateActionsRequest
     client = CorporateActionsClient(api_key=provider.key_id, secret_key=provider.secret_key)
-    got = client.get_corporate_actions(CorporateActionsRequest(symbols=stocks, start=start, end=datetime.fromtimestamp(now, tz=timezone.utc).date()))
+    # Announced dividends too: options are priced with the ones still to come (pricing_context).
+    got = client.get_corporate_actions(CorporateActionsRequest(symbols=stocks, start=start,
+                                                               end=datetime.fromtimestamp(now, tz=timezone.utc).date() + timedelta(days=AHEAD)))
     out: Dict[str, List[Tuple[date, str, float]]] = {}
     for group in got.data.values():
         for a in group:
@@ -416,6 +419,30 @@ def _read(conn, symbol: str, source: str, start: date, end: date, as_of: Optiona
         f = f[[d not in waiting for d in f.index]]
     f.attrs = {"source": source, "held": waiting}
     return f
+
+
+def dividends(symbols: Iterable[str], start: date, now: float, fetch: bool = True) -> Dict[str, List[Tuple[date, float]]]:
+    """Cash dividends per today's share from `start` on, with those already announced, by ex-date.
+
+    A name that no source knows is left out: that is not the same as a name that pays nothing."""
+    asked, today = list(dict.fromkeys(symbols)), datetime.fromtimestamp(now, tz=timezone.utc).date()
+    if fetch:
+        refresh(asked, start, now)
+    out: Dict[str, List[Tuple[date, float]]] = {}
+    with connect() as conn, conn.cursor() as cur:
+        for name in asked:
+            s = canonical(name)
+            cur.execute("SELECT source FROM price_loads WHERE symbol = %s AND from_date <= %s", (s, start))
+            known = {r[0] for r in cur.fetchall()}
+            source = next((x for x in dict.fromkeys([*_order(s), *SOURCES]) if x in known), None)
+            if source is None:
+                continue
+            cur.execute("SELECT ex_date, kind, value FROM corporate_actions WHERE symbol = %s AND source = %s AND ex_date >= %s AND replaced_at IS NULL ORDER BY ex_date",
+                        (s, source, start))
+            rows = cur.fetchall()
+            splits = [(d, v) for d, k, v in rows if k == "split" and d <= today]
+            out[name] = [(d, v / math.prod(x for e, x in splits if e > d)) for d, k, v in rows if k == "dividend"]
+    return out
 
 
 def adjust(f: pd.DataFrame, actions: Iterable[Tuple[date, str, float]]) -> pd.DataFrame:

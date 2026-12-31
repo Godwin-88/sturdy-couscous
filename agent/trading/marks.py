@@ -118,6 +118,16 @@ def value(conn, quotes: Mapping[str, "gateway.Quote"], now: float) -> Dict[str, 
     return {**v, "request": request}
 
 
+def net_worth(conn) -> float:
+    """The last known net worth; LookupError when the book has no value now. Nothing assumes a starting capital."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT nav, reason FROM portfolio_state ORDER BY id DESC LIMIT 1")
+        row = cur.fetchone()
+    if row is None or row[0] is None or row[1] == "unknown":
+        raise LookupError("the value of the book is not known now")
+    return float(row[0])
+
+
 def equity_series(conn, now: float) -> Dict[str, Optional[float]]:
     """Last net worth, high-water mark and start of the day, corrected for outside capital."""
     day = _at(now).replace(hour=0, minute=0, second=0, microsecond=0)

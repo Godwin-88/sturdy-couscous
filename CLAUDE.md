@@ -59,6 +59,10 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `infra/postgres/migrations/017_screener.sql` | `asset_stats`, `asset_venues`, `screener_runs` |
 | `agent/trading/screener.py` | Every name measured once a day (returns, volatility, beta, volume) and the exchanges' pairs; hourly, beside the cycles; live prices for the rows on the screen |
 | `agent/trading/where.py` | What buying a coin costs at each exchange now: order book, fee, in dollars |
+| `agent/trading/pricing_context.py`, `common/treasury.py`, `infra/postgres/migrations/018_rates.sql` | What an option is priced with: the Treasury rate of its expiry, each cash dividend, our own volatility, and the tests of its quote |
+| `agent/trading/costs.py` | The only price list for trading costs: sizing, scoring, paper fills, backtests |
+| `agent/trading/option_view.py`, `frontend/src/components/options/` | Invest → Options: a set of contracts before it is ordered; the position is in the address (`legs=`) |
+| `agent/trading/book_view.py`, `frontend/src/components/book/`, `components/orders/` | Holdings, Risk, Orders, Approvals, Order checks. `/trading/book` reads our own books only |
 | `frontend/src/components/assets/`, `AssetsPage.tsx` | Invest → Assets: list, filters, one name, compare, portfolio; the state is in the address |
 | `common/events.py` | One event for each step (`trace`, `span`); never blocks or changes an order; new body fields go in `FIELDS` |
 | `agent/trading/health.py`, `promises.py`, `alarms.py` | Parts and their age; five promises with failure budgets; alarms, e-mail and the daily "all is well" (watched by the API's process) |
@@ -118,6 +122,9 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - `asset_stats` and `where.py` are for choosing only: no order, size, limit or backtest reads them (`prices`, `market.context` do that).
 - An exchange's fee is in `where.FEES` only when its own page states it; otherwise it is None and the page says so.
 - A cycle ends `ok`, `failed` or `unknown` (old prices) and is always stored. A step that everything rests on goes in `Orchestrator.NEEDED`.
+- An option without its rate, dividends or a two-sided quote has no Greeks and takes no new risk; nothing falls back to a default volatility.
+- `book_view` must give the gate's numbers (`test_book_view.py` compares them). A figure that is not known is `null` with its reason, never 0.
+- A route never reports a fill price without a fill, nor a preview without a real price.
 - An alarm's text has no balance and no position in it. A new rule goes in `alarms.wrong` and in the drill (`test_events_alarms.py`).
 - Nobody opens a connection except `common/db.py`. No broker call, download or long calculation inside `connect()`:
   the server ends a transaction that waits 15 s. A change of `oms.TRANSITIONS` needs the same change in a migration
@@ -217,7 +224,7 @@ Engine pin: `QUANT_ENGINE_REF` in `.github/workflows/ci.yml`, `api/Dockerfile` a
 change all three together and run the full suite.
 
 Env: `TRADING_ADMIN_KEYS` (admin API), `CREDENTIALS_MASTER_KEY` (encrypts saved connectors; created by `start.sh`), `TRADING_HALT_ON_RECON_BREAK` (default true),
-`ALPACA_PAPER_REAL_FILLS`, `OPTION_STYLE` (american), `OPTION_DIVIDEND_YIELD`.
+`ALPACA_PAPER_REAL_FILLS`, `COST_*` (what a trade costs, see `agent/trading/costs.py`).
 
 `start.sh` applies every file in `infra/postgres/migrations/` on each start, so a
 migration must be idempotent (`IF NOT EXISTS`, guarded `ALTER`s). Graph files must be

@@ -19,6 +19,10 @@ try:
     from .metrics import summary
 except ImportError:  # run as a script
     from metrics import summary
+try:  # what a trade costs: the platform's one schedule
+    from agent.trading import costs
+except ImportError:  # the agent container has no package named `agent`
+    from trading import costs
 try:  # sizing and pre-trade checks are the live ones (Rust engine)
     from .risk_sim import G, BacktestGate, PortfolioState, SECTOR_MAP, size_signal
 except ImportError:
@@ -27,8 +31,8 @@ except ImportError:
 TICKERS       = os.getenv("BT_TICKERS", "SPY,QQQ,XLF,XLE,GLD").split(",")
 REBAL_FREQ    = 5
 TRAIN_WINDOW  = 252
-FEE_PCT       = 0.0010
-SLIP_PCT      = 0.0005
+FEE_PCT       = None      # None: the platform's own cost schedule
+SLIP_PCT      = None
 VOLUMES       = pd.DataFrame()  # daily volume by ticker (shares / coins) when the source has it
 WF_TRAIN_DAYS = 252
 WF_TEST_DAYS  = 63
@@ -116,15 +120,13 @@ def adv_upto(ticker, today, window=20):
     return m if m > 0 else None
 
 
-def fill_cost(price, qty, side, adv, hist, fee_pct, slip_pct):
-    """Fill price and fee from the live cost model (Rust): half-spread (slip_pct, or the
-    quote's when known) + k·σ_d·√(Q/ADV) impact, fees at fee_pct."""
-    r = hist.pct_change().dropna().tail(60) if hist is not None else pd.Series(dtype=float)
-    vol = float(r.std(ddof=1)) if len(r) >= 20 else None
-    c = G.transaction_cost(price, qty, side=side, adv=adv, daily_vol=vol,
-                           fee_bps=fee_pct * 1e4, default_half_spread_bps=slip_pct * 1e4)
-    sign = 1.0 if side == "buy" else -1.0
-    return price * (1 + sign * (c.half_spread + c.impact)), c
+def fill_cost(price, qty, side, adv, hist, fee_pct=None, slip_pct=None, ticker="SPY"):
+    """Fill price and cost from the platform's one schedule (agent/trading/costs.py), the same that sizes and
+    fills live orders. `fee_pct` and `slip_pct` replace its rates for a what-if."""
+    c = costs.trade(ticker, price, qty, side, adv=adv, vol=costs.inputs(hist)[0],
+                    fee_bps=None if fee_pct is None else fee_pct * 1e4,
+                    half_spread_bps=None if slip_pct is None else slip_pct * 1e4)
+    return costs.fill(price, side, c), c
 
 
 def classify_regime(prices, idx):
@@ -302,7 +304,7 @@ def run_period(prices, start_idx, end_idx, capital, use_graph,
                 continue
             
             fill, cost = fill_cost(price, abs(delta) / price, "buy" if delta > 0 else "sell",
-                                   adv_upto(tk, today), hist_prices.get(tk), fee_pct, slip_pct)
+                                   adv_upto(tk, today), hist_prices.get(tk), fee_pct, slip_pct, tk)
             slip_cost = abs(fill - price) * abs(delta / fill)  # spread + impact paid
             qty_d   = delta / fill
             fee     = abs(qty_d) * fill * cost.fees

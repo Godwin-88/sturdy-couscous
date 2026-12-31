@@ -6,8 +6,6 @@ A source that cannot answer raises NoData with the reason; nothing is filled in 
 """
 from __future__ import annotations
 
-import csv
-import io
 import math
 import re
 import threading
@@ -23,7 +21,9 @@ from loguru import logger
 from agent.trading.db import connect
 from common import chart_shapes as cs
 from common.chart_shapes import NotEnough
+from common import treasury as treasury_site
 from common.connectors import env
+from common.treasury import TERMS
 
 
 class NoData(NotEnough):
@@ -245,9 +245,6 @@ PRICE_SOURCES = {c.id: c for c in (Yahoo, Kraken, Alpaca)}
 
 # ── Rates, economy, your account ─────────────────────────────────────────────
 
-TERMS = {"1M": ("1 Mo", 1 / 12), "2M": ("2 Mo", 2 / 12), "3M": ("3 Mo", .25), "4M": ("4 Mo", 4 / 12), "6M": ("6 Mo", .5),
-         "1Y": ("1 Yr", 1), "2Y": ("2 Yr", 2), "3Y": ("3 Yr", 3), "5Y": ("5 Yr", 5), "7Y": ("7 Yr", 7), "10Y": ("10 Yr", 10),
-         "20Y": ("20 Yr", 20), "30Y": ("30 Yr", 30)}
 TREASURY_YEARS = 10
 
 
@@ -255,14 +252,8 @@ def _treasury_year(y: int) -> List[Dict]:
     this = datetime.now(timezone.utc).year
 
     def load():
-        url = f"https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/{y}/all"
         try:
-            r = httpx.get(url, params={"type": "daily_treasury_yield_curve", "field_tdr_date_value": y, "page": "", "_format": "csv"},
-                          headers={"User-Agent": "Mozilla/5.0"}, timeout=20, follow_redirects=True)
-            r.raise_for_status()
-            return [{"t": datetime.strptime(row["Date"], "%m/%d/%Y").strftime("%Y-%m-%d"),
-                     "y": {k: float(row[col]) for k, (col, _) in TERMS.items() if row.get(col)}}
-                    for row in csv.DictReader(io.StringIO(r.text)) if row.get("Date")]
+            return [{"t": d.isoformat(), "y": v} for d, v in sorted(treasury_site.year(y).items())]
         except Exception as e:
             logger.warning(f"treasury yields {y}: {type(e).__name__}")
             raise NoData("The US Treasury site did not answer. Try again later.")

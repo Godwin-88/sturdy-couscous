@@ -603,3 +603,6 @@ export default memo(function ChartView({ d, shared }: { d: Drawn; shared: Shared
   }, []);
   return <div ref={box} className="h-full w-full overflow-hidden">{size && size[0] > 140 && size[1] > 90 && <Chart d={d} w={size[0]} h={size[1]} shared={shared} />}</div>;
 });
+
+/** For charts outside the workspace that must look the same. */
+export const parts = { ticks, lin, extent, digitsFor, T, YAxis, Readout, INK, DIM, GRID, BG, HEAD, AXIS, FOOT };

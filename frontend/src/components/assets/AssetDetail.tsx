@@ -3,8 +3,8 @@ import { Link } from "react-router-dom";
 import clsx from "clsx";
 import { Check } from "lucide-react";
 import ErrorBoundary from "@/components/ErrorBoundary";
-import OrderTicketModal from "@/components/OrderTicketModal";
-import { AdminKeyBox } from "@/components/TradingControls";
+import OrderTicket from "@/components/OrderTicket";
+import { AdminKeyBox } from "@/components/AdminKeyBox";
 import ChartView from "@/components/workspace/ChartView";
 import { usePolling } from "@/hooks/usePolling";
 import { agentApi, assetsApi, type Asset, type Universe } from "@/lib/api";
@@ -38,7 +38,7 @@ export function AssetDetail({ symbol, universes, changed, loaded }: { symbol: st
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <button className="h-9 rounded-lg bg-brand-600 px-4 text-sm font-medium text-white hover:bg-brand-500 disabled:opacity-50" disabled={!!a.status.trade} onClick={() => setTicket(true)}>Trade</button>
           <Link className={`${button} flex items-center`} to={`/workspace?add=${encodeURIComponent(a.symbol)}`}>Add to workspace</Link>
-          {a.class !== "crypto" && <Link className={`${button} flex items-center`} to={sectionUrl("options")}>Options</Link>}
+          {a.class !== "crypto" && <Link className={`${button} flex items-center`} to={sectionUrl("options", a.symbol)}>Options</Link>}
         </div>
         {a.status.trade && <p className="mt-2 text-slate-300">It cannot be traded here: {a.status.trade}.</p>}
       </div>
@@ -52,7 +52,7 @@ export function AssetDetail({ symbol, universes, changed, loaded }: { symbol: st
       <Forecasts a={a} />
       <Holding symbol={a.symbol} />
       <Lists a={a} universes={universes} done={() => { refresh(); changed(); }} />
-      {ticket && <OrderTicketModal initial={{ ticker: a.symbol.replace("/", "-"), direction: "buy", quantity: 1 }} onClose={() => setTicket(false)} onSuccess={() => setTicket(false)} />}
+      {ticket && <OrderTicket of={{ symbol: a.symbol, quantity: 1 }} onClose={() => setTicket(false)} />}
     </div>
   );
 }
