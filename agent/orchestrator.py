@@ -45,6 +45,7 @@ from hedge_agent import HedgeAgent
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
+from common.graph import get_db
 from common.schema_validator import validate_signal
 from jsonschema import ValidationError as SchemaValidationError
 from common.versioning import validate_schema_version
@@ -587,7 +588,7 @@ class Orchestrator:
         with connect() as conn:
             recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, price, cost=cost)
         skills = {src: combiner.skill_for(evidence[src]) for src in sources}
-        kg_written = feedback.write_skills(self.regime_agent.db, regime, skills, now.isoformat())
+        kg_written = feedback.write_skills(get_db(write=True), regime, skills, now.isoformat())
         for e in ensemble:
             logger.info(f"Ensemble {e['ticker']}: {e['rationale']}")
         return ensemble, {"tickers": len(tickers), "ensemble": len(ensemble), "resolved": resolved,

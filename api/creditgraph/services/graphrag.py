@@ -96,14 +96,10 @@ async def _resolve_entities(driver: AsyncDriver, tokens: list[str]) -> list[dict
         # Try each label; stop at the first match for this token.
         for label, key in _ENTITY_LABELS.items():
             # Some labels use `name`, others use `symbol`/`id`/`address`.
-            prop = key
-            query = (
-                f"MATCH (n:{label}) WHERE n.{prop} = $token "
-                "RETURN n LIMIT 1"
-            )
+            query = "MATCH (n) WHERE $label IN labels(n) AND n[$key] = $token RETURN n LIMIT 1"
             try:
                 async with driver.session() as sess:
-                    result = await sess.run(query, {"token": token})
+                    result = await sess.run(query, {"label": label, "key": key, "token": token})
                     rec = await result.single()
             except Exception as exc:  # pragma: no cover - defensive
                 logger.warning("Entity resolution failed for %s: %s", token, exc)

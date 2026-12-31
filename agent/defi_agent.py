@@ -38,7 +38,7 @@ from typing import Any, Optional
 import redis
 from loguru import logger
 
-from common.graph import get_db
+from common.graph import get_db, label as graph_label
 
 try:
     from agent.dreamdex_adapter import get_markets  # cwd = /app (api)
@@ -387,14 +387,14 @@ class DeFiAgent:
     def _upsert_kg_nodes(self, candidates: list[dict], regime: str):
         """MERGE DeFi sector nodes linked to the shared Regime spine."""
         try:
-            db = get_db()
+            db = get_db(write=True)
             for c in candidates:
                 mid = str(c.get("market_id") or "")
                 if not mid:
                     continue
-                label = "AMMPool" if c.get("sector") == "D1" else "LendingPool"
+                kind = "AMMPool" if c.get("sector") == "D1" else "LendingPool"
                 db.execute_and_fetch(
-                    f"MERGE (n:{label} {{market_id: $mid}}) "
+                    f"MERGE (n:{graph_label(kind)} {{market_id: $mid}}) "
                     f"SET n.sector = $sector, n.venue = $venue, n.status = $status "
                     f"WITH n MATCH (r:Regime {{name: $regime}}) "
                     f"MERGE (n)-[:ACTIVATES_IN]->(r)",

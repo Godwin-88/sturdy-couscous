@@ -181,12 +181,12 @@ class KGSignalGenerator:
     def _fetch_active_formulas(self, regime: str) -> list[dict]:
         """Query KG for Formula nodes active in the current regime."""
         try:
-            rows = list(self.db.execute_and_fetch(f"""
-            MATCH (r:Regime {{name: '{regime}'}})<-[:ACTIVATED_BY]-(s:Strategy)
+            rows = list(self.db.execute_and_fetch("""
+            MATCH (r:Regime {name: $regime})<-[:ACTIVATED_BY]-(s:Strategy)
                   -[:HAS_FORMULA]->(f:Formula)
             RETURN f.id AS formula_id, f.name AS name, f.expression AS expression
             LIMIT 50
-            """))
+            """, {"regime": regime}))
             return [dict(r) for r in rows if r.get("expression")]
         except Exception as e:
             logger.debug(f"KG formula query failed: {e}")

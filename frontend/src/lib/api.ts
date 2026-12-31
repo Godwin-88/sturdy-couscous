@@ -1105,7 +1105,7 @@ export const researchApi = {
   portfolioRebalance:  () => apiFetch<PortfolioRebalance>("/portfolio/rebalance"),
   venuesOptimize:      () => apiFetch<{ venue_stats: unknown[]; recommendation: string }>("/venues/optimize"),
   graphEdit:           (operation: string, source?: string, target?: string, relType?: string, properties?: Record<string, unknown>) =>
-    apiFetch<GraphEditResult>("/graph/edit", { method: "POST", body: JSON.stringify({ operation, source, target, rel_type: relType, properties: properties ?? {} }) }),
+    adminFetch<GraphEditResult>("/graph/edit", { method: "POST", body: JSON.stringify({ operation, source, target, rel_type: relType, properties: properties ?? {} }) }),
   alertsSuggest:       (behaviorPattern: string, metric: string, threshold: number) =>
     apiFetch<unknown>("/alerts/suggest", { method: "POST", body: JSON.stringify({ behavior_pattern: behaviorPattern, metric, threshold }) }),
 

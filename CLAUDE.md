@@ -54,6 +54,10 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
   strategy breaker are net of each prediction's recorded cost; IC and calibration
   are gross (the sizer charges costs once).
 - A risk screen never draws defaults: `/agent/risk` returns 503 with the reason.
+- Text never becomes a graph command: values are Cypher parameters, labels and relation
+  names go through `common.graph.label()` / `rel_type()`, and `get_db()` is read-only
+  (Neo4j refuses writes); writers ask for `get_db(write=True)`. `tests/test_graph_safety.py`
+  fails the build otherwise. `/graph/edit` needs an admin key.
 - Tool output is untrusted data in `fe_agent`: it is enveloped and neutralised,
   and `prefill_order` needs a user trade request on a ticker the user named.
 - Live trading needs both `ALPACA_LIVE=true` and `TRADING_ALLOW_LIVE=true`.

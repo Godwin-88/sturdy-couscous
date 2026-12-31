@@ -30,7 +30,7 @@ VARLINGAM_LAG     = 4
 
 class ResearchAgent:
     def __init__(self):
-        self.db = get_db()
+        self.db = get_db(write=True)
 
     async def run(self) -> dict[str, Any]:
         nodes_added = 0
@@ -94,16 +94,13 @@ class ResearchAgent:
     def _update_transmits_edges(self, edges: list[dict]) -> int:
         count = 0
         for e in edges:
-            query = f"""
-            MATCH (a:Ticker {{symbol: '{e["source"]}'}})
-            MATCH (b:Ticker {{symbol: '{e["target"]}'}})
+            query = """
+            MATCH (a:Ticker {symbol: $source}) MATCH (b:Ticker {symbol: $target})
             MERGE (a)-[r:TRANSMITS_TO]->(b)
-            SET r.lag = {e["lag"]},
-                r.coefficient = {e["coefficient"]},
-                r.last_fit = '{datetime.utcnow().date()}'
+            SET r.lag = $lag, r.coefficient = $coefficient, r.last_fit = $fitted
             """
             try:
-                self.db.execute(query)
+                self.db.execute(query, {**e, "fitted": str(datetime.utcnow().date())})
                 count += 1
             except Exception as ex:
                 logger.warning(f"Edge update failed {e}: {ex}")
@@ -136,14 +133,9 @@ class ResearchAgent:
         if not values:
             return
 
-        set_clause = ", ".join(f"r.{k} = {v}" for k, v in values.items())
-        set_clause += f", r.macro_updated = '{datetime.utcnow().date()}'"
-        query = f"""
-        MATCH (r:Regime)
-        SET {set_clause}
-        """
         try:
-            self.db.execute(query)
+            self.db.execute("MATCH (r:Regime) SET r += $values",
+                            {"values": {**values, "macro_updated": str(datetime.utcnow().date())}})
         except Exception as e:
             logger.error(f"Regime macro set failed: {e}")
 
@@ -242,33 +234,37 @@ class ResearchAgent:
                       transcript: str) -> tuple[int, int]:
         nodes = edges = 0
         event_id = f"EarningsEvent_{ticker}_{datetime.utcnow().date()}"
+        today = str(datetime.utcnow().date())
         try:
-            self.db.execute(f"""
-            MERGE (e:EarningsEvent {{id: '{event_id}'}})
-            SET e.ticker = '{ticker}',
-                e.date   = '{datetime.utcnow().date()}',
-                e.transcript_excerpt = {repr(transcript[:500])}
-            """)
+            self.db.execute(
+                """
+                MERGE (e:EarningsEvent {id: $id})
+                SET e.ticker = $ticker, e.date = $date, e.transcript_excerpt = $excerpt
+                """,
+                {"id": event_id, "ticker": str(ticker), "date": today, "excerpt": str(transcript)[:500]},
+            )
             nodes += 1
-        except Exception:
-            pass
+        except Exception as ex:
+            logger.warning(f"KG write failed for {event_id}: {ex}")
 
+        # Names and types come from a model that read a transcript: parameters only.
         for ent in entities:
-            name = ent.get("name", "").replace("'", "\\'")
-            etype = ent.get("entity_type", "NewsEntity")
-            sentiment = ent.get("sentiment", 0)
             try:
-                self.db.execute(f"""
-                MERGE (n:NewsEntity {{name: '{name}', type: '{etype}'}})
-                SET n.last_sentiment = {sentiment},
-                    n.updated = '{datetime.utcnow().date()}'
-                WITH n
-                MATCH (e:EarningsEvent {{id: '{event_id}'}})
-                MERGE (e)-[:MENTIONS]->(n)
-                """)
+                self.db.execute(
+                    """
+                    MERGE (n:NewsEntity {name: $name, type: $type})
+                    SET n.last_sentiment = $sentiment, n.updated = $date
+                    WITH n
+                    MATCH (e:EarningsEvent {id: $id})
+                    MERGE (e)-[:MENTIONS]->(n)
+                    """,
+                    {"id": event_id, "date": today, "name": str(ent.get("name", ""))[:200],
+                     "type": str(ent.get("entity_type", "NewsEntity"))[:40],
+                     "sentiment": float(ent.get("sentiment") or 0)},
+                )
                 nodes += 1
                 edges += 1
-            except Exception:
-                pass
+            except Exception as ex:
+                logger.warning(f"KG write failed for an entity of {event_id}: {ex}")
 
         return nodes, edges

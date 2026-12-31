@@ -245,7 +245,7 @@ class DreamDEXAgent:
     def _upsert_kg_nodes(self, markets: list[dict], regime: str):
         """MERGE EventContract nodes linked to existing Regime nodes."""
         try:
-            db = get_db()
+            db = get_db(write=True)
             for m in markets:
                 market_id = str(m.get("marketId") or m.get("market_id") or "")
                 if not market_id:

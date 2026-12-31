@@ -285,10 +285,10 @@ class RegimeAgent:
         # ACTIVATED_BY edge (agent/agency/feedback.py) shows, with enough
         # evidence, that it loses money there.
         min_n = float(os.getenv("AGENCY_KG_MIN_N_EFF", "30"))
-        query = f"""
-        MATCH (r:Regime {{name: '{regime}'}})<-[e:ACTIVATED_BY]-(s:Strategy)
+        query = """
+        MATCH (r:Regime {name: $regime})<-[e:ACTIVATED_BY]-(s:Strategy)
         WHERE s.status = 'active'
-          AND NOT (coalesce(e.skill_n_eff, 0) >= {min_n} AND coalesce(e.skill_ic, 0) < 0)
+          AND NOT (coalesce(e.skill_n_eff, 0) >= $min_n AND coalesce(e.skill_ic, 0) < 0)
         RETURN s.name AS name,
                e.skill_ic AS skill_ic,
                e.skill_n_eff AS skill_n_eff,
@@ -301,7 +301,7 @@ class RegimeAgent:
                s.risk_weight AS risk_weight
         """
         try:
-            results = list(self.db.execute_and_fetch(query))
+            results = list(self.db.execute_and_fetch(query, {"regime": regime, "min_n": min_n}))
             logger.debug(f"Graph returned {len(results)} active strategies for {regime}")
             return results
         except Exception as e:

@@ -200,7 +200,7 @@ def _ensure_indexes(db):
 
 
 def ingest():
-    db = get_db()
+    db = get_db(write=True)
     summary = {"sections": 0, "concepts": 0, "book_edges": 0, "embedded": 0}
     concepts = {r["name"] for r in db.execute_and_fetch("MATCH (c:Concept) RETURN c.name AS name")}
     logger.info(f"loaded {len(concepts)} existing concepts for COVERS matching")

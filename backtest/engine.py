@@ -212,8 +212,8 @@ def get_active_strategies(regime, use_graph):
     try:
         db = get_db()
         rows = list(db.execute_and_fetch(
-            f"MATCH (r:Regime {{name:'{regime}'}}) <-[:ACTIVATED_BY]-(s:Strategy) "
-            f"WHERE s.status='active' RETURN s.name AS name"))
+            "MATCH (r:Regime {name: $regime}) <-[:ACTIVATED_BY]-(s:Strategy) "
+            "WHERE s.status='active' RETURN s.name AS name", {"regime": regime}))
         result = [r["name"] for r in rows] or ["MomentumOverlay"]
     except Exception as e:
         logger.warning(f"KG query failed ({regime}): {e}")

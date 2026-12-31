@@ -24,7 +24,7 @@ from typing import Any
 import httpx
 from loguru import logger
 
-from common.graph import get_db
+from common.graph import bounded_int, get_db
 
 LLM_URL = os.getenv("GROQ_BASE_URL", os.getenv("FEATHERLESS_BASE_URL", "https://api.groq.com/openai/v1"))
 LLM_KEY = os.getenv("GROQ_API_KEY", os.getenv("FEATHERLESS_API_KEY", ""))
@@ -177,10 +177,10 @@ def graphrag_retrieve(query: str, top_n: int = 8, hops: int = 2) -> dict:
     for label in ("Concept", "Section"):
         try:
             cypher = (
-                f"CALL db.index.fulltext.queryNodes('{_fulltext_index_for(label)}', $q) "
-                f"YIELD node, score RETURN node, score ORDER BY score DESC LIMIT $n"
+                "CALL db.index.fulltext.queryNodes($index, $q) "
+                "YIELD node, score RETURN node, score ORDER BY score DESC LIMIT $n"
             )
-            rows = list(db.execute_and_fetch(cypher, {"q": query, "n": top_n}))
+            rows = list(db.execute_and_fetch(cypher, {"index": _fulltext_index_for(label), "q": query, "n": top_n}))
             for r in rows:
                 node = r["node"]
                 # gqlalchemy nodes expose _id (Neo4j internal id); element_id is absent.
@@ -233,7 +233,7 @@ def graphrag_retrieve(query: str, top_n: int = 8, hops: int = 2) -> dict:
                 cypher = f"""
                 MATCH (n:Section) WHERE id(n) = toInteger($seed)
                 OPTIONAL MATCH (n)-[:COVERS]->(c0:Concept)
-                OPTIONAL MATCH (n)-[:PREREQ_OF*1..{hops}]->(p:Concept)
+                OPTIONAL MATCH (n)-[:PREREQ_OF*1..{bounded_int(hops, 1, 5)}]->(p:Concept)
                 RETURN c0, p
                 """
                 rows = list(db.execute_and_fetch(cypher, {"seed": seed}))

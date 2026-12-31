@@ -95,7 +95,7 @@ def _article_id(url: str, title: str) -> str:
 
 class NewsAgent:
     def __init__(self):
-        self.db = get_db()
+        self.db = get_db(write=True)
 
     async def run(self, max_articles: int = 40) -> dict[str, Any]:
         """
@@ -219,49 +219,35 @@ class NewsAgent:
 
     # ── KG persistence ────────────────────────────────────────────────────────
 
+    # A headline is written by strangers: it only ever travels as a parameter.
+    _MERGE_NEWS = """
+        MERGE (n:NewsEvent {id: $id})
+        SET n.title = $title, n.sentiment = $score, n.source = $source,
+            n.pub_date = $pub_date, n.fetched_at = $fetched_at
+    """
+    _LINK_TICKER = """
+        MATCH (t:Ticker {symbol: $symbol}) MATCH (n:NewsEvent {id: $id})
+        MERGE (n)-[:SENTIMENT_ON {score: $score}]->(t)
+    """
+    _LINK_CONCEPT = """
+        MATCH (c:Concept {name: $concept}) MATCH (n:NewsEvent {id: $id})
+        MERGE (n)-[:RELATED_TO {score: $score}]->(c)
+    """
+
     def _write_to_kg(self, articles: list[dict]) -> int:
         written = 0
         for art in articles:
-            art_id  = art["id"]
-            title   = art["title"].replace("'", "\\'")[:200]
-            score   = art.get("llm_score", art["score"])
-            pub     = art["pub_date"]
+            key = {"id": art["id"], "score": float(art.get("llm_score", art["score"]))}
             try:
-                # Create/update NewsEvent node
-                self.db.execute(f"""
-                MERGE (n:NewsEvent {{id: '{art_id}'}})
-                SET n.title     = '{title}',
-                    n.sentiment = {score},
-                    n.source    = '{art["source"]}',
-                    n.pub_date  = '{pub}',
-                    n.fetched_at = '{datetime.utcnow().date()}'
-                """)
+                self.db.execute(self._MERGE_NEWS, {
+                    **key, "title": str(art["title"])[:200], "source": str(art["source"]),
+                    "pub_date": str(art["pub_date"]), "fetched_at": str(datetime.utcnow().date()),
+                })
                 written += 1
-
-                # Link to Ticker nodes
                 for tk in art.get("tickers", []):
-                    try:
-                        self.db.execute(f"""
-                        MATCH (t:Ticker {{symbol: '{tk}'}})
-                        MATCH (n:NewsEvent {{id: '{art_id}'}})
-                        MERGE (n)-[:SENTIMENT_ON {{score: {score}}}]->(t)
-                        """)
-                    except Exception:
-                        pass
-
-                # Link to matching Concept nodes
+                    self.db.execute(self._LINK_TICKER, {**key, "symbol": tk})
                 for concept in art.get("concepts", []):
-                    concept_esc = concept.replace("'", "\\'")
-                    try:
-                        self.db.execute(f"""
-                        MATCH (c:Concept {{name: '{concept_esc}'}})
-                        MATCH (n:NewsEvent {{id: '{art_id}'}})
-                        MERGE (n)-[:RELATED_TO {{score: {score}}}]->(c)
-                        """)
-                    except Exception:
-                        pass
-
+                    self.db.execute(self._LINK_CONCEPT, {**key, "concept": concept})
             except Exception as e:
-                logger.debug(f"KG write failed for article {art_id}: {e}")
-
+                logger.warning(f"KG write failed for article {art['id']}: {e}")
         return written

@@ -75,7 +75,7 @@ IMPACT_PRE_SIGNAL: dict[str, float] = {
 
 class MacroCalendarAgent:
     def __init__(self):
-        self.db = get_db()
+        self.db = get_db(write=True)
 
     async def run(self, lookahead_days: int = 7) -> dict[str, Any]:
         """
@@ -244,32 +244,25 @@ class MacroCalendarAgent:
     def _write_to_kg(self, events: list[dict]) -> int:
         written = 0
         for e in events:
-            eid    = e["id"].replace("'", "")
-            name   = e["name"].replace("'", "\\'")
-            date   = e["date"]
-            impact = e["impact"]
-            source = e["source"]
+            eid = str(e["id"])
             try:
-                self.db.execute(f"""
-                MERGE (m:MacroEvent {{id: '{eid}'}})
-                SET m.name      = '{name}',
-                    m.date      = '{date}',
-                    m.impact    = '{impact}',
-                    m.source    = '{source}'
-                """)
+                self.db.execute(
+                    """
+                    MERGE (m:MacroEvent {id: $id})
+                    SET m.name = $name, m.date = $date, m.impact = $impact, m.source = $source
+                    """,
+                    {"id": eid, "name": str(e["name"]), "date": str(e["date"]),
+                     "impact": str(e["impact"]), "source": str(e["source"])},
+                )
                 written += 1
-
                 for concept in e.get("concepts", []):
-                    concept_esc = concept.replace("'", "\\'")
-                    try:
-                        self.db.execute(f"""
-                        MATCH (c:Concept {{name: '{concept_esc}'}})
-                        MATCH (m:MacroEvent {{id: '{eid}'}})
+                    self.db.execute(
+                        """
+                        MATCH (c:Concept {name: $concept}) MATCH (m:MacroEvent {id: $id})
                         MERGE (m)-[:AFFECTS]->(c)
-                        """)
-                    except Exception:
-                        pass
+                        """,
+                        {"id": eid, "concept": concept},
+                    )
             except Exception as ex:
-                logger.debug(f"KG write failed for macro event {eid}: {ex}")
-
+                logger.warning(f"KG write failed for macro event {eid}: {ex}")
         return written
