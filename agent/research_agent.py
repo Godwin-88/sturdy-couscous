@@ -15,14 +15,10 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 from common.graph import get_db
+from common.connectors import env, llm
 from lingam import VARLiNGAM
 from loguru import logger
 
-SPEECHMATICS_KEY  = os.getenv("SPEECHMATICS_API_KEY", "")
-LLM_URL = os.getenv("GROQ_BASE_URL", os.getenv("FEATHERLESS_BASE_URL", "https://api.groq.com/openai/v1"))
-LLM_KEY = os.getenv("GROQ_API_KEY", os.getenv("FEATHERLESS_API_KEY", ""))
-LLM_MODEL = os.getenv("GROQ_MODEL", os.getenv("FEATHERLESS_MODEL", "llama-3.3-70b-versatile"))
-FRED_API_KEY      = os.getenv("FRED_API_KEY", "")
 
 VARLINGAM_TICKERS = ["SPY", "XLF", "XLE", "QQQ", "BTC-USD", "ETH-USD"]
 VARLINGAM_LAG     = 4
@@ -52,7 +48,7 @@ class ResearchAgent:
             logger.error(f"FRED update failed: {e}")
 
         # ── 3. Earnings transcription (if Speechmatics key present) ──────────
-        if SPEECHMATICS_KEY:
+        if env("SPEECHMATICS_API_KEY"):
             try:
                 n, e = await self._process_earnings_queue()
                 nodes_added += n
@@ -108,7 +104,7 @@ class ResearchAgent:
 
     # ── FRED macro ────────────────────────────────────────────────────────────
     def _update_regime_macro(self):
-        if not FRED_API_KEY:
+        if not env("FRED_API_KEY"):
             return
         series_map = {
             "FEDFUNDS":  "fed_funds_rate",
@@ -120,7 +116,7 @@ class ResearchAgent:
         for series_id, prop in series_map.items():
             try:
                 url = (f"https://api.stlouisfed.org/fred/series/observations"
-                       f"?series_id={series_id}&api_key={FRED_API_KEY}"
+                       f"?series_id={series_id}&api_key={env('FRED_API_KEY')}"
                        f"&file_type=json&sort_order=desc&limit=1")
                 import urllib.request
                 with urllib.request.urlopen(url, timeout=5) as resp:
@@ -173,7 +169,7 @@ class ResearchAgent:
             # Submit job
             r = await client.post(
                 "https://asr.api.speechmatics.com/v2/jobs/",
-                headers={"Authorization": f"Bearer {SPEECHMATICS_KEY}"},
+                headers={"Authorization": f"Bearer {env('SPEECHMATICS_API_KEY')}"},
                 json={
                     "config": {
                         "type": "transcription",
@@ -190,20 +186,21 @@ class ResearchAgent:
                 await asyncio.sleep(10)
                 status_r = await client.get(
                     f"https://asr.api.speechmatics.com/v2/jobs/{job_id}",
-                    headers={"Authorization": f"Bearer {SPEECHMATICS_KEY}"},
+                    headers={"Authorization": f"Bearer {env('SPEECHMATICS_API_KEY')}"},
                 )
                 if status_r.json()["job"]["status"] == "done":
                     break
 
             transcript_r = await client.get(
                 f"https://asr.api.speechmatics.com/v2/jobs/{job_id}/transcript",
-                headers={"Authorization": f"Bearer {SPEECHMATICS_KEY}"},
+                headers={"Authorization": f"Bearer {env('SPEECHMATICS_API_KEY')}"},
                 params={"format": "txt"},
             )
             return transcript_r.text
 
     async def _extract_entities(self, transcript: str, ticker: str) -> list[dict]:
-        if not LLM_KEY:
+        ai = llm.active()
+        if ai is None:
             return []
         prompt = (
             f"Extract financial entities from this earnings call transcript for {ticker}. "
@@ -211,18 +208,7 @@ class ResearchAgent:
             "MacroFactor), name, sentiment (-1 to 1), excerpt. Transcript:\n\n"
             + transcript[:3000]
         )
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            r = await client.post(
-                f"{LLM_URL}/chat/completions",
-                json={
-                    "model":       LLM_MODEL,
-                    "messages":    [{"role": "user", "content": prompt}],
-                    "max_tokens":  512,
-                    "temperature": 0.1,
-                },
-                headers={"Authorization": f"Bearer {LLM_KEY}"},
-            )
-        raw = r.json()["choices"][0]["message"]["content"]
+        raw = await llm.achat(ai, [{"role": "user", "content": prompt}], 512, 0.1)
         try:
             import re, json
             match = re.search(r"\[.*\]", raw, re.DOTALL)

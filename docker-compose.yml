@@ -116,6 +116,7 @@ services:
       dockerfile: Dockerfile
     container_name: graphalpha-api
     env_file: .env
+    extra_hosts: ["host.docker.internal:host-gateway"]   # a local AI model (Ollama)
     environment:
       # In-container the relay is reachable by compose service name, not localhost.
       - DREAMDEX_RELAY_URL=http://somnia-relay:8450
@@ -146,6 +147,7 @@ services:
       dockerfile: Dockerfile
     container_name: graphalpha-agent
     env_file: .env
+    extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       # In-container the relay is reachable by compose service name, not localhost.
       - DREAMDEX_RELAY_URL=http://somnia-relay:8450
@@ -246,6 +248,11 @@ services:
       context: ./dreamdex
       dockerfile: Dockerfile
     container_name: graphalpha-somnia-relay
+    # Settings page first, .env otherwise; restarted when the settings change.
+    command: ["node", "/boot/boot.mjs", "dreamdex", "dist/index.js"]
+    volumes:
+      - ./infra/relay:/boot:ro
+    restart: unless-stopped
     env_file:
       - .env
     environment:
@@ -264,6 +271,11 @@ services:
     build:
       context: ./creditgraph/attestation-service
     container_name: graphalpha-attestation
+    # Settings page first, .env otherwise; restarted when the settings change.
+    command: ["node", "/boot/boot.mjs", "creditgraph", "dist/index.js"]
+    volumes:
+      - ./infra/relay:/boot:ro
+    restart: unless-stopped
     env_file:
       - .env
     environment:
@@ -278,6 +290,11 @@ services:
     build:
       context: ./creditgraph/execution-service
     container_name: graphalpha-execution
+    # Settings page first, .env otherwise; restarted when the settings change.
+    command: ["node", "/boot/boot.mjs", "creditgraph", "dist/index.js"]
+    volumes:
+      - ./infra/relay:/boot:ro
+    restart: unless-stopped
     env_file:
       - .env
     environment:
@@ -292,6 +309,11 @@ services:
     build:
       context: ./web3
     container_name: graphalpha-web3-relay
+    # Settings page first, .env otherwise; restarted when the settings change.
+    command: ["node", "/boot/boot.mjs", "web3", "dist/index.js"]
+    volumes:
+      - ./infra/relay:/boot:ro
+    restart: unless-stopped
     env_file:
       - .env
     environment:

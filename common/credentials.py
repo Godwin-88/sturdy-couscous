@@ -14,7 +14,6 @@ import hashlib
 import hmac
 import os
 import time
-from pathlib import Path
 
 try:
     from cryptography.fernet import Fernet, InvalidToken
@@ -23,38 +22,55 @@ except Exception:  # pragma: no cover - cryptography installed in api container
     _FERNET_OK = False
 
 
-# ── Fernet master key management ─────────────────────────────────────────────
-def _fernet() -> Fernet | None:
-    if not _FERNET_OK:
-        return None
+# ── Encryption at rest ────────────────────────────────────────────────────────
+class NoMasterKey(RuntimeError):
+    """Secrets are never stored in plain text: without a key nothing is saved."""
+
+
+def _fernet() -> "Fernet":
     key = os.getenv("CREDENTIALS_MASTER_KEY", "").strip()
-    if not key:
-        # Dev fallback: a generated key file in the mounted volume. Loud warning.
-        keyfile = Path("/app/.credentials_key")
-        if not keyfile.exists():
-            keyfile.write_text(Fernet.generate_key().decode())
-        key = keyfile.read_text().strip()
+    if not _FERNET_OK or not key:
+        raise NoMasterKey("CREDENTIALS_MASTER_KEY is not set: run ./start.sh once, it creates the key")
     try:
-        return Fernet(key.encode() if isinstance(key, str) else key)
-    except Exception:
-        return None
+        return Fernet(key.encode())
+    except ValueError as exc:
+        raise NoMasterKey("CREDENTIALS_MASTER_KEY is not a valid key") from exc
+
+
+def encryption_ready() -> bool:
+    try:
+        _fernet()
+        return True
+    except NoMasterKey:
+        return False
 
 
 def encrypt_secret(plain: str) -> str:
-    f = _fernet()
-    if f is None:
-        return plain  # degrade: no crypto available (plaintext, flagged in logs)
-    return f.encrypt(plain.encode()).decode()
+    return _fernet().encrypt(plain.encode()).decode()
 
 
 def decrypt_secret(token: str) -> str:
-    f = _fernet()
-    if f is None:
-        return token
+    """Empty when the key is missing or is not the one it was encrypted with."""
     try:
-        return f.decrypt(token.encode()).decode()
-    except (InvalidToken, Exception):
+        return _fernet().decrypt(token.encode()).decode()
+    except (NoMasterKey, InvalidToken):
         return ""
+
+
+def relay_key() -> str:
+    """The password between the platform and its relays: RELAY_API_KEY, or one made from the master key."""
+    own, master = os.getenv("RELAY_API_KEY", "").strip(), os.getenv("CREDENTIALS_MASTER_KEY", "").strip()
+    if own and not own.startswith("#") or not master:
+        return own
+    return hmac.new(master.encode(), b"graphalpha-relay-api", hashlib.sha256).hexdigest()
+
+
+def relay_token() -> str:
+    """What a relay container shows to fetch its own settings (infra/relay/boot.mjs)."""
+    key = os.getenv("CREDENTIALS_MASTER_KEY", "").strip()
+    if not key:
+        raise NoMasterKey("CREDENTIALS_MASTER_KEY is not set")
+    return hmac.new(key.encode(), b"graphalpha-relay", hashlib.sha256).hexdigest()
 
 
 def mask_secret(secret: str) -> str:
@@ -74,54 +90,57 @@ def redact(text: str) -> str:
     return text
 
 
-# ── Passphrase hashing (scrypt) ──────────────────────────────────────────────
-_SALT = b"graphalpha-settings-v1"
-
-
-def passphrase_hash(passphrase: str) -> str:
-    dk = hashlib.scrypt(passphrase.encode(), salt=_SALT, n=2**14, r=8, p=1)
-    return base64.b64encode(dk).decode()
+# ── Passphrase hashing (scrypt, a salt per account) ─────────────────────────
+def passphrase_hash(passphrase: str, salt: bytes | None = None) -> str:
+    salt = salt or os.urandom(16)
+    dk = hashlib.scrypt(passphrase.encode(), salt=salt, n=2**14, r=8, p=1)
+    return f"s1${base64.b64encode(salt).decode()}${base64.b64encode(dk).decode()}"
 
 
 def verify_passphrase(passphrase: str, expected_hash: str) -> bool:
     try:
-        return hmac.compare_digest(passphrase_hash(passphrase), expected_hash)
+        _, salt, _ = expected_hash.split("$")
+        return hmac.compare_digest(passphrase_hash(passphrase, base64.b64decode(salt)), expected_hash)
     except Exception:
         return False
 
 
-# ── HMAC-signed stateless bearer tokens ──────────────────────────────────────
+# ── HMAC-signed bearer tokens ────────────────────────────────────────────────
 _TOKEN_TTL = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", "28800"))  # 8h default
+_PROCESS_SECRET = os.urandom(32)
 
 
 def _token_secret() -> bytes:
-    return os.getenv("AUTH_HMAC_SECRET", "graphalpha-dev-hmac-secret-change-me").encode()
+    """AUTH_HMAC_SECRET, else derived from the master key, else random (sign-ins end with the process)."""
+    own = os.getenv("AUTH_HMAC_SECRET", "").strip()
+    if own:
+        return own.encode()
+    master = os.getenv("CREDENTIALS_MASTER_KEY", "").strip()
+    return hmac.new(master.encode(), b"graphalpha-sign-in", hashlib.sha256).digest() if master else _PROCESS_SECRET
 
 
-def issue_token(user_id: int, username: str) -> str:
-    exp = int(time.time()) + _TOKEN_TTL
-    payload = f"{user_id}.{username}.{exp}".encode()
-    sig = hmac.new(_token_secret(), payload, hashlib.sha256).hexdigest()
-    return base64.urlsafe_b64encode(payload + b"." + sig.encode()).decode()
+def fingerprint(passphrase_hash_: str) -> str:
+    """Goes into the token, so a new passphrase ends every earlier sign-in."""
+    return hashlib.sha256(passphrase_hash_.encode()).hexdigest()[:16]
 
 
-def verify_token(token: str):
-    """Return (user_id, username) or raise ValueError."""
+def _sign(payload: str) -> str:
+    return hmac.new(_token_secret(), payload.encode(), hashlib.sha256).hexdigest()
+
+
+def issue_token(user_id: int, stored_hash: str) -> str:
+    payload = f"{user_id}.{fingerprint(stored_hash)}.{int(time.time()) + _TOKEN_TTL}"
+    return f"{payload}.{_sign(payload)}"
+
+
+def verify_token(token: str) -> tuple[int, str]:
+    """(user id, fingerprint of the passphrase it was issued for), or ValueError."""
     try:
-        raw = base64.urlsafe_b64decode(token.encode())
-        payload, sig = raw.rsplit(b".", 1)
-        expected = hmac.new(_token_secret(), payload, hashlib.sha256).hexdigest().encode()
-        if not hmac.compare_digest(sig, expected):
-            raise ValueError("bad signature")
-        uid_s, uname, exp = payload.decode().split(".")
-        if int(exp) < int(time.time()):
-            raise ValueError("token expired")
-        return int(uid_s), uname
+        payload, sig = token.rsplit(".", 1)
+        uid, fp, exp = payload.split(".")
+        ok = hmac.compare_digest(sig, _sign(payload)) and int(exp) >= int(time.time())
     except Exception:
-        raise ValueError("invalid token")
-
-
-__all__ = [
-    "encrypt_secret", "decrypt_secret", "mask_secret", "redact",
-    "passphrase_hash", "verify_passphrase", "issue_token", "verify_token",
-]
+        ok = False
+    if not ok:
+        raise ValueError("your sign-in has ended")
+    return int(uid), fp

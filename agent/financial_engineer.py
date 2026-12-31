@@ -25,10 +25,8 @@ import httpx
 from loguru import logger
 
 from common.graph import bounded_int, get_db
+from common.connectors import embed, env, llm
 
-LLM_URL = os.getenv("GROQ_BASE_URL", os.getenv("FEATHERLESS_BASE_URL", "https://api.groq.com/openai/v1"))
-LLM_KEY = os.getenv("GROQ_API_KEY", os.getenv("FEATHERLESS_API_KEY", ""))
-LLM_MODEL = os.getenv("GROQ_MODEL", os.getenv("FEATHERLESS_MODEL", "llama-3.3-70b-versatile"))
 
 SYSTEM_PROMPT = """You are a senior financial engineer embedded inside the GraphAlpha trading platform.
 You explain what each screen is showing to a quant trader, in plain numeric terms, citing the
@@ -199,14 +197,15 @@ def graphrag_retrieve(query: str, top_n: int = 8, hops: int = 2) -> dict:
 
     # ── 2. Vector search (embeddings, when present) ─────────────────────────
     vector_ids: list[str] = []
-    if os.getenv("EMBEDDING_API_KEY"):
+    vector = (embed([query], timeout=10.0) or [None])[0] if env("EMBEDDING_API_KEY") else None
+    if vector:
         for index in ("ref_concept_vector", "ref_section_vector"):
             try:
                 cypher = (
                     f"CALL db.index.vector.queryNodes($index, $n, $q) "
                     f"YIELD node, score RETURN node, score ORDER BY score DESC LIMIT $n"
                 )
-                rows = list(db.execute_and_fetch(cypher, {"index": index, "q": query, "n": top_n}))
+                rows = list(db.execute_and_fetch(cypher, {"index": index, "q": vector, "n": top_n}))
                 for r in rows:
                     vector_ids.append(str(getattr(r["node"], "_id", None)))
             except Exception as err:
@@ -394,28 +393,20 @@ def synthesize(context: dict, question: str = "") -> dict:
         f"## Conversation so far\n{hist_snap or '(none)'}\n\n"
         f"{task}"
     )
-    payload = {
-        "model": LLM_MODEL,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": 0.3,
-        "max_tokens": int(os.getenv("FE_MAX_TOKENS", "2000")),
-    }
-    headers = {"Authorization": f"Bearer {LLM_KEY}", "Content-Type": "application/json"}
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user_prompt}]
+    ai = llm.active()
 
-    if not LLM_KEY:
+    if ai is None:
         # Deterministic fallback when no LLM key configured — never crashes the UI.
         answer = (
-            f"Context loaded for **{screen}** — but no LLM key is configured, so I can only "
+            f"Context loaded for **{screen}** — but no AI model is set up, so I can only "
             f"summarise the grounded data rather than reason over it.\n\n"
             f"- Live screen data: {len(data_lines)} fields visible.\n"
             f"- Grounded reference graph: {len(rag_lines)} items "
             f"({len(retrieval.get('concepts') or [])} concepts, "
             f"{len(retrieval.get('sections') or [])} book sections).\n"
             f"- Sources: " + "; ".join(str(s) for s in (retrieval.get("sources") or [])[:6]) + "\n\n"
-            f"Set GROQ_API_KEY to enable full natural-language analysis."
+            f"Set up an AI model in Settings to get full answers."
         )
         suggestions = [
             "What is the current regime and what does it imply?",
@@ -426,11 +417,7 @@ def synthesize(context: dict, question: str = "") -> dict:
         return {"answer": answer, "sources": retrieval.get("sources") or [], "suggestions": suggestions}
 
     try:
-        with httpx.Client(timeout=45.0) as client:
-            resp = client.post(f"{LLM_URL}/chat/completions", json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-        answer = data["choices"][0]["message"]["content"].strip()
+        answer = (llm.chat(ai, messages, int(os.getenv("FE_MAX_TOKENS", "2000")), 0.3)["content"] or "").strip()
     except Exception as err:
         logger.error(f"FinancialEngineer LLM failed: {err}")
         answer = f"LLM call failed ({err}). Showing grounded context only — see sources below."
@@ -485,14 +472,14 @@ def run_agentic(question: str, page_context: dict | None = None,
     page_context = page_context or {}
     # With an LLM key the model chooses its own tools (fe_agent.run, bounded and
     # grounding-checked); the fixed sequence below is the fallback without one.
-    if LLM_KEY and os.getenv("FE_AGENT_LOOP", "1") != "0":
+    if (ai := llm.active()) and os.getenv("FE_AGENT_LOOP", "1") != "0":
         try:
             try:
                 from agent import fe_agent
             except ModuleNotFoundError:
                 import fe_agent
             out = fe_agent.run(
-                question or "", fe_agent.openai_compatible_model(LLM_URL, LLM_KEY, LLM_MODEL),
+                question or "", fe_agent.chosen_model(ai),
                 page_context=page_context, history=history, call_tool=call_tool,
                 max_steps=int(os.getenv("FE_AGENT_MAX_STEPS", "6")),
                 max_tool_calls=int(os.getenv("FE_AGENT_MAX_TOOL_CALLS", "10")),

@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 
 from loguru import logger
 
-from . import assets, controls, gate, market, marks, oms, option_orders
+from . import assets, controls, gate, market, marks, oms, option_orders, routes
 from .brokers import AlpacaBroker, Broker, BrokerResult, KrakenBroker, SimulatedBroker
 from .db import connect
 from .live import LiveTradingNotAllowed, trading_mode
@@ -110,7 +110,21 @@ def background(coro) -> None:
     t.add_done_callback(_tasks.discard)
 
 
-def default_broker(venue: str, mode: str) -> Broker:
+def paper_broker(name: str) -> Broker:
+    """The broker of a route chosen on the Settings page."""
+    if name == "alpaca":
+        return AlpacaBroker()
+    if name == "simulated":
+        return SimulatedBroker()
+    from .practice import PracticeBroker
+
+    return PracticeBroker(name)
+
+
+def default_broker(venue: str, mode: str, chosen: Optional[Mapping[str, Any]] = None,
+                   asset_class: str = "equity") -> Broker:
+    if chosen and mode != "live" and venue != "dreamdex":
+        return paper_broker(chosen[routes.kind(asset_class)])
     real_paper = os.getenv("ALPACA_PAPER_REAL_FILLS", "0").lower() in ("1", "true", "yes")
     if venue == "alpaca" and (mode == "live" or real_paper):
         return AlpacaBroker()
@@ -123,9 +137,26 @@ def default_broker(venue: str, mode: str) -> Broker:
     return SimulatedBroker()
 
 
-async def default_quotes(symbols: Mapping[str, str], broker: Broker) -> Dict[str, "gateway.Quote"]:
-    """Quotes for every symbol the gate needs; event contracts always come from the relay book."""
+async def default_quotes(symbols: Mapping[str, str], broker: Broker,
+                         chosen: Optional[Mapping[str, Any]] = None) -> Dict[str, "gateway.Quote"]:
+    """Quotes for every symbol the gate needs; event contracts always come from the relay book.
+    With routes chosen, each kind is priced where it trades: an exchange's own book for its crypto,
+    Alpaca for shares and options at a broker, the last close in the simulation."""
     from . import events, quotes
+
+    if chosen:
+        out: Dict[str, gateway.Quote] = events.event_quotes(ev) if (ev := [s for s, a in symbols.items() if a == "event"]) else {}
+        for kind in routes.OPTIONS:
+            mine = {s: a for s, a in symbols.items() if a != "event" and routes.kind(a) == kind}
+            if not mine:
+                continue
+            if chosen[kind] == "simulated":
+                out.update(quotes.close_proxy_quotes(mine))
+            elif chosen[kind] in ("alpaca", "tradier"):
+                out.update(quotes.alpaca_quotes(mine))
+            else:
+                out.update(await paper_broker(chosen[kind]).quotes(mine))
+        return out
 
     ev = [s for s, ac in symbols.items() if ac == "event"]
     rest = {s: ac for s, ac in symbols.items() if ac != "event"}
@@ -171,8 +202,15 @@ class Executor:
         self.evidence = evidence
         self.clock = clock
 
-    def broker_for(self, venue: str) -> Broker:
-        return self._broker or default_broker(venue, self.mode)
+    def chosen(self, conn, share_lock: bool = False) -> Optional[Dict[str, Any]]:
+        """The owner's routes for paper orders; none in live mode or with a broker given to us."""
+        return None if self._broker or self.mode == "live" else routes.current(conn, share_lock)
+
+    def broker_for(self, venue: str, asset_class: str = "equity") -> Broker:
+        if self._broker:
+            return self._broker
+        with self.connect() as conn:
+            return default_broker(venue, self.mode, self.chosen(conn), asset_class)
 
     async def quotes_for(self, intents, broker: Broker) -> Dict[str, "gateway.Quote"]:
         """Quotes for the orders, their underlyings, every holding and every order on its way.
@@ -192,11 +230,12 @@ class Executor:
         with self.connect() as conn:
             snap = gate.snapshot(conn, self.clock())
             limits = controls.load_limits(conn)
+            chosen = self.chosen(conn)
         book = [*snap.holdings, *snap.open_orders]
         for h in book:
             add(h.instrument.symbol, h.instrument.asset_class)
         try:
-            quotes = await (self._quote_fn(need) if self._quote_fn is not None else default_quotes(need, broker))
+            quotes = await (self._quote_fn(need) if self._quote_fn is not None else default_quotes(need, broker, chosen) if chosen else default_quotes(need, broker))
         except Exception as exc:
             logger.error(f"quotes unavailable: {exc}")
             quotes = {}
@@ -268,8 +307,26 @@ class Executor:
             logger.warning(f"invalid order intent {coid} from {intent.agent_name}: {why}")
             self._record("order_invalid", {"client_order_id": coid, "agent": intent.agent_name, "reason": why})
             return ExecutionResult(coid, "invalid", False, False, why)
-        broker = self.broker_for(intent.venue)
+        broker = self.broker_for(intent.venue, intent.asset_class)
+        if getattr(broker, "practice", False):  # the size the exchange can take, before the gate sees it
+            why = f"{broker.name} takes shares and funds only, not options" if intent.asset_class == "option" else None
+            if not why:
+                try:
+                    intent.quantity = await broker.round_qty(intent.symbol, float(intent.quantity))
+                except Exception as exc:
+                    why = f"{broker.name} does not know {intent.symbol}: {exc}"
+                if not why and intent.quantity <= 0:
+                    why = f"below the smallest order {broker.name} takes"
+            if why:
+                self._record("order_invalid", {"client_order_id": coid, "agent": intent.agent_name, "reason": why})
+                return ExecutionResult(coid, "invalid", False, False, why)
         with self.connect() as conn:
+            # The route cannot change while this order is being written (routes.choose waits for the row).
+            chosen = self.chosen(conn, share_lock=True)
+            if chosen and intent.venue != "dreamdex":
+                intent.venue = chosen[routes.kind(intent.asset_class)]
+                if intent.venue != broker.name:
+                    return ExecutionResult(coid, "invalid", False, False, "the order route just changed: send it again")
             row, created = oms.create_order(
                 conn,
                 oms.NewOrder(coid, intent.agent_name, intent.symbol, intent.side, float(intent.quantity),
@@ -362,7 +419,7 @@ class Executor:
                                  row["asset_class"], row["order_type"],
                                  float(row["limit_price"]) if row["limit_price"] is not None else None,
                                  row["venue"], row["cycle_id"], coid, (row["payload"] or {}).get("sector"))
-        broker = self.broker_for(row["venue"])
+        broker = self.broker_for(row["venue"], row["asset_class"])
         quotes = await self.quotes_for([intent], broker)
         with self.connect() as conn:
             row = oms.get_order(conn, coid, for_update=True)

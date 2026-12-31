@@ -29,6 +29,7 @@ import os
 from typing import Any, Optional
 
 import redis
+from common.connectors import flag
 from loguru import logger
 
 from common.graph import get_db
@@ -38,7 +39,7 @@ try:
 except ImportError:                                # cwd = agent/ (agent-worker)
     from dreamdex_adapter import get_markets  # type: ignore
 
-ENABLED = os.getenv("DREAMDEX_ENABLED", "0").lower() in ("1", "true", "yes")
+ENABLED: Optional[bool] = None  # None: Settings or DREAMDEX_ENABLED decides, read every cycle
 MIN_EDGE_PCT = float(os.getenv("DREAMDEX_MIN_EDGE_PCT", "0.03"))
 FILL_IMPACT_BPS = float(os.getenv("FILL_IMPACT_BPS", "20")) / 10_000.0
 MIN_ASK_DEPTH_CONTRACTS = float(os.getenv("MIN_ASK_DEPTH_CONTRACTS", "5"))
@@ -65,7 +66,6 @@ class DreamDEXAgent:
 
     def __init__(self):
         self._redis: Optional[redis.Redis] = None
-        self.enabled = ENABLED
 
     # ── Redis ──────────────────────────────────────────────────────────────
     @property
@@ -77,6 +77,10 @@ class DreamDEXAgent:
         return self._redis
 
     # ── Main entry point (called by orchestrator, 1-line hook) ─────────────
+    @property
+    def enabled(self) -> bool:
+        return flag("DREAMDEX_ENABLED") if ENABLED is None else ENABLED
+
     async def run(self, regime: str, signals: list[dict] | None = None) -> list[dict]:
         if not self.enabled:
             logger.debug("[DreamDEX] Agent disabled — set DREAMDEX_ENABLED=1 to enable")

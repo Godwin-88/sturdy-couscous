@@ -1,4 +1,5 @@
 import os
+from common.connectors import env
 import json
 import math
 from datetime import datetime, timedelta
@@ -161,7 +162,7 @@ def download_market_data(req: DataDownloadRequest):
             result["error_yfinance"] = str(e)
 
     # ── FRED data ──────────────────────────────────────────────────────────
-    fred_api_key = os.getenv("FRED_API_KEY", "")
+    fred_api_key = env("FRED_API_KEY")
     if fred_api_key and req.fred_series:
         import urllib.request
         fred_data = {}

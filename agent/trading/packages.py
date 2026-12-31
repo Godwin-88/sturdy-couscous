@@ -112,7 +112,7 @@ async def place(ex, client, *, agent_name: str, pkg: str, symbol: str, side: str
     bad = [f"leg {i}: {'; '.join(p)}" for i, it in enumerate(intents) if (p := it.problems())]
     if bad:
         return {"state": "invalid", "reason": " | ".join(bad)}
-    broker = ex.broker_for("alpaca")
+    broker = ex.broker_for("alpaca", "option")
     with connect() as conn:
         rows, created = create_legs(conn, pkg, agent_name, legs, qty, "alpaca", ex.mode, order_type,
                                     limit_price, {"order_class": order_class})

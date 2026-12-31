@@ -36,6 +36,7 @@ import time
 from typing import Any, Optional
 
 import redis
+from common.connectors import flag
 from loguru import logger
 
 from common.graph import get_db, label as graph_label
@@ -47,7 +48,7 @@ except ImportError:  # cwd = agent/ (agent-worker)
     from dreamdex_adapter import get_markets  # type: ignore
     from crypto_signal import suggest_crypto  # type: ignore
 
-ENABLED = os.getenv("DEFI_ENABLED", "0").lower() in ("1", "true", "yes")
+ENABLED: Optional[bool] = None  # None: Settings or DEFI_ENABLED decides, read every cycle
 # ── Venue / sector gates (D1–D8, from P11 §6 + U28–U33) ───────────────────
 MIN_LP_EDGE_PCT          = float(os.getenv("MIN_LP_EDGE_PCT", "0.03"))
 MIN_LENDING_SPREAD_PCT   = float(os.getenv("MIN_LENDING_SPREAD_PCT", "0.02"))
@@ -86,7 +87,6 @@ class DeFiAgent:
 
     def __init__(self):
         self._redis: Optional[redis.Redis] = None
-        self.enabled = ENABLED
 
     @property
     def redis(self) -> redis.Redis:
@@ -97,6 +97,10 @@ class DeFiAgent:
         return self._redis
 
     # ── Main entry point (called by orchestrator, 1-line hook) ──────────────
+    @property
+    def enabled(self) -> bool:
+        return flag("DEFI_ENABLED") if ENABLED is None else ENABLED
+
     async def run(self, regime: str, signals: list[dict] | None = None) -> list[dict]:
         if not self.enabled:
             logger.debug("[DeFi] Agent disabled — set DEFI_ENABLED=1 to enable")

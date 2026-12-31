@@ -39,6 +39,11 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/marks.py` | The book at market: exit prices from the gate's quotes, `position_marks`, net worth, high-water mark, day start |
 | `agent/trading/backups.py` | Replays restored decisions, backup alarms, no trading after a restore before a clean comparison |
 | `infra/postgres/backup/` | `archive.sh`, `backup.sh` (nightly, weekly restore test), `restore.sh`; see `docs/runbook_backups.md` |
+| `agent/trading/routes.py` | Where paper orders go (Settings): shares/options and crypto each have one route; it changes only with an empty book |
+| `agent/trading/practice.py` | Practice brokers behind the executor: Tradier sandbox, Binance testnet, Bybit testnet/demo, OKX demo |
+| `common/connectors/` | Every outside service: `registry.py` (list and fields), `store.py` (encrypted values, `env()` lookup), `checks.py`, `llm.py` (the one AI client), `venues.py` (signed practice-broker calls) |
+| `api/routes/settings.py` | `/api/settings/*`: the owner account, connectors, AI choice, order routes; `infra/relay/boot.mjs` hands relays their settings |
+| `infra/postgres/migrations/009_connectors.sql` | `connector_settings`, `connector_choices`, `connector_log` |
 | `agent/trading/evidence.py` | EvidenceChain store in Postgres (hash-chained decisions) |
 | `api/routes/trading.py` | `/trading/*`: controls, approvals, orders, reconcile, replay, `positions/adopt` (dry-run first), `positions/settle` (admin key) |
 | `infra/postgres/migrations/002_trading_core.sql` | Trading tables |
@@ -72,6 +77,14 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
   before it (`Executor.quotes_for`), never inside. Orders on their way count at their worst combination.
 - An unknown net worth is never "no loss": no new risk, exits pass, the breaker waits.
 - Money put in or taken out is entered with `external.move_capital`, or it reads as profit or loss.
+- Keys of outside services are read with `common.connectors.env()` / `values()` at the moment of use, never with
+  `os.getenv` or at import: the Settings page comes first, `.env` second, and a change must work without a restart.
+  A new service is one entry in `registry.py` plus a check. AI calls go through `connectors.llm`.
+- Secrets are stored encrypted or not at all, and no API answer, log or error contains one. A secret is never reused
+  with a changed address.
+- The Settings page cannot turn on real money: practice routes only, `venues.py` accepts practice hosts only, and a
+  chain address must report the test network's id. Live mode ignores the routes.
+- A practice account's own coins are the `baseline`; reconciliation compares the ledger with what came after it.
 - Live trading needs both `ALPACA_LIVE=true` and `TRADING_ALLOW_LIVE=true`.
 - Every decision is stored with its full request and must replay identically.
 - The gate loads its own market data (`market.context`). New risk is refused without
@@ -143,7 +156,7 @@ Engine pin: `QUANT_ENGINE_REF` in `.github/workflows/ci.yml`, `api/Dockerfile` a
 `agent/Dockerfile` must match (`tests/test_quant_engine_pin.py`). To upgrade the engine,
 change all three together and run the full suite.
 
-Env: `TRADING_ADMIN_KEYS` (admin API), `TRADING_HALT_ON_RECON_BREAK` (default true),
+Env: `TRADING_ADMIN_KEYS` (admin API), `CREDENTIALS_MASTER_KEY` (encrypts saved connectors; created by `start.sh`), `TRADING_HALT_ON_RECON_BREAK` (default true),
 `ALPACA_PAPER_REAL_FILLS`, `OPTION_STYLE` (american), `OPTION_DIVIDEND_YIELD`.
 
 `start.sh` applies every file in `infra/postgres/migrations/` on each start, so a

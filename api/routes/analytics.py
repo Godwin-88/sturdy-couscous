@@ -1633,25 +1633,20 @@ def post_granger_causality(req: ForecastRequest):
 @router.post("/interpret")
 def post_interpret(req: InterpretRequest):
     """AI interpretation of quantitative output using Groq/OpenAI-compatible model."""
-    import os
+    from common.connectors import llm
 
-    api_key = os.getenv("AI_API_KEY", "")
-    base_url = os.getenv("AI_BASE_URL", "https://api.groq.com/openai/v1")
-    model = os.getenv("AI_MODEL", "llama-3.3-70b-versatile")
+    ai = llm.active()
+    model = ai.model if ai else ""
 
-    if not api_key:
+    if ai is None:
         return {
             "panel": req.panel,
-            "interpretation": "AI interpretation not configured — set AI_API_KEY in .env",
+            "interpretation": "No AI model is set up yet: add one in Settings.",
             "model": model,
             "status": "unconfigured",
         }
 
     try:
-        from openai import OpenAI
-
-        client = OpenAI(api_key=api_key, base_url=base_url)
-
         # Build a context-aware prompt based on panel type
         panel_prompts = {
             "descriptive": f"""
@@ -1711,22 +1706,15 @@ Provide a concise interpretation covering:
 
         prompt = panel_prompts.get(req.panel, f"Interpret the following analytics data:\n{json.dumps(req.computed_data, indent=2)}")
 
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": "You are a quant analytics AI assistant specializing in quantitative trading system analysis. Be specific, numerical, and actionable. Do not make generic statements — refer directly to the data provided."},
-                {"role": "user", "content": prompt},
-            ],
-            temperature=0.3,
-            max_tokens=1000,
-        )
-
-        interpretation = response.choices[0].message.content
+        interpretation = llm.chat(ai, [
+            {"role": "system", "content": "You are a quant analytics AI assistant specializing in quantitative trading system analysis. Be specific, numerical, and actionable. Do not make generic statements — refer directly to the data provided."},
+            {"role": "user", "content": prompt},
+        ], 1000, 0.3).get("content")
 
         return {
             "panel": req.panel,
             "model": model,
-            "provider": base_url.split("//")[1].split(".")[0] if "//" in base_url else base_url,
+            "provider": ai.name,
             "interpretation": interpretation,
             "status": "success",
         }

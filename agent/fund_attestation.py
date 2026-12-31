@@ -33,6 +33,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from common.connectors import env
+
 try:
     from agent.evidence_chain import EvidenceChain, canonicalize  # cwd = /app (api)
 except ImportError:  # cwd = agent/ (agent-worker)
@@ -317,8 +319,8 @@ async def run_fund_attestation(
     report["digest"] = digest
 
     # 3) anchor
-    nav_anchor = os.getenv("NAV_ANCHOR_CONTRACT", "").strip()
-    key = os.getenv("CLAIM_TOKEN_PRIVATE_KEY", "") or os.getenv("WEB3_ORACLE_AUTHORITY_PRIVATE_KEY", "")
+    nav_anchor = env("NAV_ANCHOR_CONTRACT")
+    key = os.getenv("CLAIM_TOKEN_PRIVATE_KEY", "") or env("WEB3_ORACLE_AUTHORITY_PRIVATE_KEY")
     relay_url = os.getenv("WEB3_RELAY_URL", "").strip()
     tx_hash: str | None = None
 
@@ -392,13 +394,13 @@ async def main() -> None:
     def _web3_factory():
         from web3 import Web3
         from web3.providers.rpc import HTTPProvider
-        rpc = os.getenv("SEPOLIA_RPC_URL", "https://ethereum-sepolia-rpc.publicnode.com").strip()
+        rpc = env("SEPOLIA_RPC_URL", "https://ethereum-sepolia-rpc.publicnode.com")
         return Web3(HTTPProvider(rpc))
 
     use_live = bool(
-        os.getenv("NAV_ANCHOR_CONTRACT", "").strip()
+        env("NAV_ANCHOR_CONTRACT")
         and (os.getenv("CLAIM_TOKEN_PRIVATE_KEY", "").strip()
-             or os.getenv("WEB3_ORACLE_AUTHORITY_PRIVATE_KEY", "").strip())
+             or env("WEB3_ORACLE_AUTHORITY_PRIVATE_KEY").strip())
     )
     report = await run_fund_attestation(
         regime=os.getenv("CURRENT_REGIME", "?"),

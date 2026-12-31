@@ -1750,7 +1750,7 @@ function InterpretationPanel({ data }: { data: AIInterpretation }) {
       </div>
       {data.status === "unconfigured" ? (
         <div className="text-xs text-slate-500 font-mono">
-          Set AI_API_KEY, AI_BASE_URL, and AI_MODEL in .env to enable AI interpretation.
+          Connect an AI model under Settings to get an interpretation.
         </div>
       ) : data.status === "error" ? (
         <div className="text-xs text-red-400 font-mono">{data.interpretation}</div>

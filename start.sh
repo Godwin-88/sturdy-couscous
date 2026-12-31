@@ -155,7 +155,7 @@ ensure_env() {
     fi
     set_env GRAFANA_PASSWORD "$(rand 16)"
     ok "created .env from .env.example (generated passwords; mode 600)"
-    warn "add your API keys to .env (Alpaca paper, LLM provider) — the stack runs without them in simulated mode"
+    warn "connect your broker and AI model on the Settings page: http://localhost:5173/settings"
   else
     ok ".env exists (not modified except for missing keys below)"
   fi
@@ -163,6 +163,11 @@ ensure_env() {
   if [[ -z "$(env_get TRADING_ADMIN_KEYS)" ]]; then
     set_env TRADING_ADMIN_KEYS "$(rand 40)"
     ok "generated TRADING_ADMIN_KEYS (X-Admin-Key for /trading/* admin routes)"
+  fi
+  # Encrypts the keys saved on the Settings page. Kept out of the database and its backups on purpose.
+  if [[ -z "$(env_get CREDENTIALS_MASTER_KEY)" ]]; then
+    set_env CREDENTIALS_MASTER_KEY "$(head -c 32 /dev/urandom | base64 | tr '+/' '-_')"
+    ok "generated CREDENTIALS_MASTER_KEY (encrypts the keys saved in Settings; keep a copy of .env)"
   fi
   grep -qE "^TRADING_MODE=" .env || set_env TRADING_MODE paper
   [[ "$(env_get TRADING_MODE)" == "live" ]] && warn "TRADING_MODE=live in .env — real orders are possible"

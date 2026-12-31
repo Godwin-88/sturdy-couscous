@@ -24,6 +24,7 @@ import os
 from typing import Any, Optional
 
 import redis
+from common.connectors import flag
 from loguru import logger
 
 try:
@@ -31,7 +32,7 @@ try:
 except ImportError:                          # pragma: no cover
     from agent import creditgraph_adapter as cadapter  # type: ignore
 
-ENABLED = os.getenv("CREDITGRAPH_ENABLED", "0").lower() in ("1", "true", "yes")
+ENABLED: Optional[bool] = None  # None: Settings or CREDITGRAPH_ENABLED decides, read every cycle
 REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))
 DEMO_BORROWERS_JSON = json.dumps([
@@ -70,7 +71,6 @@ class CreditGraphAgent:
 
     def __init__(self):
         self._redis: Optional[redis.Redis] = None
-        self.enabled = ENABLED
 
     @property
     def redis(self) -> redis.Redis:
@@ -81,6 +81,10 @@ class CreditGraphAgent:
         return self._redis
 
     # ── Main entry point (called by orchestrator, 1-line hook) ─────────────
+    @property
+    def enabled(self) -> bool:
+        return flag("CREDITGRAPH_ENABLED") if ENABLED is None else ENABLED
+
     async def run(self, regime: str, signals: list[dict] | None = None) -> list[dict]:
         if not self.enabled:
             logger.debug("[CreditGraph] Agent disabled — set CREDITGRAPH_ENABLED=1")

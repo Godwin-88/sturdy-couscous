@@ -20,11 +20,9 @@ import feedparser
 import httpx
 import numpy as np
 from common.graph import get_db
+from common.connectors import llm
 from loguru import logger
 
-LLM_URL = os.getenv("GROQ_BASE_URL", os.getenv("FEATHERLESS_BASE_URL", "https://api.groq.com/openai/v1"))
-LLM_KEY = os.getenv("GROQ_API_KEY", os.getenv("FEATHERLESS_API_KEY", ""))
-LLM_MODEL = os.getenv("GROQ_MODEL", os.getenv("FEATHERLESS_MODEL", "llama-3.3-70b-versatile"))
 
 # ── RSS feed registry ─────────────────────────────────────────────────────────
 RSS_FEEDS = {
@@ -107,10 +105,10 @@ class NewsAgent:
             return {"ticker_sentiment": {}, "concept_sentiment": {}, "articles": 0}
 
         # Optional: enrich with LLM for top 5 articles
-        if LLM_KEY and articles:
+        if (ai := llm.active()) and articles:
             top = sorted(articles, key=lambda a: abs(a["score"]), reverse=True)[:5]
             for art in top:
-                art["llm_score"] = await self._llm_score(art["title"] + " " + art.get("summary", ""))
+                art["llm_score"] = await self._llm_score(ai, art["title"] + " " + art.get("summary", ""))
 
         # Persist to KG
         nodes_written = self._write_to_kg(articles)
@@ -198,22 +196,15 @@ class NewsAgent:
 
     # ── LLM enrichment ────────────────────────────────────────────────────────
 
-    async def _llm_score(self, text: str) -> float:
+    async def _llm_score(self, ai: llm.Model, text: str) -> float:
         prompt = (
             "You are a financial analyst. Score the sentiment of this headline "
             "from -1.0 (very bearish) to +1.0 (very bullish) for equities. "
             "Reply with a single float only.\n\n" + text[:600]
         )
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                r = await client.post(
-                    f"{LLM_URL}/chat/completions",
-                    json={"model": LLM_MODEL,
-                          "messages": [{"role": "user", "content": prompt}],
-                          "max_tokens": 8, "temperature": 0.0},
-                    headers={"Authorization": f"Bearer {LLM_KEY}"},
-                )
-                return float(np.clip(float(r.json()["choices"][0]["message"]["content"].strip()), -1, 1))
+            answer = await llm.achat(ai, [{"role": "user", "content": prompt}], 8, 0.0, timeout=20.0)
+            return float(np.clip(float(answer.strip()), -1, 1))
         except Exception:
             return 0.0
 

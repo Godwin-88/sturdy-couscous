@@ -9,6 +9,7 @@ import os
 import json
 
 import redis
+from common.connectors import env
 from fastapi import APIRouter
 
 router = APIRouter(prefix="/fund", tags=["Fund"])
@@ -104,8 +105,8 @@ def status():
 
     return {
         "borrower_id": borrower_id,
-        "nav_anchor_contract": os.getenv("NAV_ANCHOR_CONTRACT", "").strip()[:10] + "…"
-        if os.getenv("NAV_ANCHOR_CONTRACT", "").strip() else None,
+        "nav_anchor_contract": env("NAV_ANCHOR_CONTRACT")[:10] + "…"
+        if env("NAV_ANCHOR_CONTRACT") else None,
         "relay_configured": bool(os.getenv("WEB3_RELAY_URL", "").strip()),
         "offline_ok": True,
         "cc3_execution": cc3,

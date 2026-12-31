@@ -20,9 +20,9 @@ from typing import Any
 
 import httpx
 from common.graph import get_db
+from common.connectors import env
 from loguru import logger
 
-FRED_API_KEY = os.getenv("FRED_API_KEY", "")
 FRED_BASE    = "https://api.stlouisfed.org/fred"
 
 # ── High-impact recurring events ──────────────────────────────────────────────
@@ -111,7 +111,7 @@ class MacroCalendarAgent:
     async def _fetch_events(self, lookahead_days: int) -> list[dict]:
         events: list[dict] = []
 
-        if FRED_API_KEY:
+        if env("FRED_API_KEY"):
             events = await self._fetch_fred_releases(lookahead_days)
         else:
             events = self._synthetic_upcoming_events(lookahead_days)
@@ -132,7 +132,7 @@ class MacroCalendarAgent:
                         f"?series_id={series_id}"
                         f"&realtime_start={today}"
                         f"&realtime_end={end}"
-                        f"&api_key={FRED_API_KEY}"
+                        f"&api_key={env('FRED_API_KEY')}"
                         f"&file_type=json"
                     )
                     r = await client.get(url)

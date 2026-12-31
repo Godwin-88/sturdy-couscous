@@ -82,15 +82,16 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--min", type=float, default=0.0, help="minimum pass rate (exit 1 below)")
     a = ap.parse_args(argv)
-    key = os.getenv("GROQ_API_KEY", os.getenv("FEATHERLESS_API_KEY", ""))
-    if not key:
-        print("No LLM key (GROQ_API_KEY): nothing to evaluate.", file=sys.stderr)
-        return 2
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from agent import fe_agent
-    from agent.financial_engineer import LLM_MODEL, LLM_URL
+    from common.connectors import llm
 
-    report = run_all(fe_agent.openai_compatible_model(LLM_URL, key, LLM_MODEL))
+    ai = llm.active()
+    if ai is None:
+        print("No AI model set up (Settings, or GROQ_API_KEY): nothing to evaluate.", file=sys.stderr)
+        return 2
+
+    report = run_all(fe_agent.chosen_model(ai))
     print(json.dumps(report, indent=2))
     return 0 if report["pass_rate"] >= a.min else 1
 

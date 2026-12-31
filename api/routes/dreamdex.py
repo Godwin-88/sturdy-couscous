@@ -11,6 +11,7 @@ import os
 import redis
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
+from common.connectors import env, flag
 from loguru import logger
 
 from agent.dreamdex_adapter import (
@@ -79,10 +80,10 @@ def status():
         "network": s.get("network", "unknown"),
         "wallet": s.get("wallet"),
         "wallet_short": (s.get("wallet") or "")[:6] + "…" if s.get("wallet") else None,
-        "enabled": os.getenv("DREAMDEX_ENABLED", "0").lower() in ("1", "true", "yes"),
+        "enabled": flag("DREAMDEX_ENABLED"),
         "relay_reachable": bool(s.get("reachable", False)),
         "dry_run": bool(s.get("dry_run", True)),
-        "rpc": s.get("rpc") or os.getenv("SOMNIA_RPC_URL", ""),
+        "rpc": s.get("rpc") or env("SOMNIA_RPC_URL"),
         "gates": {
             "freeze": os.getenv("DREAMDEX_FROZEN", "0").lower() in ("1", "true", "yes"),
             "audit_chain_ok": bool(s.get("audit_chain_ok", False)),

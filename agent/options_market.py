@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pandas as pd
+from common.connectors import alpaca_keys
 from loguru import logger
 
 try:
@@ -42,20 +43,24 @@ CONTRACT_CACHE_TTL = float(os.getenv("ALPACA_DATA_CACHE_TTL", 240))
 
 class OptionsDataProvider:
     def __init__(self):
-        self.key_id = os.getenv("ALPACA_API_KEY_ID", "")
-        self.secret_key = os.getenv("ALPACA_API_SECRET_KEY", "")
+        self.key_id = self.secret_key = ""
         self._trading_client = None
         self._data_client = None
         self._cache: dict = {}
+        self._refresh()
+
+    def _refresh(self) -> None:
+        alpaca_keys.refresh(self, "_trading_client", "_data_client")
 
     def is_configured(self) -> bool:
+        self._refresh()
         if self.key_id.startswith("your_") or self.secret_key.startswith("your_") or not _ALPACA_AVAILABLE:
             return False
         return bool(self.key_id and self.secret_key)
 
     @property
     def trading_client(self):
-        if self._trading_client is None and self.is_configured():
+        if self.is_configured() and self._trading_client is None:
             self._trading_client = TradingClient(
                 api_key=self.key_id,
                 secret_key=self.secret_key,
@@ -65,7 +70,7 @@ class OptionsDataProvider:
 
     @property
     def data_client(self):
-        if self._data_client is None and self.is_configured():
+        if self.is_configured() and self._data_client is None:
             self._data_client = OptionHistoricalDataClient(
                 api_key=self.key_id,
                 secret_key=self.secret_key,

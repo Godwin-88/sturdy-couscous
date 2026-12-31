@@ -8,9 +8,9 @@ explains its orders.
 
 from __future__ import annotations
 
-import os
 from typing import Any, Dict, List
 
+from common.connectors import env
 from loguru import logger
 
 from .db import dict_cursor, jsonb
@@ -92,4 +92,4 @@ def comparison_missing(conn) -> bool:
                         SELECT 1 FROM reconciliation_runs r WHERE r.ok AND r.created_at > b.finished_at)),
                       EXISTS (SELECT 1 FROM reconciliation_runs)""")
         missing, compared_before = cur.fetchone()
-    return missing and (compared_before or bool(os.getenv("ALPACA_API_KEY_ID", "").strip()))
+    return missing and (compared_before or bool(env("ALPACA_API_KEY_ID")))

@@ -40,3 +40,10 @@
 | exists with other content | Two servers write to one folder, or a file was changed. Keep both, and find out which server is the right one. |
 | the last restore test failed | Assume that the backup is useless. `docker exec graphalpha-postgres-backup gosu postgres sh /backup-scripts/backup.sh now`, then `… test`. |
 | restored decisions replay differently | The engine or the stored request changed. Do not trade before this is explained. |
+
+
+## Keys saved in Settings
+
+The database and its backups hold the keys of your brokers and AI services only in encrypted form. The key that opens
+them, `CREDENTIALS_MASTER_KEY`, is in `.env` and on purpose not in any backup. Keep a copy of `.env` in a safe place
+apart from the backups. If it is lost, the platform still starts; Settings then asks for each key again.

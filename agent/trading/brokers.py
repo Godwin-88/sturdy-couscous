@@ -113,6 +113,9 @@ class KrakenBroker:
 
         import httpx
 
+        from common.connectors import values
+
+        keys = values("kraken")
         nonce = str(int(time.time() * 1000))
         # Kraken's cl_ord_id must be a UUID: derive it deterministically from ours.
         cl = str(uuid.uuid5(uuid.NAMESPACE_URL, "graphalpha:" + order["client_order_id"]))
@@ -123,12 +126,12 @@ class KrakenBroker:
         path = "/0/private/AddOrder"
         msg = path.encode() + hashlib.sha256((nonce + post).encode()).digest()
         sig = base64.b64encode(
-            hmac.new(base64.b64decode(os.getenv("KRAKEN_API_SECRET", "")), msg, hashlib.sha512).digest()
+            hmac.new(base64.b64decode(keys["api_secret"]), msg, hashlib.sha512).digest()
         ).decode()
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 r = await client.post(f"{os.getenv('KRAKEN_API_URL', 'https://api.kraken.com')}{path}", data=data,
-                                      headers={"API-Key": os.getenv("KRAKEN_API_KEY", ""), "API-Sign": sig})
+                                      headers={"API-Key": keys["api_key"], "API-Sign": sig})
             resp = r.json()
         except Exception as exc:  # timeout: the order may or may not exist
             return BrokerResult("unknown", reason=f"kraken: {exc}")

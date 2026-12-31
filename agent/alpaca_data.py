@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd
+from common.connectors import alpaca_keys, env
 from loguru import logger
 
 try:
@@ -76,14 +77,18 @@ def realized_vix_proxy(spy_close, mult=None):
 
 class AlpacaDataProvider:
     def __init__(self):
-        self.key_id = os.getenv("ALPACA_API_KEY_ID", "")
-        self.secret_key = os.getenv("ALPACA_API_SECRET_KEY", "")
+        self.key_id = self.secret_key = ""
         self.data_url = os.getenv("ALPACA_DATA_URL", "https://data.alpaca.markets")
         self._stock_client = None
         self._crypto_client = None
         self._cache = {}
+        self._refresh()
+
+    def _refresh(self):
+        alpaca_keys.refresh(self, "_stock_client", "_crypto_client")
 
     def is_configured(self):
+        self._refresh()
         # Treat placeholder "your_..." values as NOT configured so the demo
         # (and any env without real keys) never makes bogus 401 round-trips.
         if self.key_id.startswith("your_") or self.secret_key.startswith("your_"):
@@ -92,21 +97,21 @@ class AlpacaDataProvider:
 
     def is_enabled(self):
         return self.is_configured() and (
-            os.getenv("ALPACA_MARKET_DATA", "0").lower() in ("1", "true", "yes"))
+            env("ALPACA_MARKET_DATA", "0").lower() in ("1", "true", "yes"))
 
     def source_name(self):
         return "alpaca" if self.is_enabled() else "yfinance"
 
     @property
     def stock_client(self):
-        if self._stock_client is None and self.is_configured():
+        if self.is_configured() and self._stock_client is None:
             self._stock_client = StockHistoricalDataClient(
                 api_key=self.key_id, secret_key=self.secret_key)
         return self._stock_client
 
     @property
     def crypto_client(self):
-        if self._crypto_client is None and self.is_configured():
+        if self.is_configured() and self._crypto_client is None:
             self._crypto_client = CryptoHistoricalDataClient(
                 api_key=self.key_id, secret_key=self.secret_key)
         return self._crypto_client

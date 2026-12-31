@@ -111,10 +111,12 @@ export const SECTIONS: Section[] = [
   {
     id: "settings", label: "Settings", path: "settings", group: "System",
     subviews: [
-      { id: "account", label: "Account" },
+      { id: "overview", label: "Overview" },
       { id: "brokers", label: "Brokers" },
-      { id: "keys", label: "API keys" },
-      { id: "risk", label: "Risk" },
+      { id: "ai", label: "AI models" },
+      { id: "data", label: "Data" },
+      { id: "chains", label: "Blockchains" },
+      { id: "account", label: "Account" },
     ],
   },
 ];

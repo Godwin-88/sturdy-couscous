@@ -24,8 +24,8 @@ citable source S1, S2, … and passed back. Rules the loop enforces, not just as
   visible instead of silent.
 
 `run` takes any `model(messages, tools) -> {"content", "tool_calls"}` callable, so
-tests and evals can drive it with a scripted model; `openai_compatible_model`
-wraps an OpenAI-style /chat/completions endpoint (Groq, Featherless, ...).
+tests and evals can drive it with a scripted model; `chosen_model`
+wraps the AI model set up on the Settings page (common/connectors/llm.py).
 """
 
 from __future__ import annotations
@@ -243,7 +243,8 @@ def run(
             answer = (out.get("content") or "").strip()
             break
         messages.append({"role": "assistant", "content": out.get("content") or "",
-                         "tool_calls": [{"id": c.get("id") or f"call{calls + i}", "type": "function",
+                         **(out.get("extra") or {}),
+                         "tool_calls": [{**(c.get("raw") or {}), "id": c.get("id") or f"call{calls + i}", "type": "function",
                                          "function": {"name": c.get("name"),
                                                       "arguments": json.dumps(c.get("arguments"))}}
                                         for i, c in enumerate(tool_calls)]})
@@ -300,21 +301,12 @@ def run(
             "grounding": grounding, "stop_reason": stop, "tool_calls": calls, "injections": injections}
 
 
-def openai_compatible_model(url: str, key: str, model: str, timeout: float = 45.0,
-                            temperature: float = 0.2, max_tokens: int = 1800) -> ChatModel:
-    import httpx
+def chosen_model(ai, max_tokens: int = 1800) -> ChatModel:
+    """The AI model set up in Settings, as the agent loop calls it."""
+    from common.connectors import llm
 
     def call(messages: List[dict], tools: List[dict]) -> dict:
-        body: Dict[str, Any] = {"model": model, "messages": messages, "temperature": temperature,
-                                "max_tokens": max_tokens}
-        if tools:
-            body["tools"] = tools
-            body["tool_choice"] = "auto"
-        with httpx.Client(timeout=timeout) as client:
-            r = client.post(f"{url}/chat/completions", json=body,
-                            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-            r.raise_for_status()
-            msg = r.json()["choices"][0]["message"]
+        msg = llm.chat(ai, messages, max_tokens, 0.2, tools)
         tcs = []
         for tc in msg.get("tool_calls") or []:
             fn = tc.get("function") or {}
@@ -322,7 +314,10 @@ def openai_compatible_model(url: str, key: str, model: str, timeout: float = 45.
                 args = json.loads(fn.get("arguments") or "{}")
             except json.JSONDecodeError:
                 args = None  # reported back to the model as an error
-            tcs.append({"id": tc.get("id"), "name": fn.get("name"), "arguments": args})
-        return {"content": msg.get("content"), "tool_calls": tcs}
+            tcs.append({"id": tc.get("id"), "name": fn.get("name"), "arguments": args, "raw": tc})
+        # Thinking models want their own turn back word for word (Gemini signs its tool calls,
+        # DeepSeek requires its reasoning), so it is kept.
+        return {"content": msg.get("content"), "tool_calls": tcs,
+                "extra": {k: msg[k] for k in ("reasoning_content",) if msg.get(k)}}
 
     return call

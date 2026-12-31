@@ -1741,37 +1741,52 @@ export async function apiFetchAuth<T>(path: string, init?: RequestInit): Promise
   return res.json() as Promise<T>;
 }
 
-export interface BrokerCredListItem {
-  id: number; broker: string; nickname: string; key_id: string | null;
-  base_url: string; paper: boolean; is_active: boolean; last_verified_at: string | null;
+export interface ConnectorField {
+  name: string; label: string; kind: "text" | "secret" | "url" | "select" | "toggle" | "model";
+  help: string; required: boolean; default: string; value: string;
+  options: { value: string; label: string }[];
+  /** Secrets only: whether one is stored, and its last four characters. The value never leaves the server. */
+  saved: boolean | null; hint: string;
 }
-export interface SettingsStatus {
-  brokers_configured: string[];
-  active: Record<string, { nickname?: string; id: number; paper?: boolean }>;
-  api_keys: string[];
-  risk_prefs: Record<string, string>;
+export interface ConnectorInfo {
+  id: string; name: string; group: "brokers" | "ai" | "data" | "chains"; summary: string; limits: string; signup: string;
+  orders: string[]; practice: boolean; service: string;
+  state: "ok" | "problem" | "unchecked" | "off"; source: "settings" | "env" | null; note: string; checked_at: string | null;
+  fields: ConnectorField[];
 }
+export interface ConnectorsState {
+  user: string; can_save: boolean; live: boolean; live_allowed: boolean;
+  connectors: ConnectorInfo[];
+  ai: { active: string | null; model: string | null; off: boolean };
+  orders: {
+    stocks: string; crypto: string; chosen: boolean;
+    busy: Record<"stocks" | "crypto", { held: number; open_orders: number }>;
+    options: Record<"stocks" | "crypto", string[]>;
+  };
+}
+export interface ConnectorCheck { ok: boolean; message: string; models?: string[]; need?: string }
+export interface SettingsLogRow { subject: string; action: string; who: string; at: string }
+
+const send = (method: string, body?: unknown): RequestInit => ({ method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
 export const settingsApi = {
+  account: () => apiFetchAuth<{ exists: boolean; min_passphrase: number }>("/api/settings/account"),
   register: (username: string, passphrase: string) =>
-    apiFetchAuth<{ token: string; user: string }>("/api/settings/register", { method: "POST", body: JSON.stringify({ username, passphrase }) }),
+    apiFetchAuth<{ token: string; user: string }>("/api/settings/register", send("POST", { username, passphrase })),
   login: (username: string, passphrase: string) =>
-    apiFetchAuth<{ token: string; user: string }>("/api/settings/login", { method: "POST", body: JSON.stringify({ username, passphrase }) }),
-  me: () => apiFetchAuth<{ user_id: number; ok: boolean }>("/api/settings/me"),
-  status: () => apiFetchAuth<SettingsStatus>("/api/settings/status"),
-  listBrokers: () => apiFetchAuth<BrokerCredListItem[]>("/api/settings/brokers"),
-  saveBroker: (b: { broker: string; key_id: string; secret: string; nickname?: string; base_url?: string; paper?: boolean; cred_id?: number }) =>
-    apiFetchAuth<{ id: number; masked: string; broker: string }>("/api/settings/brokers", { method: "POST", body: JSON.stringify(b) }),
-  deleteBroker: (id: number) => apiFetchAuth<{ deleted: boolean }>(`/api/settings/brokers/${id}`, { method: "DELETE" }),
-  setActive: (broker: string, cred_id: number) =>
-    apiFetchAuth<{ ok: boolean }>("/api/settings/brokers/active", { method: "POST", body: JSON.stringify({ broker, cred_id }) }),
-  getRisk: () => apiFetchAuth<Record<string, string>>("/api/settings/risk"),
-  putRisk: (prefs: Record<string, string>) =>
-    apiFetchAuth<Record<string, string>>("/api/settings/risk", { method: "PUT", body: JSON.stringify(prefs) }),
-  saveApiKey: (provider: string, key: string, base_url = "", model = "") =>
-    apiFetchAuth<{ ok: boolean; provider: string; masked: string }>("/api/settings/apikeys", { method: "POST", body: JSON.stringify({ provider, key, base_url, model }) }),
-  testApiKey: (provider: string, key: string, base_url = "", model = "") =>
-    apiFetchAuth<{ ok: boolean; status?: number; models?: string[]; error?: string }>("/api/settings/apikeys/test", { method: "POST", body: JSON.stringify({ provider, key, base_url, model }) }),
+    apiFetchAuth<{ token: string; user: string }>("/api/settings/login", send("POST", { username, passphrase })),
+  resetPassphrase: (passphrase: string, adminKey: string) =>
+    apiFetchAuth<{ token: string; user: string }>("/api/settings/reset-passphrase", { ...send("POST", { passphrase }), headers: { "X-Admin-Key": adminKey } }),
+  connectors: () => apiFetchAuth<ConnectorsState>("/api/settings/connectors"),
+  check: (id: string, values: Record<string, string>) =>
+    apiFetchAuth<ConnectorCheck>(`/api/settings/connectors/${id}/check`, send("POST", { values })),
+  save: (id: string, values: Record<string, string>, anyway = false) =>
+    apiFetchAuth<ConnectorCheck & { saved: boolean; can_force?: boolean }>(`/api/settings/connectors/${id}`, send("PUT", { values, anyway })),
+  remove: (id: string) => apiFetchAuth<{ removed: boolean; still_in_env: boolean }>(`/api/settings/connectors/${id}`, send("DELETE")),
+  chooseAi: (provider: string) => apiFetchAuth<{ provider: string }>("/api/settings/ai", send("PUT", { provider })),
+  chooseOrders: (stocks: string, crypto: string) =>
+    apiFetchAuth<{ stocks: string; crypto: string }>("/api/settings/orders", send("PUT", { stocks, crypto })),
+  log: () => apiFetchAuth<SettingsLogRow[]>("/api/settings/log"),
 };
 
 // ── Trading controls (/trading/*) ────────────────────────────────────────────

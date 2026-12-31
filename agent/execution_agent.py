@@ -21,14 +21,14 @@ from typing import Any
 from loguru import logger
 
 try:  # imported as agent.execution_agent (API) or execution_agent (agent container)
-    from agent.trading import oms, option_orders, packages, reconcile
+    from agent.trading import oms, option_orders, packages, practice, reconcile, routes
     from agent.trading.db import connect
     from agent.trading.executor import Executor, OrderIntent
     from agent.trading.live import trading_mode
 except ModuleNotFoundError as _e:
     if _e.name not in ("agent", "agent.trading"):
         raise
-    from trading import oms, option_orders, packages, reconcile
+    from trading import oms, option_orders, packages, practice, reconcile, routes
     from trading.db import connect
     from trading.executor import Executor, OrderIntent
     from trading.live import trading_mode
@@ -40,7 +40,19 @@ AGENT_NAME = os.getenv("EXECUTION_AGENT_NAME", "orchestrator")
 # listed passes through unchanged, so the executor still refuses what it does not know.
 _ASSET_CLASS = {"equity_xstock": "equity"}
 
-_ALPACA_TERMINAL = {"canceled": "cancelled", "expired": "expired", "rejected": "broker_rejected"}
+_ALPACA_TERMINAL = {"canceled": "cancelled", "cancelled": "cancelled", "expired": "expired",
+                    "rejected": "broker_rejected", "broker_rejected": "broker_rejected"}
+
+
+PRACTICE = ("tradier", "binance_testnet", "bybit_testnet", "okx_demo")
+
+
+def _reported(order: dict, got: dict | None) -> dict | None:
+    """A practice broker's answer in the words of `_book`."""
+    if got is None:
+        return None
+    return {"id": f"{order['venue']}:{got['id']}", "status": got["end"] or "open", "filled_qty": got["qty"],
+            "filled_avg_price": got["price"], "fee": got["fee"]}
 
 
 class ExecutionAgent:
@@ -89,12 +101,18 @@ class ExecutionAgent:
     async def sync_open_orders(self) -> int:
         """Book fills that waited for the ledger, then poll the broker for orders still open."""
         oms.book_pending(self.executor.connect)
-        broker = self.executor.broker_for(self.venue)
-        if not broker.real or getattr(broker, "name", "") != "alpaca":
-            return 0
-        with connect() as conn:
+        with self.executor.connect() as conn:
             open_orders = oms.list_orders(conn, ["submitted", "partially_filled", "unknown"], limit=500)
         updated = 0
+        for o in [o for o in open_orders if o["venue"] in PRACTICE]:
+            try:
+                updated += self._book(o["client_order_id"], _reported(o, await practice.PracticeBroker(o["venue"]).lookup(o)))
+            except Exception as exc:  # asked again next cycle; the others go on
+                logger.warning(f"order sync failed for {o['client_order_id']}: {exc}")
+        broker = self._alpaca()
+        if broker is None:
+            return updated
+        open_orders = [o for o in open_orders if o["venue"] not in (*PRACTICE, "simulated")]
         packages_seen = set()
         for o in open_orders:
             coid = o["client_order_id"]
@@ -132,7 +150,8 @@ class ExecutionAgent:
             if row["state"] == "unknown":
                 row = oms.transition(conn, coid, "submitted", {"sync": info["status"]}, broker_order_id=info["id"])
             if info["filled_qty"] > float(row["filled_qty"]) and info["filled_avg_price"]:
-                row, applied = oms.record_cumulative_fill(conn, coid, info["filled_qty"], info["filled_avg_price"])
+                row, applied = oms.record_cumulative_fill(conn, coid, info["filled_qty"], info["filled_avg_price"],
+                                                          max(float(info.get("fee") or 0) - float(row["fees"] or 0), 0.0))
                 updated += int(applied)
             end = _ALPACA_TERMINAL.get(info["status"])
             if end and row["state"] in ("submitted", "partially_filled"):
@@ -168,9 +187,30 @@ class ExecutionAgent:
 
     async def reconcile(self) -> dict[str, Any] | None:
         """Compare the ledger with the broker; a break trips the kill switch. Real brokers only."""
-        broker = self.executor.broker_for(self.venue)
-        if not broker.real or getattr(broker, "name", "") != "alpaca":
+        runs = []
+        with self.executor.connect() as conn:
+            chosen = self.executor.chosen(conn) or {}
+        for kind in routes.OPTIONS:
+            name = chosen.get(kind)
+            if name in PRACTICE:
+                with self.executor.connect() as conn:
+                    held = await practice.PracticeBroker(name).positions(conn, chosen["baseline"][kind], chosen["since"][kind])
+                    runs.append(reconcile.run(conn, held, venue=name))
+        broker = self._alpaca()
+        if broker is not None:
+            positions = await broker.client.get_positions()
+            with self.executor.connect() as conn:
+                runs.append(reconcile.run(conn, positions, venue="alpaca"))
+        if not runs:
             return None
-        positions = await broker.client.get_positions()
-        with connect() as conn:
-            return reconcile.run(conn, positions, venue="alpaca")
+        return {"ok": all(r["ok"] for r in runs), "checked": sum(r["checked"] for r in runs),
+                "breaks": [b for r in runs for b in r["breaks"]], "halted": any(r["halted"] for r in runs),
+                "awaiting_assignment": [a for r in runs for a in r["awaiting_assignment"]]}
+
+    def _alpaca(self):
+        """The Alpaca broker if any kind of order goes there, else None."""
+        for asset_class in ("equity", "crypto"):
+            b = self.executor.broker_for(self.venue, asset_class)
+            if b.real and getattr(b, "name", "") == "alpaca":
+                return b
+        return None

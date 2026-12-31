@@ -18,15 +18,15 @@ import os
 from typing import Any
 
 import httpx
+from common.credentials import relay_key
 from loguru import logger
 
 RELAY_BASE = os.getenv("DREAMDEX_RELAY_URL", "http://localhost:8450")
-RELAY_API_KEY = os.getenv("RELAY_API_KEY", "")
 TIMEOUT = float(os.getenv("DREAMDEX_RELAY_TIMEOUT_SECONDS", 10))
 
 
 def _headers() -> dict[str, str]:
-    return {"X-Relay-Key": RELAY_API_KEY, "Content-Type": "application/json"}
+    return {"X-Relay-Key": relay_key(), "Content-Type": "application/json"}
 
 
 def relay_status() -> dict[str, Any]:
