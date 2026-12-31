@@ -2,9 +2,9 @@ import asyncio
 import json
 import logging
 import os
+from common.db import reports
 from fastapi import APIRouter, HTTPException, Query
 import redis
-import psycopg2
 
 logger = logging.getLogger(__name__)
 
@@ -19,13 +19,7 @@ def _redis():
     )
 
 
-def _conn():
-    """The trading ledger's database (DATABASE_URL, else POSTGRES_*), the one the gate reads."""
-    try:
-        from agent.trading.db import dsn
-    except ModuleNotFoundError:
-        from trading.db import dsn
-    return psycopg2.connect(dsn(), connect_timeout=int(os.getenv("POSTGRES_CONNECT_TIMEOUT", "5")))
+_conn = reports
 
 
 @router.get("/status")

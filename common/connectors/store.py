@@ -11,12 +11,12 @@ import json
 import os
 import threading
 import time
-from contextlib import contextmanager
 from typing import Any, Dict, Mapping, Optional
 
 from loguru import logger
 
 from common.credentials import decrypt_secret, encrypt_secret
+from common.db import connect
 
 from . import registry
 
@@ -28,28 +28,6 @@ def clean(value: Optional[str]) -> str:
     """A placeholder from .env.example is not a value."""
     v = (value or "").strip().strip('"').strip()
     return "" if v.startswith("#") or v.lower().startswith(("your_", "your-", "change-me", "changeme")) else v
-
-
-def _dsn() -> str:
-    return os.getenv("DATABASE_URL") or (
-        f"host={os.getenv('POSTGRES_HOST', 'postgres')} port={os.getenv('POSTGRES_PORT', '5432')} "
-        f"dbname={os.getenv('POSTGRES_DB', 'graphalpha')} user={os.getenv('POSTGRES_USER', 'graphalpha')} "
-        f"password={os.getenv('POSTGRES_PASSWORD', '')}")
-
-
-@contextmanager
-def connect():
-    import psycopg2
-
-    conn = psycopg2.connect(_dsn(), connect_timeout=3)
-    try:
-        yield conn
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 def _rows(conn, sql: str, args=()):

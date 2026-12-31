@@ -4,6 +4,7 @@ Validates signals, sizes positions (half-Kelly on the proven net edge), checks V
 concentration limits, and returns only risk-approved orders.
 """
 
+from common.db import connect
 from common.schema_validator import get_order_schema, validate_order
 
 import os
@@ -11,7 +12,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-import psycopg2
 from alpaca_data import provider
 from loguru import logger
 
@@ -20,7 +20,6 @@ MAX_POSITION_PCT   = float(os.getenv("AGENT_MAX_POSITION_PCT",  "0.20"))
 MAX_SECTOR_PCT     = float(os.getenv("RISK_MAX_SECTOR_PCT",     "0.40"))
 VAR_CONFIDENCE     = float(os.getenv("RISK_VAR_CONFIDENCE",     "0.99"))
 MAX_VAR_PCT        = float(os.getenv("RISK_MAX_VAR_PCT",        "0.05"))
-INITIAL_CAPITAL    = float(os.getenv("INITIAL_CAPITAL_USD", 10000))
 SHADOW_MODE        = os.getenv("SHADOW_MODE", "false").lower() == "true"
 
 SECTOR_MAP = {
@@ -83,12 +82,6 @@ def _marks():
 
 class RiskAgent:
     def __init__(self):
-        self._db_conn_str = (
-            f"host={os.getenv('POSTGRES_HOST', 'postgres')} "
-            f"dbname={os.getenv('POSTGRES_DB', 'graphalpha')} "
-            f"user={os.getenv('POSTGRES_USER', 'graphalpha')} "
-            f"password={os.getenv('POSTGRES_PASSWORD', '')}"
-        )
         self.last_returns_history: dict = {}
 
     async def run(self, signals: list[dict], cycle_id: str = "") -> list[dict]:
@@ -211,47 +204,33 @@ class RiskAgent:
             return
         try:
             import json
-            import psycopg2.extras
-            conn = psycopg2.connect(self._db_conn_str)
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO shadow_comparison
-                  (cycle_id, ticker, strategy, signal, python_decision)
-                VALUES (%s, %s, %s, %s::jsonb, %s::jsonb)
-                ON CONFLICT (cycle_id, ticker, strategy) DO UPDATE SET
-                  python_decision = EXCLUDED.python_decision,
-                  signal = EXCLUDED.signal
-                """,
-                (
-                    cycle_id,
-                    signal.get("ticker", ""),
-                    signal.get("strategy", ""),
-                    json.dumps(signal),
-                    json.dumps(decision),
-                ),
-            )
-            conn.commit()
-            cur.close()
-            conn.close()
+            with connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO shadow_comparison
+                      (cycle_id, ticker, strategy, signal, python_decision)
+                    VALUES (%s, %s, %s, %s::jsonb, %s::jsonb)
+                    ON CONFLICT (cycle_id, ticker, strategy) DO UPDATE SET
+                      python_decision = EXCLUDED.python_decision,
+                      signal = EXCLUDED.signal
+                    """,
+                    (
+                        cycle_id,
+                        signal.get("ticker", ""),
+                        signal.get("strategy", ""),
+                        json.dumps(signal),
+                        json.dumps(decision),
+                    ),
+                )
         except Exception as exc:
             logger.debug(f"shadow_comparison write skipped: {exc}")
 
     # ── Portfolio state ───────────────────────────────────────────────────────
     async def get_portfolio_state(self) -> dict:
         """Open positions and net worth at the last marks (shorts count negative, options times 100)."""
-        try:
-            marks = _marks()
-            with psycopg2.connect(self._db_conn_str) as conn:
-                return marks.portfolio(conn)
-        except Exception as e:
-            logger.error(f"Portfolio state error: {e}")
-            return {
-                "nav":               INITIAL_CAPITAL,
-                "cash":              INITIAL_CAPITAL,
-                "positions":         {},
-                "unrealised_pnl_usd": 0.0,
-            }
+        # Raises when it cannot be read: an assumed net worth would size real orders.
+        with connect() as conn:
+            return _marks().portfolio(conn)
 
     # ── Confidence and size ───────────────────────────────────────────────────
     def _edge(self, signal: dict, nav: float, price: float, position_cap: float):

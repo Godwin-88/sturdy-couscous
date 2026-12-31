@@ -20,7 +20,7 @@ from loguru import logger
 
 from . import assets, comparison, controls, gate, market, marks, oms, option_orders, routes
 from .brokers import AlpacaBroker, Broker, BrokerResult, KrakenBroker, SimulatedBroker
-from .db import connect
+from .db import Busy, connect
 from .live import LiveTradingNotAllowed, trading_mode
 from .quant import gateway
 
@@ -408,13 +408,21 @@ class Executor:
         except Exception as exc:
             logger.error(f"broker submit raised for {coid}: {exc}")
             res = BrokerResult("unknown", reason=f"broker error: {exc}")
-        with self.connect() as conn:
-            if res.state in ("submit_failed", "broker_rejected", "unknown"):
-                row = oms.transition(conn, coid, res.state, {"reason": res.reason, "raw": res.raw},
-                                     reason=res.reason, broker_order_id=res.broker_order_id)
-            else:
-                row = oms.transition(conn, coid, "submitted", {"broker": broker.name},
-                                     broker_order_id=res.broker_order_id)
+        for attempt in range(5):  # the broker has answered: a busy moment must not lose the answer
+            try:
+                with self.connect() as conn:
+                    if res.state in ("submit_failed", "broker_rejected", "unknown"):
+                        row = oms.transition(conn, coid, res.state, {"reason": res.reason, "raw": res.raw},
+                                             reason=res.reason, broker_order_id=res.broker_order_id)
+                    else:
+                        row = oms.transition(conn, coid, "submitted", {"broker": broker.name},
+                                             broker_order_id=res.broker_order_id)
+                break
+            except Busy as exc:
+                logger.error(f"{coid}: the broker's answer ({res.state}) is not stored yet: {exc}")
+                if attempt == 4:  # stays `accepted`: counted as on its way, and the next sync asks the broker
+                    raise
+                await asyncio.sleep(0.5)
         # "submitted" is committed first: the fill is booked on its own, and kept if the ledger is busy.
         if row["state"] == "submitted" and res.filled_qty > 0 and res.avg_price:
             row = oms.book_reported(self.connect, coid, res.filled_qty, res.avg_price, res.fee) or row

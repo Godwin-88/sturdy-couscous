@@ -22,7 +22,7 @@ from typing import Any, Dict, Mapping, Optional, Sequence
 from loguru import logger
 
 from . import comparison, controls, market, marks, oms
-from .db import GATE, Busy, dict_cursor, jsonb, lock
+from .db import GATE, ORDER_SECONDS, Busy, dict_cursor, jsonb, limit_statements, lock
 from .quant import engine_version, gateway
 
 Quote = gateway.Quote
@@ -148,6 +148,7 @@ def check(
         cur.execute("SAVEPOINT gate_check")
     try:
         lock(conn, GATE)
+        limit_statements(conn, ORDER_SECONDS)
         valuation = marks.value(conn, quotes, now)
         snap = snapshot(conn, now, sectors)
         compared = comparison.last(conn, venue, now) if venue else None

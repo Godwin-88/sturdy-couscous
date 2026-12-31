@@ -28,6 +28,7 @@ from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from loguru import logger
+from psycopg2.errors import LockNotAvailable
 
 from .db import LEDGER, Busy, dict_cursor, jsonb, lock
 
@@ -105,10 +106,13 @@ def create_order(conn, o: NewOrder) -> Tuple[Dict[str, Any], bool]:
 
 def get_order(conn, coid: str, for_update: bool = False) -> Optional[Dict[str, Any]]:
     with dict_cursor(conn) as cur:
-        cur.execute(
-            "SELECT * FROM orders WHERE client_order_id = %s" + (" FOR UPDATE" if for_update else ""),
-            (coid,),
-        )
+        try:
+            cur.execute(
+                "SELECT * FROM orders WHERE client_order_id = %s" + (" FOR UPDATE" if for_update else ""),
+                (coid,),
+            )
+        except LockNotAvailable as exc:
+            raise Busy(f"order {coid} was being changed by someone else") from exc
         row = cur.fetchone()
     return dict(row) if row else None
 
@@ -235,6 +239,7 @@ def record_fill(
     total = float(order["quantity"])
     if filled > total * (1 + 1e-9):
         raise InvalidTransition(f"{coid}: fills ({filled}) exceed order quantity ({total})")
+    filled = min(filled, total)  # rounding only
     avg_before = float(order["avg_fill_price"] or 0.0)
     avg = (filled_before * avg_before + quantity * price) / filled if filled > 0 else 0.0
     _apply_to_ledger(conn, order, quantity, price, fee, fill_id)
@@ -305,6 +310,19 @@ def book_pending(connect) -> int:
             with connect() as conn, conn.cursor() as cur:
                 cur.execute("UPDATE pending_fills SET attempts = attempts + 1 WHERE id = %s", (r["id"],))
     return booked
+
+
+def give_up_waiting(conn, older_than: int = 120) -> int:
+    """Orders accepted here whose answer from the broker was never stored (a crash in between). The next
+    sync asks the broker; a simulated order never left the platform, so it simply failed."""
+    with dict_cursor(conn) as cur:
+        cur.execute("""SELECT client_order_id, venue FROM orders WHERE state = 'accepted' AND payload->>'package' IS NULL
+                       AND updated_at < NOW() - make_interval(secs => %s) ORDER BY client_order_id""", (older_than,))
+        rows = cur.fetchall()
+    for r in rows:
+        why = "no answer from the broker was stored"
+        transition(conn, r["client_order_id"], "submit_failed" if r["venue"] == "simulated" else "unknown", {"reason": why}, reason=why)
+    return len(rows)
 
 
 def on_the_way(conn) -> List[Dict[str, Any]]:

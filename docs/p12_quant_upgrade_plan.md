@@ -1,6 +1,6 @@
 # P12: Quantitative Upgrade Plan
 
-**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31). OER1, the new menu and the Workspace are built and tested on the branch `graphalpha-step-4a` ([14.7](#147-menu-and-workspace-as-built), [14.8](#148-oer1-as-built)); next is PAR2. Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
+**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31). OER1, the new menu and the Workspace are built and tested on the branch `graphalpha-step-4a` ([14.7](#147-menu-and-workspace-as-built), [14.8](#148-oer1-as-built)); next is PAR2 (PAR3, PGR3 and PAR4 are built too: [14.9](#149-par3-pgr3-and-par4-as-built)). Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
 **Architecture:** 12 domains, 43 epics, 92 features, 144 user stories and 291 acceptance criteria in [section 15](#15-solution-architecture).
 **Reading source:** `Strategic reading timetable.xlsx` (12 weeks from 2026-12-28).
 **Code:** GraphAlpha (`agent/`, `api/`, `backtest/`) and the Rust `quant_engine` (psychic-invention, `src/`).
@@ -1925,6 +1925,14 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - A difference found just before an order, in a symbol whose fill is still on its way, is `unknown`; the next cycle judges it.
 - Real-money Kraken orders are refused until the platform can read the holdings there.
 - **Also found and repaired:** six imports failed in the agent's container, so crypto symbols were not translated for Alpaca, option legs lost their underlying and strike in the risk book, and the crypto price history was empty. The attestation of the fund would have written a net worth of 0 when the account could not be read.
+
+### 14.9 PAR3, PGR3 and PAR4 as built
+
+- **One pool** (`common/db.py`, used by the API, the agent and the connectors): at most 10 connections for each process, tested before use, 10 s a statement (3 s in a gate decision, 30 s for reports), 2 s for a lock, 15 s idle in a transaction. A limit reached in the gate refuses the order.
+- **Without the database no cycle runs** (part of PAR5). Before, the risk agent and the loop went on with an assumed net worth of $10,000.
+- **The database refuses** unknown states, more filled than ordered, a closed position with a quantity, and a change of state that the state machine does not have. Old rows that break a rule are reported and never stop a start.
+- **Evidence** is one row for each entry. The chains so far are copied with their hashes unchanged. Each chain is recomputed every day and after a restore; a changed entry is an alarm that names its place.
+- **Also repaired:** an order accepted just before a crash was never asked about again and used up the limits for good; it is now looked up at the broker after two minutes.
 
 ## 15. Solution architecture
 

@@ -26,7 +26,6 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-import psycopg2
 import psycopg2.extras
 import redis.asyncio as aioredis
 from dotenv import load_dotenv
@@ -41,6 +40,7 @@ from research_agent import ResearchAgent
 from news_agent import NewsAgent
 from macro_calendar import MacroCalendarAgent
 from kg_signal_generator import KGSignalGenerator
+from common.db import connect
 from hedge_agent import HedgeAgent
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
@@ -105,24 +105,12 @@ class Orchestrator:
         self._last_news: dict = {}   # NewsAgent runs every NEWS_EVERY ticks; reuse between runs
 
     async def _get_portfolio_state(self) -> dict:
-        """Open positions and net worth at the last marks."""
-        try:
-            from risk_agent import _marks
+        """Open positions and net worth at the last marks. Raises when they cannot be read: an
+        assumed net worth would size real orders."""
+        from risk_agent import _marks
 
-            marks = _marks()
-            import psycopg2
-            conn_str = (
-                f"host={os.getenv('POSTGRES_HOST', 'postgres')} "
-                f"dbname={os.getenv('POSTGRES_DB', 'graphalpha')} "
-                f"user={os.getenv('POSTGRES_USER', 'graphalpha')} "
-                f"password={os.getenv('POSTGRES_PASSWORD', '')}"
-            )
-            with psycopg2.connect(conn_str) as conn:
-                return marks.portfolio(conn)
-        except Exception as e:
-            logger.error(f"Portfolio state error: {e}")
-            nav = float(os.getenv("INITIAL_CAPITAL_USD", 10000))
-            return {"nav": nav, "cash": nav, "positions": {}, "unrealised_pnl_usd": 0.0}
+        with connect() as conn:
+            return _marks().portfolio(conn)
 
     async def run_cycle(self) -> dict:
         """One full agent cycle. Returns a structured audit record."""
@@ -402,11 +390,7 @@ class Orchestrator:
                   "signals": len(signals),
                   "defi_candidates": len(defi_candidates)}],
             )
-            audit["evidence_chain"] = {
-                "root": res["root"],
-                "merkle_root": res["merkle_root"],
-                "verify_ok": res["verify_ok"],
-            }
+            audit["evidence_chain"] = {"root": res["root"], "seq": res["seq"]}
         except Exception as e:
             logger.warning(f"EvidenceChain append failed (non-fatal): {e}")
 
@@ -676,13 +660,7 @@ class Orchestrator:
     async def _persist_cycle_audit(self, audit: dict, cycle_id: str):
         """Persist structured cycle audit to agent_cycle_audit table."""
         try:
-            conn_str = (
-                f"host={os.getenv('POSTGRES_HOST', 'postgres')} "
-                f"dbname={os.getenv('POSTGRES_DB', 'graphalpha')} "
-                f"user={os.getenv('POSTGRES_USER', 'graphalpha')} "
-                f"password={os.getenv('POSTGRES_PASSWORD', '')}"
-            )
-            with psycopg2.connect(conn_str) as conn:
+            with connect() as conn:
                 with conn.cursor() as cur:
                     cur.execute("""
                         INSERT INTO agent_cycle_audit
@@ -706,13 +684,7 @@ class Orchestrator:
         if not signals:
             return
         try:
-            conn_str = (
-                f"host={os.getenv('POSTGRES_HOST', 'postgres')} "
-                f"dbname={os.getenv('POSTGRES_DB', 'graphalpha')} "
-                f"user={os.getenv('POSTGRES_USER', 'graphalpha')} "
-                f"password={os.getenv('POSTGRES_PASSWORD', '')}"
-            )
-            with psycopg2.connect(conn_str) as conn:
+            with connect() as conn:
                 with conn.cursor() as cur:
                     for sig in signals:
                         gpath = sig.get("graph_path") or []
@@ -762,13 +734,7 @@ class Orchestrator:
                     edges = result.get("edges_updated", [])
                     if not edges:
                         continue
-                    conn_str = (
-                        f"host={os.getenv('POSTGRES_HOST', 'postgres')} "
-                        f"dbname={os.getenv('POSTGRES_DB', 'graphalpha')} "
-                        f"user={os.getenv('POSTGRES_USER', 'graphalpha')} "
-                        f"password={os.getenv('POSTGRES_PASSWORD', '')}"
-                    )
-                    with psycopg2.connect(conn_str) as conn:
+                    with connect() as conn:
                         with conn.cursor() as cur:
                             for edge in edges:
                                 cur.execute("""
@@ -786,12 +752,29 @@ class Orchestrator:
         except Exception as e:
             logger.warning(f"Failed to persist kg_edge_snapshots: {e}")
 
+    async def _wait_for_database(self, every: float = 10.0) -> None:
+        """Without the database nothing can be checked or recorded, so no cycle runs (plan PAR5)."""
+        since = None
+        while True:
+            try:
+                with connect() as conn, conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+                if since is not None:
+                    logger.warning(f"database back after {time.time() - since:.0f} s: cycles go on")
+                return
+            except Exception as exc:
+                if since is None:
+                    since = time.time()
+                    logger.critical(f"no database: no cycle runs until it answers ({type(exc).__name__})")
+                await asyncio.sleep(every)
+
     async def main_loop(self):
         logger.info(f"Orchestrator starting | mode={TRADING_MODE} | "
                     f"interval={LOOP_INTERVAL}s | max_dd={MAX_DRAWDOWN:.0%}")
         start_http_server(8001)  # Prometheus metrics endpoint
 
         while True:
+            await self._wait_for_database()
             await self.run_cycle()
 
             if self._tick % RESEARCH_EVERY == 0:

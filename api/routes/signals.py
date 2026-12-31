@@ -1,9 +1,9 @@
 import json
 import uuid
 from datetime import datetime, timedelta
+from common.db import reports
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-import psycopg2
 import os
 import redis
 from loguru import logger
@@ -35,13 +35,7 @@ def _crypto_spot(ticker: str) -> float:
     return 0.0
 
 
-def _conn():
-    return psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "postgres"),
-        dbname=os.getenv("POSTGRES_DB", "graphalpha"),
-        user=os.getenv("POSTGRES_USER", "graphalpha"),
-        password=os.getenv("POSTGRES_PASSWORD", ""),
-    )
+_conn = reports
 
 
 import re as _re

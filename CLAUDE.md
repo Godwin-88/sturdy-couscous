@@ -44,9 +44,12 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/practice.py` | Practice brokers behind the executor: Tradier sandbox, Binance testnet, Bybit testnet/demo, OKX demo |
 | `common/connectors/` | Every outside service: `registry.py` (list and fields), `store.py` (encrypted values, `env()` lookup), `checks.py`, `llm.py` (the one AI client), `venues.py` (signed practice-broker calls) |
 | `api/routes/settings.py` | `/api/settings/*`: the owner account, connectors, AI choice, order routes; `infra/relay/boot.mjs` hands relays their settings |
+| `infra/postgres/migrations/012_ledger_checks.sql` | Known states, quantities and classes; the order state machine as a trigger |
+| `infra/postgres/migrations/013_evidence_entries.sql` | `evidence_entries`, `evidence_checks` |
 | `infra/postgres/migrations/011_comparison_state.sql` | State, venue and reason of each comparison with a broker |
 | `infra/postgres/migrations/009_connectors.sql` | `connector_settings`, `connector_choices`, `connector_log` |
-| `agent/trading/evidence.py` | EvidenceChain store in Postgres (hash-chained decisions) |
+| `agent/trading/evidence.py` | EvidenceChain in Postgres, one row for each entry; checked whole every day and after a restore |
+| `common/db.py` | The one pool to Postgres: `connect()` (10 s a statement), `reports()` (30 s), limits, `Busy` |
 | `api/routes/trading.py` | `/trading/*`: controls, approvals, orders, reconcile, replay, `positions/adopt` (dry-run first), `positions/settle` (admin key) |
 | `infra/postgres/migrations/002_trading_core.sql` | Trading tables |
 | `infra/postgres/migrations/005_evidence_once.sql` | One scored forecast per source, ticker and session |
@@ -89,6 +92,10 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - A practice account's own coins are the `baseline`; reconciliation compares the ledger with what came after it.
 - Live trading needs both `ALPACA_LIVE=true` and `TRADING_ALLOW_LIVE=true`.
 - Every decision is stored with its full request and must replay identically.
+- Nobody opens a connection except `common/db.py`. No broker call, download or long calculation inside `connect()`:
+  the server ends a transaction that waits 15 s. A change of `oms.TRANSITIONS` needs the same change in a migration
+  (`order_transitions()`); `test_ledger_rules.py` compares them.
+- A net worth that cannot be read raises; nothing assumes a starting capital. Without the database no cycle runs.
 - A broker read gives a value or raises `common.connectors.BrokerUnavailable`; never an empty list, zero cash or a zero
   price. A comparison that could not be made is `unknown`: no break, no kill switch, and no check either.
 - The agent container holds `agent/` as `/app`, so nothing there is importable as `agent.x`: give every such import its

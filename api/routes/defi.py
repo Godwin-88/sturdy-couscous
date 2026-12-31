@@ -12,6 +12,7 @@ import json
 import redis
 from fastapi import APIRouter, HTTPException
 from common.connectors import flag
+from common.db import reports
 from loguru import logger
 
 router = APIRouter(prefix="/defi", tags=["DeFi"])
@@ -73,19 +74,18 @@ def positions():
 
 @router.get("/evidence")
 def evidence():
-    """EvidenceChain head/root/merkle + verify — the auditable decision trail."""
+    """The decision trail: its newest entry, its length and the last full check."""
     out = {"head": None, "root": "", "merkle_root": "", "verify_ok": False, "cached": False}
     try:
-        from agent.evidence_chain import EvidenceChain
-        chain = EvidenceChain(store=_r())
-        out["head"] = chain.head()
-        out["root"] = chain.root()
-        try:
-            out["merkle_root"] = chain.merkle_root()
-        except Exception:
-            out["merkle_root"] = ""
-        out["verify_ok"] = chain.verify_chain()
-        out["cached"] = True
+        from agent.trading import evidence as chain
+
+        with reports() as conn:
+            found = chain.status(conn, "graphalpha:evidence")
+            if found:
+                c = found[0]
+                out.update(head={**c["payload"], "root": c["root"], "seq": c["entries"]}, root=c["root"],
+                           merkle_root=chain.merkle_root(conn, c["chain"]), verify_ok=bool(c["verified"]), cached=True,
+                           verified_at=c["verified_at"], entries=c["entries"])
     except Exception as e:
         logger.warning(f"[DeFi] evidence read failed (non-fatal): {e}")
     return out

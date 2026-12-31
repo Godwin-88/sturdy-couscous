@@ -1,49 +1,18 @@
-"""Postgres connections for the trading core (psycopg2, explicit transactions)."""
+"""Postgres for the trading core: the shared pool (common/db.py), its locks and row helpers."""
 
 from __future__ import annotations
-
-import os
-from contextlib import contextmanager
-from typing import Iterator
 
 import psycopg2
 import psycopg2.extras
 
-
-def dsn() -> str:
-    url = os.getenv("DATABASE_URL")
-    if url:
-        return url
-    return (
-        f"host={os.getenv('POSTGRES_HOST', 'postgres')} "
-        f"port={os.getenv('POSTGRES_PORT', '5432')} "
-        f"dbname={os.getenv('POSTGRES_DB', 'graphalpha')} "
-        f"user={os.getenv('POSTGRES_USER', 'graphalpha')} "
-        f"password={os.getenv('POSTGRES_PASSWORD', '')}"
-    )
-
-
-@contextmanager
-def connect() -> Iterator["psycopg2.extensions.connection"]:
-    """One transaction: commit on success, roll back on any error."""
-    conn = psycopg2.connect(dsn(), connect_timeout=int(os.getenv("POSTGRES_CONNECT_TIMEOUT", "5")))
-    try:
-        yield conn
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
+from common.db import Busy, connect, dsn, limit_statements  # noqa: F401  (re-exported)
 
 # Order of locks, always: order row, then GATE, then LEDGER. Both end with the transaction.
 GATE, LEDGER = 72_000_001, 72_000_002
 LOCK_SECONDS = {GATE: 3.0, LEDGER: 2.0}
 
 
-class Busy(RuntimeError):
-    """A lock was not granted in time. Nothing was changed."""
+ORDER_SECONDS = 3.0   # each statement of a gate decision; at the limit the order is refused
 
 
 def lock(conn, key: int) -> None:
@@ -58,7 +27,7 @@ def lock(conn, key: int) -> None:
             cur.execute("ROLLBACK TO SAVEPOINT get_lock")
             name = "gate" if key == GATE else "ledger"
             raise Busy(f"the {name} was busy for {LOCK_SECONDS[key]:g} s") from exc
-        cur.execute("SELECT set_config('lock_timeout', '0', TRUE)")
+        cur.execute("SET LOCAL lock_timeout TO DEFAULT")
         cur.execute("RELEASE SAVEPOINT get_lock")
 
 

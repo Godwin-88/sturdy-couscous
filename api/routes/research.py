@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime, date
 from typing import Any, Optional
 
-import psycopg2
+from common.db import reports
 import psycopg2.extras
 import redis
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -38,13 +38,7 @@ def _redis():
     )
 
 
-def _conn():
-    return psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "postgres"),
-        dbname=os.getenv("POSTGRES_DB", "graphalpha"),
-        user=os.getenv("POSTGRES_USER", "graphalpha"),
-        password=os.getenv("POSTGRES_PASSWORD", ""),
-    )
+_conn = reports
 
 
 def _run_cypher(query: str, params: dict | None = None, limit: int = 1000) -> list[dict]:
@@ -2137,25 +2131,24 @@ class HypothesisTestLogCreate(BaseModel):
 def create_hypothesis(body: HypothesisCreate):
     """Create a new hypothesis on the Hypothesis Board."""
     try:
-        conn = _conn()
-        cur = conn.cursor()
-        hyp_id = str(uuid.uuid4())
-        cur.execute("""
-            INSERT INTO hypotheses
-                (hypothesis_id, title, description, primary_series, benchmark_series,
-                 regime_filter, test_window_start, test_window_end, status, status_path)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'IDEA', ARRAY['IDEA'])
-            RETURNING hypothesis_id, created_at
-        """, (
-            hyp_id, body.title, body.description, body.primary_series,
-            body.benchmark_series, body.regime_filter,
-            body.test_window_start, body.test_window_end,
-        ))
-        row = cur.fetchone()
-        conn.commit()
-        cur.close()
-        conn.close()
-        return {"hypothesis_id": row[0], "created_at": row[1].isoformat()}
+        with _conn() as conn:
+            cur = conn.cursor()
+            hyp_id = str(uuid.uuid4())
+            cur.execute("""
+                INSERT INTO hypotheses
+                    (hypothesis_id, title, description, primary_series, benchmark_series,
+                     regime_filter, test_window_start, test_window_end, status, status_path)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'IDEA', ARRAY['IDEA'])
+                RETURNING hypothesis_id, created_at
+            """, (
+                hyp_id, body.title, body.description, body.primary_series,
+                body.benchmark_series, body.regime_filter,
+                body.test_window_start, body.test_window_end,
+            ))
+            row = cur.fetchone()
+            conn.commit()
+            cur.close()
+            return {"hypothesis_id": row[0], "created_at": row[1].isoformat()}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to create hypothesis: {e}")
 
@@ -2164,26 +2157,25 @@ def create_hypothesis(body: HypothesisCreate):
 def list_hypotheses(status_filter: Optional[str] = Query(None)):
     """List all hypotheses, optionally filtered by status."""
     try:
-        conn = _conn()
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-        if status_filter:
-            cur.execute("SELECT * FROM hypotheses WHERE status = %s ORDER BY updated_at DESC", (status_filter,))
-        else:
-            cur.execute("SELECT * FROM hypotheses ORDER BY updated_at DESC")
-        rows = cur.fetchall()
-        cur.close()
-        conn.close()
-        result = []
-        for r in rows:
-            d = dict(r)
-            for k in ("created_at", "updated_at"):
-                if d.get(k):
-                    d[k] = d[k].isoformat()
-            for k in ("test_window_start", "test_window_end"):
-                if d.get(k):
-                    d[k] = str(d[k])
-            result.append(d)
-        return _sanitize_for_json(result)
+        with _conn() as conn:
+            cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            if status_filter:
+                cur.execute("SELECT * FROM hypotheses WHERE status = %s ORDER BY updated_at DESC", (status_filter,))
+            else:
+                cur.execute("SELECT * FROM hypotheses ORDER BY updated_at DESC")
+            rows = cur.fetchall()
+            cur.close()
+            result = []
+            for r in rows:
+                d = dict(r)
+                for k in ("created_at", "updated_at"):
+                    if d.get(k):
+                        d[k] = d[k].isoformat()
+                for k in ("test_window_start", "test_window_end"):
+                    if d.get(k):
+                        d[k] = str(d[k])
+                result.append(d)
+            return _sanitize_for_json(result)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to list hypotheses: {e}")
 
@@ -2192,47 +2184,46 @@ def list_hypotheses(status_filter: Optional[str] = Query(None)):
 def get_hypothesis(hypothesis_id: str):
     """Get a single hypothesis with its evidence and test log."""
     try:
-        conn = _conn()
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-        cur.execute("SELECT * FROM hypotheses WHERE hypothesis_id = %s", (hypothesis_id,))
-        row = cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Hypothesis not found")
-        h = dict(row)
-        for k in ("created_at", "updated_at"):
-            if h.get(k):
-                h[k] = h[k].isoformat()
-        for k in ("test_window_start", "test_window_end"):
-            if h.get(k):
-                h[k] = str(h[k])
+        with _conn() as conn:
+            cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            cur.execute("SELECT * FROM hypotheses WHERE hypothesis_id = %s", (hypothesis_id,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Hypothesis not found")
+            h = dict(row)
+            for k in ("created_at", "updated_at"):
+                if h.get(k):
+                    h[k] = h[k].isoformat()
+            for k in ("test_window_start", "test_window_end"):
+                if h.get(k):
+                    h[k] = str(h[k])
 
-        # Fetch attached evidence
-        cur.execute("SELECT * FROM hypothesis_evidence WHERE hypothesis_id = %s ORDER BY attached_at", (hypothesis_id,))
-        evidence = cur.fetchall()
-        h["evidence_list"] = []
-        for e in evidence:
-            ed = dict(e)
-            if ed.get("attached_at"):
-                ed["attached_at"] = ed["attached_at"].isoformat()
-            ed.pop("id", None)
-            ed.pop("hypothesis_id", None)
-            h["evidence_list"].append(ed)
+            # Fetch attached evidence
+            cur.execute("SELECT * FROM hypothesis_evidence WHERE hypothesis_id = %s ORDER BY attached_at", (hypothesis_id,))
+            evidence = cur.fetchall()
+            h["evidence_list"] = []
+            for e in evidence:
+                ed = dict(e)
+                if ed.get("attached_at"):
+                    ed["attached_at"] = ed["attached_at"].isoformat()
+                ed.pop("id", None)
+                ed.pop("hypothesis_id", None)
+                h["evidence_list"].append(ed)
 
-        # Fetch test log
-        cur.execute("SELECT * FROM hypothesis_test_log WHERE hypothesis_id = %s ORDER BY created_at", (hypothesis_id,))
-        tests = cur.fetchall()
-        h["test_log"] = []
-        for t in tests:
-            td = dict(t)
-            if td.get("created_at"):
-                td["created_at"] = td["created_at"].isoformat()
-            td.pop("id", None)
-            td.pop("hypothesis_id", None)
-            h["test_log"].append(td)
+            # Fetch test log
+            cur.execute("SELECT * FROM hypothesis_test_log WHERE hypothesis_id = %s ORDER BY created_at", (hypothesis_id,))
+            tests = cur.fetchall()
+            h["test_log"] = []
+            for t in tests:
+                td = dict(t)
+                if td.get("created_at"):
+                    td["created_at"] = td["created_at"].isoformat()
+                td.pop("id", None)
+                td.pop("hypothesis_id", None)
+                h["test_log"].append(td)
 
-        cur.close()
-        conn.close()
-        return _sanitize_for_json(h)
+            cur.close()
+            return _sanitize_for_json(h)
     except HTTPException:
         raise
     except Exception as e:
@@ -2243,34 +2234,33 @@ def get_hypothesis(hypothesis_id: str):
 def update_hypothesis(hypothesis_id: str, body: HypothesisUpdate):
     """Update hypothesis fields and/or transition lifecycle status."""
     try:
-        conn = _conn()
-        cur = conn.cursor()
-        fields = []
-        values = []
-        if body.title is not None:
-            fields.append("title = %s"); values.append(body.title)
-        if body.description is not None:
-            fields.append("description = %s"); values.append(body.description)
-        if body.regime_filter is not None:
-            fields.append("regime_filter = %s"); values.append(body.regime_filter)
-        if body.test_window_start is not None:
-            fields.append("test_window_start = %s"); values.append(body.test_window_start)
-        if body.test_window_end is not None:
-            fields.append("test_window_end = %s"); values.append(body.test_window_end)
-        if body.status is not None:
-            fields.append("status = %s"); values.append(body.status)
-            fields.append("status_path = array_append(status_path, %s)"); values.append(body.status)
+        with _conn() as conn:
+            cur = conn.cursor()
+            fields = []
+            values = []
+            if body.title is not None:
+                fields.append("title = %s"); values.append(body.title)
+            if body.description is not None:
+                fields.append("description = %s"); values.append(body.description)
+            if body.regime_filter is not None:
+                fields.append("regime_filter = %s"); values.append(body.regime_filter)
+            if body.test_window_start is not None:
+                fields.append("test_window_start = %s"); values.append(body.test_window_start)
+            if body.test_window_end is not None:
+                fields.append("test_window_end = %s"); values.append(body.test_window_end)
+            if body.status is not None:
+                fields.append("status = %s"); values.append(body.status)
+                fields.append("status_path = array_append(status_path, %s)"); values.append(body.status)
 
-        if fields:
-            fields.append("updated_at = NOW()")
-            values.append(hypothesis_id)
-            cur.execute(f"""
-                UPDATE hypotheses SET {', '.join(fields)} WHERE hypothesis_id = %s
-            """, values)
-            conn.commit()
-        cur.close()
-        conn.close()
-        return {"status": "updated", "hypothesis_id": hypothesis_id}
+            if fields:
+                fields.append("updated_at = NOW()")
+                values.append(hypothesis_id)
+                cur.execute(f"""
+                    UPDATE hypotheses SET {', '.join(fields)} WHERE hypothesis_id = %s
+                """, values)
+                conn.commit()
+            cur.close()
+            return {"status": "updated", "hypothesis_id": hypothesis_id}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to update hypothesis: {e}")
 
@@ -2279,13 +2269,12 @@ def update_hypothesis(hypothesis_id: str, body: HypothesisUpdate):
 def delete_hypothesis(hypothesis_id: str):
     """Delete a hypothesis and its cascaded evidence/test log."""
     try:
-        conn = _conn()
-        cur = conn.cursor()
-        cur.execute("DELETE FROM hypotheses WHERE hypothesis_id = %s", (hypothesis_id,))
-        conn.commit()
-        cur.close()
-        conn.close()
-        return {"status": "deleted", "hypothesis_id": hypothesis_id}
+        with _conn() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM hypotheses WHERE hypothesis_id = %s", (hypothesis_id,))
+            conn.commit()
+            cur.close()
+            return {"status": "deleted", "hypothesis_id": hypothesis_id}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to delete hypothesis: {e}")
 
@@ -2294,19 +2283,18 @@ def delete_hypothesis(hypothesis_id: str):
 def attach_hypothesis_evidence(hypothesis_id: str, body: HypothesisEvidenceAttach):
     """Attach evidence (chart, test result, etc.) to a hypothesis."""
     try:
-        conn = _conn()
-        cur = conn.cursor()
-        cur.execute("""
-            INSERT INTO hypothesis_evidence
-                (hypothesis_id, evidence_type, tier, series_id, label, data)
-            VALUES (%s, %s, %s, %s, %s, %s)
-            RETURNING id
-        """, (hypothesis_id, body.evidence_type, body.tier, body.series_id, body.label, json.dumps(body.data)))
-        row = cur.fetchone()
-        conn.commit()
-        cur.close()
-        conn.close()
-        return {"evidence_id": row[0]}
+        with _conn() as conn:
+            cur = conn.cursor()
+            cur.execute("""
+                INSERT INTO hypothesis_evidence
+                    (hypothesis_id, evidence_type, tier, series_id, label, data)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING id
+            """, (hypothesis_id, body.evidence_type, body.tier, body.series_id, body.label, json.dumps(body.data)))
+            row = cur.fetchone()
+            conn.commit()
+            cur.close()
+            return {"evidence_id": row[0]}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to attach evidence: {e}")
 
@@ -2315,14 +2303,13 @@ def attach_hypothesis_evidence(hypothesis_id: str, body: HypothesisEvidenceAttac
 def detach_hypothesis_evidence(hypothesis_id: str, evidence_id: int):
     """Remove an evidence attachment from a hypothesis."""
     try:
-        conn = _conn()
-        cur = conn.cursor()
-        cur.execute("DELETE FROM hypothesis_evidence WHERE id = %s AND hypothesis_id = %s",
-                    (evidence_id, hypothesis_id))
-        conn.commit()
-        cur.close()
-        conn.close()
-        return {"status": "deleted", "evidence_id": evidence_id}
+        with _conn() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM hypothesis_evidence WHERE id = %s AND hypothesis_id = %s",
+                        (evidence_id, hypothesis_id))
+            conn.commit()
+            cur.close()
+            return {"status": "deleted", "evidence_id": evidence_id}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to detach evidence: {e}")
 
@@ -2331,48 +2318,47 @@ def detach_hypothesis_evidence(hypothesis_id: str, evidence_id: int):
 def log_hypothesis_test(hypothesis_id: str, body: HypothesisTestLogCreate):
     """Log a statistical test result with multiple testing correction."""
     try:
-        conn = _conn()
-        cur = conn.cursor()
+        with _conn() as conn:
+            cur = conn.cursor()
 
-        # Count total tests in this hypothesis's family
-        cur.execute("SELECT COUNT(*) FROM hypothesis_test_log WHERE hypothesis_id = %s", (hypothesis_id,))
-        prior_count = cur.fetchone()[0]
-        total_in_family = max(prior_count + 1, body.tests_in_family)
+            # Count total tests in this hypothesis's family
+            cur.execute("SELECT COUNT(*) FROM hypothesis_test_log WHERE hypothesis_id = %s", (hypothesis_id,))
+            prior_count = cur.fetchone()[0]
+            total_in_family = max(prior_count + 1, body.tests_in_family)
 
-        # Compute Bonferroni correction
-        bonf_p = min(body.raw_p_value * total_in_family, 1.0)
+            # Compute Bonferroni correction
+            bonf_p = min(body.raw_p_value * total_in_family, 1.0)
 
-        # Compute Benjamini-Hochberg FDR (simplified: rank = total_in_family)
-        bh_p = min(body.raw_p_value * total_in_family / 1.0, 1.0)
+            # Compute Benjamini-Hochberg FDR (simplified: rank = total_in_family)
+            bh_p = min(body.raw_p_value * total_in_family / 1.0, 1.0)
 
-        cur.execute("""
-            INSERT INTO hypothesis_test_log
-                (hypothesis_id, test_type, raw_p_value, bonferroni_p, bh_corrected_p,
-                 tests_in_family, significant_raw, significant_bonf, significant_bh, test_detail)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING id
-        """, (
-            hypothesis_id, body.test_type, body.raw_p_value, bonf_p, bh_p,
-            total_in_family,
-            body.raw_p_value < 0.05,
-            bonf_p < 0.05,
-            bh_p < 0.05,
-            json.dumps(body.test_detail) if body.test_detail else None,
-        ))
-        row = cur.fetchone()
-        conn.commit()
-        cur.close()
-        conn.close()
-        return {
-            "test_log_id": row[0],
-            "raw_p_value": body.raw_p_value,
-            "bonferroni_p": round(bonf_p, 6),
-            "bh_corrected_p": round(bh_p, 6),
-            "significant_raw": body.raw_p_value < 0.05,
-            "significant_bonf": bonf_p < 0.05,
-            "significant_bh": bh_p < 0.05,
-            "tests_in_family": total_in_family,
-        }
+            cur.execute("""
+                INSERT INTO hypothesis_test_log
+                    (hypothesis_id, test_type, raw_p_value, bonferroni_p, bh_corrected_p,
+                     tests_in_family, significant_raw, significant_bonf, significant_bh, test_detail)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
+            """, (
+                hypothesis_id, body.test_type, body.raw_p_value, bonf_p, bh_p,
+                total_in_family,
+                body.raw_p_value < 0.05,
+                bonf_p < 0.05,
+                bh_p < 0.05,
+                json.dumps(body.test_detail) if body.test_detail else None,
+            ))
+            row = cur.fetchone()
+            conn.commit()
+            cur.close()
+            return {
+                "test_log_id": row[0],
+                "raw_p_value": body.raw_p_value,
+                "bonferroni_p": round(bonf_p, 6),
+                "bh_corrected_p": round(bh_p, 6),
+                "significant_raw": body.raw_p_value < 0.05,
+                "significant_bonf": bonf_p < 0.05,
+                "significant_bh": bh_p < 0.05,
+                "tests_in_family": total_in_family,
+            }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to log test: {e}")
 
@@ -2381,33 +2367,32 @@ def log_hypothesis_test(hypothesis_id: str, body: HypothesisTestLogCreate):
 def deploy_hypothesis_to_backtest(hypothesis_id: str):
     """One-click deploy hypothesis to backtest engine."""
     try:
-        conn = _conn()
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-        cur.execute("SELECT * FROM hypotheses WHERE hypothesis_id = %s", (hypothesis_id,))
-        h = cur.fetchone()
-        if not h:
-            raise HTTPException(status_code=404, detail="Hypothesis not found")
+        with _conn() as conn:
+            cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            cur.execute("SELECT * FROM hypotheses WHERE hypothesis_id = %s", (hypothesis_id,))
+            h = cur.fetchone()
+            if not h:
+                raise HTTPException(status_code=404, detail="Hypothesis not found")
 
-        # Create a backtest run record
-        run_id = str(uuid.uuid4())
-        cur.execute("""
-            INSERT INTO backtest_runs (run_id, start_date, end_date, initial_capital, use_graph)
-            VALUES (%s, %s, %s, 10000.00, TRUE)
-        """, (run_id, h["test_window_start"], h["test_window_end"]))
-        conn.commit()
+            # Create a backtest run record
+            run_id = str(uuid.uuid4())
+            cur.execute("""
+                INSERT INTO backtest_runs (run_id, start_date, end_date, initial_capital, use_graph)
+                VALUES (%s, %s, %s, 10000.00, TRUE)
+            """, (run_id, h["test_window_start"], h["test_window_end"]))
+            conn.commit()
 
-        # Update hypothesis with backtest run id
-        cur.execute("""
-            UPDATE hypotheses SET backtest_run_id = %s, status = 'TESTING',
-                                  status_path = array_append(status_path, 'TESTING'),
-                                  updated_at = NOW()
-            WHERE hypothesis_id = %s
-        """, (run_id, hypothesis_id))
-        conn.commit()
+            # Update hypothesis with backtest run id
+            cur.execute("""
+                UPDATE hypotheses SET backtest_run_id = %s, status = 'TESTING',
+                                      status_path = array_append(status_path, 'TESTING'),
+                                      updated_at = NOW()
+                WHERE hypothesis_id = %s
+            """, (run_id, hypothesis_id))
+            conn.commit()
 
-        cur.close()
-        conn.close()
-        return {"status": "deployed", "backtest_run_id": run_id, "hypothesis_id": hypothesis_id}
+            cur.close()
+            return {"status": "deployed", "backtest_run_id": run_id, "hypothesis_id": hypothesis_id}
     except HTTPException:
         raise
     except Exception as e:
@@ -2418,36 +2403,35 @@ def deploy_hypothesis_to_backtest(hypothesis_id: str):
 def deploy_hypothesis_to_paper(hypothesis_id: str):
     """Deploy hypothesis as live paper-trading signal weight via Redis."""
     try:
-        conn = _conn()
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-        cur.execute("SELECT * FROM hypotheses WHERE hypothesis_id = %s", (hypothesis_id,))
-        h = cur.fetchone()
-        if not h:
-            raise HTTPException(status_code=404, detail="Hypothesis not found")
+        with _conn() as conn:
+            cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            cur.execute("SELECT * FROM hypotheses WHERE hypothesis_id = %s", (hypothesis_id,))
+            h = cur.fetchone()
+            if not h:
+                raise HTTPException(status_code=404, detail="Hypothesis not found")
 
-        # Publish weight override to Redis for C++ risk-engine
-        r = _redis()
-        payload = json.dumps({
-            "hypothesis_id": hypothesis_id,
-            "primary_series": h["primary_series"],
-            "benchmark_series": h["benchmark_series"],
-            "status": "MONITORING",
-            "timestamp": datetime.utcnow().isoformat(),
-        })
-        r.publish("graphalpha:hypothesis:weights", payload)
+            # Publish weight override to Redis for C++ risk-engine
+            r = _redis()
+            payload = json.dumps({
+                "hypothesis_id": hypothesis_id,
+                "primary_series": h["primary_series"],
+                "benchmark_series": h["benchmark_series"],
+                "status": "MONITORING",
+                "timestamp": datetime.utcnow().isoformat(),
+            })
+            r.publish("graphalpha:hypothesis:weights", payload)
 
-        # Update hypothesis status
-        cur.execute("""
-            UPDATE hypotheses SET status = 'MONITORING',
-                                  status_path = array_append(status_path, 'MONITORING'),
-                                  updated_at = NOW()
-            WHERE hypothesis_id = %s
-        """, (hypothesis_id,))
-        conn.commit()
+            # Update hypothesis status
+            cur.execute("""
+                UPDATE hypotheses SET status = 'MONITORING',
+                                      status_path = array_append(status_path, 'MONITORING'),
+                                      updated_at = NOW()
+                WHERE hypothesis_id = %s
+            """, (hypothesis_id,))
+            conn.commit()
 
-        cur.close()
-        conn.close()
-        return {"status": "deployed_to_paper", "hypothesis_id": hypothesis_id, "channel": "graphalpha:hypothesis:weights"}
+            cur.close()
+            return {"status": "deployed_to_paper", "hypothesis_id": hypothesis_id, "channel": "graphalpha:hypothesis:weights"}
     except HTTPException:
         raise
     except Exception as e:
@@ -2458,18 +2442,17 @@ def deploy_hypothesis_to_paper(hypothesis_id: str):
 def get_multiple_testing_context():
     """Return current multiple testing context: total tests run, active hypotheses count."""
     try:
-        conn = _conn()
-        cur = conn.cursor()
-        cur.execute("SELECT COUNT(*) FROM hypothesis_test_log")
-        total_tests = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(*) FROM hypotheses WHERE status IN ('TESTING', 'VALIDATED', 'MONITORING')")
-        active_hypotheses = cur.fetchone()[0]
-        cur.close()
-        conn.close()
-        return {
-            "total_tests_logged": total_tests,
-            "active_hypotheses": active_hypotheses,
-            "suggested_correction": "bonferroni" if active_hypotheses > 1 else "none",
-        }
+        with _conn() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) FROM hypothesis_test_log")
+            total_tests = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM hypotheses WHERE status IN ('TESTING', 'VALIDATED', 'MONITORING')")
+            active_hypotheses = cur.fetchone()[0]
+            cur.close()
+            return {
+                "total_tests_logged": total_tests,
+                "active_hypotheses": active_hypotheses,
+                "suggested_correction": "bonferroni" if active_hypotheses > 1 else "none",
+            }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to get testing context: {e}")

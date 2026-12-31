@@ -286,7 +286,5 @@ def test_decisions_are_hash_chained_in_postgres(db):
     run(ex.submit(intent()))
     run(ex.submit(intent(agent="llm_agent", n=1)))
     res = evidence.append("graphalpha:trading", "check", "probe", [{"x": 1}])
-    assert res["verify_ok"]
-    with db.cursor() as cur:
-        cur.execute("SELECT jsonb_array_length(value) FROM evidence_store WHERE key = 'graphalpha:trading:entries'")
-        assert cur.fetchone()[0] == 4  # accepted, filled, advisory, probe
+    assert res["seq"] == 4  # accepted, filled, advisory, probe
+    assert evidence.verify(db, "graphalpha:trading")["ok"]

@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 from common.connectors import env
 from loguru import logger
 
+from . import evidence
 from .db import dict_cursor, jsonb
 from .quant import gateway
 
@@ -70,13 +71,16 @@ def status(conn) -> Dict[str, Any]:
         alarms.append(f"archiving {archive['last_failed_wal']} fails: the disk fills until the database stops")
     elif (archive["waiting_s"] or 0) > ARCHIVE_LATE:
         alarms.append(f"the change log waits {archive['waiting_s'] / 60:.0f} minutes for its archive")
-    return {"alarms": alarms, "runs": runs, "archive": archive,
+    chains = evidence.status(conn)
+    alarms += [f"the evidence chain {c['chain']} was changed at entry {c['broken_at']}" for c in chains if c["verified"] is False]
+    return {"alarms": alarms, "runs": runs, "archive": archive, "evidence": chains,
             "copies": "one place only: a lost disk loses the backups too"}
 
 
 def check(conn) -> Dict[str, Any]:
-    """Once a cycle: judge restore tests, and say loudly what is wrong."""
+    """Once a cycle: judge restore tests, check the evidence when due, and say loudly what is wrong."""
     replay_samples(conn)
+    evidence.check_due(conn)
     s = status(conn)
     for a in s["alarms"]:
         logger.critical(f"backups: {a}")

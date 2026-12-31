@@ -1,6 +1,6 @@
 import os
 from datetime import datetime
-import psycopg2
+from common.db import reports
 from fastapi import APIRouter, HTTPException
 
 from common.connectors import BrokerUnavailable
@@ -22,13 +22,7 @@ def _normalise_nav(nav_history: list) -> list:
     out.sort(key=lambda p: p["t"])
     return out
 
-def _conn():
-    return psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "postgres"),
-        dbname=os.getenv("POSTGRES_DB", "graphalpha"),
-        user=os.getenv("POSTGRES_USER", "graphalpha"),
-        password=os.getenv("POSTGRES_PASSWORD", ""),
-    )
+_conn = reports
 
 
 @router.get("")

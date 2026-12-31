@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
-import psycopg2
+from common.db import reports
 import psycopg2.extras
 import redis
 import yfinance as yf
@@ -55,15 +55,7 @@ def _redis():
     )
 
 
-def _conn():
-    return psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "postgres"),
-        dbname=os.getenv("POSTGRES_DB", "graphalpha"),
-        user=os.getenv("POSTGRES_USER", "graphalpha"),
-        password=os.getenv("POSTGRES_PASSWORD", ""),
-        connect_timeout=5,
-        options="-c statement_timeout=10000",
-    )
+_conn = reports
 
 
 def _sanitize(obj: Any) -> Any:

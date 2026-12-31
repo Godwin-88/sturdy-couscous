@@ -102,6 +102,7 @@ class ExecutionAgent:
         """Book fills that waited for the ledger, then poll the broker for orders still open."""
         oms.book_pending(self.executor.connect)
         with self.executor.connect() as conn:
+            oms.give_up_waiting(conn)
             open_orders = oms.list_orders(conn, ["submitted", "partially_filled", "unknown"], limit=500)
         updated = 0
         for o in [o for o in open_orders if o["venue"] in PRACTICE]:

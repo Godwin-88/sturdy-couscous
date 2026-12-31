@@ -160,12 +160,6 @@ async def confirm(req: ConfirmRequest):
     if result.status == "error":  # gate rejection or broker error: nothing to audit as a fill
         raise HTTPException(status_code=getattr(result, "http_status", 502) or 502,
                             detail=str((result.raw or {}).get("error", "crypto order failed")))
-    import psycopg2
-    conn = psycopg2.connect(host=os.getenv("POSTGRES_HOST", "postgres"),
-                            dbname=os.getenv("POSTGRES_DB", "graphalpha"),
-                            user=os.getenv("POSTGRES_USER", "graphalpha"),
-                            password=os.getenv("POSTGRES_PASSWORD", ""))
-
     raw_id = str(result.order_id or "")
     if raw_id and raw_id != "error":
         try:
@@ -175,7 +169,9 @@ async def confirm(req: ConfirmRequest):
             order_id = str(uuid.uuid4())
     else:
         order_id = str(uuid.uuid4())
-    try:
+    from common.db import connect
+
+    with connect() as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO order_audit
@@ -184,9 +180,6 @@ async def confirm(req: ConfirmRequest):
             """, (order_id, "crypto_signal", req.pair.upper(), req.side,
                   req.qty, float(result.filled_avg_price or 0) or req.limit_price or 0,
                   0.0, "simulated" if result.status == "simulated" else "paper", "alpaca", datetime.utcnow()))
-        conn.commit()
-    finally:
-        conn.close()
     return {
         "order_id": order_id, "status": result.status,
         "mode": "simulated" if result.status == "simulated" else "paper",

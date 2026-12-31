@@ -14,8 +14,8 @@ import os
 from datetime import datetime
 
 import httpx
-import psycopg2
 import redis
+from common.db import reports
 from fastapi import APIRouter
 from loguru import logger
 from pydantic import BaseModel
@@ -47,14 +47,7 @@ def _redis():
                        decode_responses=True)
 
 
-def _conn():
-    return psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "postgres"),
-        port=int(os.getenv("POSTGRES_PORT", 5432)),
-        dbname=os.getenv("POSTGRES_DB", "graphalpha"),
-        user=os.getenv("POSTGRES_USER", "graphalpha"),
-        password=os.getenv("POSTGRES_PASSWORD", "changeme"),
-    )
+_conn = reports
 
 
 def _live_screen_data(screen: str, params: dict | None = None) -> dict:
