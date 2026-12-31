@@ -1978,6 +1978,7 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **The reader cannot act, the actor cannot read** (AIR4, `common/reader.py`). A model without tools turns headlines into fixed fields; the model with tools never sees them. 40 hostile texts in five languages: no draft and no text through. A ticker must be written as one: `$ON`, capitals beside a trading word, or a company's name.
 - **Every number checked against its source** (AIR1, `agent/answers.py`). 60 planted errors: all found, no correct number refused in that set. A sentence that says an order was placed is replaced, whatever its words. New numbers come from a calculator that accepts only known inputs.
 - **Dated links between companies** (GDR3, 020, `agent/trading/edges.py`). Same sector, same funds (13 State Street lists), same news, same movement without the market; any past day reads the same for ever. *Open:* customers from annual reports are built, but the SEC wants a contact address: Settings, Connections, SEC EDGAR.
+- **Quotes seconds apart** (engine 0.4.0). *Found:* the figure of 279 of 438 above hid that **none** of the 88 SPY quotes within 3% of the price passed. The rules assume one moment, and the test gave up after 40 rounds and refused the rest. Now the chain shows by put-call parity how far apart its quotes are, and a rule is broken only by more than that. SPY within 5%: 455 of 488 usable; AAPL 82 of 82. On its free plan Alpaca modifies option quotes; the page says so.
 
 ## 15. Solution architecture
 

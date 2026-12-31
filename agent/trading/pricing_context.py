@@ -36,6 +36,9 @@ SPECIAL = 3.0            # a dividend this many times the usual one is not repea
 LOWEST_VOL = 0.01        # an option without time value moves with the stock: priced at the lowest volatility
 BESIDE = 0.10            # neighbouring strikes within this distance test the quote of an order
 STALE = 60.0             # seconds between the stock's quote and now
+# Seconds between the quotes of one chain when it has too few strikes to show it. Alpaca's free feed also changes the
+# quotes ("quotes are modified"), so with enough strikes the engine measures how far apart they are.
+LAG_S = 2.0
 
 _curve: Dict[str, Any] = {"asked": 0.0, "day": None, "points": []}
 
@@ -193,7 +196,7 @@ def check(underlying: str, bid: float, ask: float, rows: Sequence[Row], now: flo
         return _nothing(opts, str(exc))
     expiries = [{k: v for k, v in e.items() if k != "american"} for e in by_day.values()]
     try:
-        out = options.check_chain({"spot": spot, "spot_slack": max(ask - bid, 0.0) / 2, "american": True, "expiries": expiries})
+        out = options.check_chain({"spot": spot, "spot_slack": max(ask - bid, 0.0) / 2, "lag_s": LAG_S, "american": True, "expiries": expiries})
     except ValueError as exc:
         return _nothing(opts, str(exc))
     for o, _ in opts:

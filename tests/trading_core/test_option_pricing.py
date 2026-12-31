@@ -169,6 +169,23 @@ def test_a_new_order_is_tested_against_the_strikes_beside_it():
     assert "could not be tested" in pc.price(book, NOW, [CALL], fails)[CALL].problem
 
 
+def test_quotes_taken_seconds_apart_do_not_condemn_the_strikes_near_the_money():
+    """31 December 2026: all 88 SPY quotes within 3% of the price were refused, for being seconds apart. Strikes a dollar
+    apart, five cents wide, each with the stock up to 15 cents elsewhere, as measured on that chain."""
+    import random
+    g = random.Random(7)
+    rows = []
+    for k in range(480, 521):
+        for right in "CP":
+            sym = f"SPY261218{right}{k * 1000:08d}"
+            q = model(sym, spot=500 + g.uniform(-0.15, 0.15), width=0.05)
+            rows.append(pc.Row(sym, q.bid, q.ask))
+    out = pc.check("SPY", 499.99, 500.01, rows, NOW, [])
+    assert [s for s, x in out.items() if x["problem"]] == []
+    wrong = [r._replace(bid=r.bid + 2, ask=r.ask + 2) if r.symbol == "SPY261218C00500000" else r for r in rows]
+    assert [s for s, x in pc.check("SPY", 499.99, 500.01, wrong, NOW, []).items() if x["problem"]] == ["SPY261218C00500000"]
+
+
 # ── the gate and the screens ─────────────────────────────────────────────────
 _n = iter(range(10_000))
 
