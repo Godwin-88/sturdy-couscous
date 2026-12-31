@@ -60,6 +60,17 @@ class AlpacaOrderResult:
     http_status: int = 502  # hint to the route layer (502 transient, 403 account-level, 400 validation)
 
 
+def unclear(exc: Exception) -> bool:
+    """True when the order may have reached Alpaca although no answer came: a lost connection, a
+    time-out or a fault on their side. Then we ask by client_order_id; "not sent" would be a guess."""
+    import requests
+
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status >= 500
+    return isinstance(exc, requests.RequestException) or not isinstance(exc, ValueError)  # ValueError: refused here, before sending
+
+
 class AlpacaClient:
     def __init__(self):
         self.key_id = self.secret_key = ""
@@ -191,20 +202,20 @@ class AlpacaClient:
                 )
             order = self.client.submit_order(req)
             return AlpacaOrderResult(
-                order_id=order.id or "",
+                order_id=str(order.id or ""),   # alpaca-py gives a UUID, which the database does not take
                 symbol=order.symbol or symbol,
                 side=side,
                 qty=float(order.qty or qty),
                 filled_qty=float(order.filled_qty or 0),
                 filled_avg_price=float(order.filled_avg_price or 0),
                 status=order.status.value if order.status else "unknown",
-                raw=order.model_dump() if hasattr(order, "model_dump") else {},
+                raw=order.model_dump(mode="json") if hasattr(order, "model_dump") else {},
             )
         except Exception as e:
             logger.error(f"Alpaca order failed for {symbol}: {e}")
             return AlpacaOrderResult(
                 order_id="error", symbol=symbol, side=side, qty=qty,
-                filled_qty=0, filled_avg_price=0.0, status="error", raw={"error": str(e)}
+                filled_qty=0, filled_avg_price=0.0, status="error", raw={"error": str(e), "unclear": unclear(e)}
             )
 
     async def _submit_crypto(self, symbol: str, side: str, qty: float,
@@ -250,14 +261,14 @@ class AlpacaClient:
                 )
             order = self.client.submit_order(req)
             return AlpacaOrderResult(
-                order_id=order.id or "",
+                order_id=str(order.id or ""),   # alpaca-py gives a UUID, which the database does not take
                 symbol=sym,
                 side=side,
                 qty=float(order.qty or qty),
                 filled_qty=float(order.filled_qty or 0),
                 filled_avg_price=float(order.filled_avg_price or 0),
                 status=order.status.value if order.status else "unknown",
-                raw=order.model_dump() if hasattr(order, "model_dump") else {},
+                raw=order.model_dump(mode="json") if hasattr(order, "model_dump") else {},
                 http_status=200,
             )
         except Exception as e:
@@ -265,7 +276,7 @@ class AlpacaClient:
             return AlpacaOrderResult(
                 order_id="error", symbol=sym, side=side, qty=qty,
                 filled_qty=0, filled_avg_price=0.0, status="error",
-                raw={"error": str(e)}, http_status=502,
+                raw={"error": str(e), "unclear": unclear(e)}, http_status=502,
             )
 
     def search_crypto_assets(self, query: str = "") -> list[dict]:
@@ -588,14 +599,14 @@ class AlpacaClient:
                         )
             order = self.client.submit_order(req)
             return AlpacaOrderResult(
-                order_id=order.id or "",
+                order_id=str(order.id or ""),   # alpaca-py gives a UUID, which the database does not take
                 symbol=contract_symbol,
                 side=side,
                 qty=float(getattr(order, "qty", qty) or qty),
                 filled_qty=float(getattr(order, "filled_qty", 0) or 0),
                 filled_avg_price=float(getattr(order, "filled_avg_price", 0) or 0),
                 status=order.status.value if getattr(order, "status", None) else "unknown",
-                raw=order.model_dump() if hasattr(order, "model_dump") else {},
+                raw=order.model_dump(mode="json") if hasattr(order, "model_dump") else {},
             )
         except Exception as e:
             logger.error(f"Alpaca option order failed for {contract_symbol}: {e}")
@@ -613,7 +624,7 @@ class AlpacaClient:
             return AlpacaOrderResult(
                 order_id="error", symbol=contract_symbol, side=side, qty=qty,
                 filled_qty=0, filled_avg_price=0.0, status="error",
-                raw={"error": err_text}, http_status=http_status,
+                raw={"error": err_text, "unclear": unclear(e)}, http_status=http_status,
             )
 
 

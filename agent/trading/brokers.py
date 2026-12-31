@@ -91,6 +91,8 @@ class AlpacaBroker:
             # A duplicate client_order_id means the first submit reached Alpaca.
             if "client_order_id" in err and "unique" in err.lower():
                 return BrokerResult("unknown", reason="duplicate client_order_id at broker", raw=res.raw)
+            if res.raw.get("unclear"):  # the next sync asks Alpaca whether it has the order
+                return BrokerResult("unknown", reason=f"no clear answer from Alpaca: {err}", raw=res.raw)
             return BrokerResult("submit_failed", reason=err or "broker error", raw=res.raw)
         state = _ALPACA_STATES.get(res.status, "submitted")
         return BrokerResult(state, broker_order_id=res.order_id or None, filled_qty=float(res.filled_qty or 0),

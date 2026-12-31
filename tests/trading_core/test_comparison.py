@@ -235,3 +235,39 @@ def test_a_fill_at_alpaca_reaches_the_ledger(db):
     with db.cursor() as cur:
         cur.execute("SELECT o.state, p.quantity::float8 FROM orders o JOIN positions p ON p.ticker = o.symbol")
         assert cur.fetchall() == [("filled", 2.0)]
+
+
+def on_its_way(db, side, qty, filled=0, coid="w1"):
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO orders (client_order_id, agent_name, venue, symbol, asset_class, side, quantity, filled_qty, state) "
+                    "VALUES (%s, 'manual', 'alpaca', 'SPY', 'equity', %s, %s, %s, 'submitted')", (coid, side, qty, filled))
+    db.commit()
+
+
+def compare_at(db, held, now):
+    return reconcile.run(db, [{"symbol": "SPY", "qty": held}] if held else [], venue="alpaca", now=now)
+
+
+def test_a_sale_being_filled_does_not_stop_trading_and_a_lasting_difference_does(db):
+    """The first paper sale tripped the kill switch: the broker had filled it, the ledger had not booked it yet."""
+    hold(db, 1)
+    on_its_way(db, "sell", 1)
+    r = compare_at(db, 0, NOW)
+    assert r["state"] == "unknown" and "SPY are still being filled" in r["reason"] and not controls.get_kill_switch(db).on
+    assert compare_at(db, 0, NOW + 299)["state"] == "unknown"
+    assert compare_at(db, 0, NOW + 301)["state"] == "break" and controls.get_kill_switch(db).on
+
+
+@pytest.mark.parametrize("side,qty,held", [("sell", 1, 1), ("sell", 5, 11), ("buy", 5, 9), ("buy", 5, 16)])
+def test_an_open_order_excuses_only_what_it_can_fill(db, side, qty, held):
+    """10 in the ledger: too much, too little, or the wrong way round is a break at once."""
+    hold(db, 10)
+    on_its_way(db, side, qty)
+    assert compare_at(db, held, NOW)["state"] == "break" and controls.get_kill_switch(db).on
+
+
+def test_a_partly_filled_order_excuses_only_the_rest(db):
+    hold(db, 10)
+    on_its_way(db, "buy", 5, filled=3)
+    assert compare_at(db, 12, NOW)["state"] == "unknown"
+    assert compare_at(db, 13, NOW + 1)["state"] == "break"

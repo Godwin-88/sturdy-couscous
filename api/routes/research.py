@@ -2180,6 +2180,26 @@ def list_hypotheses(status_filter: Optional[str] = Query(None)):
         raise HTTPException(status_code=500, detail=f"Failed to list hypotheses: {e}")
 
 
+@router.get("/hypothesis/multiple-testing-correction")
+def get_multiple_testing_context():
+    """Return current multiple testing context: total tests run, active hypotheses count."""
+    try:
+        with _conn() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) FROM hypothesis_test_log")
+            total_tests = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM hypotheses WHERE status IN ('TESTING', 'VALIDATED', 'MONITORING')")
+            active_hypotheses = cur.fetchone()[0]
+            cur.close()
+            return {
+                "total_tests_logged": total_tests,
+                "active_hypotheses": active_hypotheses,
+                "suggested_correction": "bonferroni" if active_hypotheses > 1 else "none",
+            }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to get testing context: {e}")
+
+
 @router.get("/hypothesis/{hypothesis_id}")
 def get_hypothesis(hypothesis_id: str):
     """Get a single hypothesis with its evidence and test log."""
@@ -2436,23 +2456,3 @@ def deploy_hypothesis_to_paper(hypothesis_id: str):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to deploy to paper: {e}")
-
-
-@router.get("/hypothesis/multiple-testing-correction")
-def get_multiple_testing_context():
-    """Return current multiple testing context: total tests run, active hypotheses count."""
-    try:
-        with _conn() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT COUNT(*) FROM hypothesis_test_log")
-            total_tests = cur.fetchone()[0]
-            cur.execute("SELECT COUNT(*) FROM hypotheses WHERE status IN ('TESTING', 'VALIDATED', 'MONITORING')")
-            active_hypotheses = cur.fetchone()[0]
-            cur.close()
-            return {
-                "total_tests_logged": total_tests,
-                "active_hypotheses": active_hypotheses,
-                "suggested_correction": "bonferroni" if active_hypotheses > 1 else "none",
-            }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to get testing context: {e}")
