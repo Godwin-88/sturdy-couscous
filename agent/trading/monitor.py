@@ -9,7 +9,8 @@ the book recovers a little, until a person has looked and turned it off.
 Strategy breaker. For every source trading on paper or live, a one-sided
 t-test of its net track record (sign·return − cost) against zero edge, with a
 Bonferroni correction across the m strategies monitored: trips when
-z ≤ −Φ⁻¹(1 − α/m). A trip demotes the strategy to shadow (it keeps being
+z ≤ −Φ⁻¹(1 − α/m). Option sellers and records with rare large losses are judged by
+the probabilistic Sharpe ratio with one imagined loss instead (TFR4). A trip demotes the strategy to shadow (it keeps being
 scored, it stops trading); the decision is stored and replays.
 
 The false-alarm rate per cycle is at most α across all strategies
@@ -24,7 +25,7 @@ from typing import Any, Dict, Optional
 
 from loguru import logger
 
-from . import controls, gate
+from . import controls, expiry, gate
 from .quant import gateway
 
 ALPHA = float(os.getenv("STRATEGY_BREAKER_ALPHA", "0.01"))
@@ -59,9 +60,9 @@ def strategies(conn, who: str = "breaker") -> Dict[str, Any]:
     out: Dict[str, Any] = {"monitored": len(trading), "tripped": []}
     for s in trading:
         req = {"returns": store.track_record(conn, s),
-               "params": {"alpha": ALPHA, "n_strategies": m, "min_obs": MIN_OBS, "expected_edge": 0.0}}
-        d = gateway.strategy_breaker(req["returns"], alpha=ALPHA, n_strategies=m, min_obs=MIN_OBS,
-                                     expected_edge=0.0)
+               "params": {"alpha": ALPHA, "n_strategies": m, "min_obs": MIN_OBS, "expected_edge": 0.0,
+                          "rules": 2, "sells_options": s in store.config.OPTION_SELLERS}}
+        d = gateway.strategy_breaker(req["returns"], **req["params"])
         if d["trip"]:
             res = promotion.demote_by_breaker(conn, s, req, d, who)
             out["tripped"].append({"strategy": s, "reason": d["reason"], "decision_id": res["decision_id"]})
@@ -70,5 +71,11 @@ def strategies(conn, who: str = "breaker") -> Dict[str, Any]:
 
 
 def run(conn) -> Dict[str, Any]:
-    """Both breakers. A failure is reported, never swallowed: the cycle logs it."""
-    return {"portfolio": portfolio(conn), "strategies": strategies(conn)}
+    """Both breakers, then the options in their last week. A breaker that fails is reported by the cycle."""
+    out = {"portfolio": portfolio(conn), "strategies": strategies(conn)}
+    try:
+        out["expiry"] = expiry.report(conn)
+    except Exception as exc:  # advice only: it must not undo the breakers above
+        logger.exception(f"expiry report failed: {exc}")
+        out["expiry"] = {"error": str(exc)}
+    return out

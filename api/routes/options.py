@@ -256,6 +256,37 @@ async def post_hedge_rebalance(underlying: str = "SPY", confirm: bool = False):
     except Exception as e:
         logger.warning(f"hedge rebalance failed: {e}")
         raise HTTPException(status_code=502, detail=f"hedge rebalance failed: {e}")
+async def _worst_case(symbol: str, req, mids: dict[str, float]) -> dict:
+    """Largest loss of the order at expiry from its payoff. An unlimited loss is said to be
+    so and shown at a doubled price; a price that is missing gives no figure."""
+    from agent.option_signal import MULT, payoff
+    from agent.option_utils import parse_contract_symbol
+
+    legs = req.legs or [{"symbol": symbol, "side": req.side, "qty": req.qty}]
+    built, roots, expiries = [], set(), set()
+    for l in legs:
+        sym = str(l.get("symbol", "")).upper()
+        if not mids.get(sym):
+            return {"note": f"no price for {sym}: worst case unknown"}
+        root, expiry, right, strike = parse_contract_symbol(sym)
+        roots.add(root)
+        expiries.add(str(expiry)[:10])
+        built.append({"strike": strike, "contract_type": "call" if str(right).upper().startswith("C") else "put",
+                      "side": str(l.get("side", "buy")).lower(), "contracts": int(l.get("qty") or req.qty),
+                      "mid": mids[sym]})
+    if len(roots) != 1 or len(expiries) != 1:
+        return {"note": "legs with different expiries or underlyings: worst case unknown"}
+    spot = await hedge_agent.spot(roots.pop())
+    try:
+        b = payoff("", built, spot, expiries.pop())
+    except ValueError as exc:
+        return {"note": f"worst case unknown: {exc}"}
+    return {"est_max_loss_usd": round(b["max_loss"] if b["max_loss"] is not None else b["stress_loss"], 2),
+            "loss_unlimited": b["max_loss"] is None,
+            "est_max_profit_usd": round(b["max_profit"], 2) if b["max_profit"] is not None else None,
+            "break_evens": [round(x, 2) for x in b["break_evens"]], "contract_multiplier": MULT}
+
+
 @router.post("/place")
 async def place_option_order(req: "PlaceOptionOrderRequest"):
     """Place a manual option order on the Alpaca paper account and record an audit row.
@@ -321,14 +352,12 @@ async def place_option_order(req: "PlaceOptionOrderRequest"):
                 if snap:
                     mids[csym] = round(((snap.get("bid") or 0) + (snap.get("ask") or 0)) / 2.0, 4)
             net = 0.0
-            long_debits = 0.0
             if req.legs:
                 for l in req.legs:
                     mid = mids.get(str(l.get("symbol", "")).upper(), 0.0)
                     notional = mid * 100 * int(l.get("qty") or req.qty)
                     if str(l.get("side", "buy")).lower() == "buy":
                         net -= notional
-                        long_debits += notional
                     else:
                         net += notional
             else:
@@ -336,11 +365,10 @@ async def place_option_order(req: "PlaceOptionOrderRequest"):
                 notional = mid * 100 * req.qty
                 if req.side.lower() == "buy":
                     net -= notional
-                    long_debits += notional
                 else:
                     net += notional
             risk["est_net_debit_usd"] = round(net, 2)
-            risk["est_max_loss_usd"] = round(max(long_debits, -net, 0.0), 2)
+            risk.update(await _worst_case(symbol, req, mids))
             risk["ref_mid"] = mids
             try:
                 acct = await alpaca.get_account()

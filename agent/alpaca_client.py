@@ -152,6 +152,14 @@ class AlpacaClient:
                      for l in (getattr(o, "legs", None) or [])],
         }
 
+    async def cancel_by_client_id(self, client_order_id: str) -> None:
+        """Ask Alpaca to cancel an order; one that just finished is not an error."""
+        o = self.client.get_order_by_client_id(client_order_id)
+        try:
+            self.client.cancel_order_by_id(o.id)
+        except Exception as e:
+            logger.info(f"cancel {client_order_id}: {e}")
+
     async def _submit_equity(self, symbol: str, side: str, qty: float,
                              order_type: str = "market", limit_price: float | None = None,
                              client_order_id: str | None = None) -> AlpacaOrderResult:

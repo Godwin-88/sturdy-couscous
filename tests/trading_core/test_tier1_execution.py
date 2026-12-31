@@ -1,6 +1,7 @@
 """Tier-1 execution paths on Postgres: DreamDEX through the gate, spreads as one
 package with booked legs, adopting broker positions and settling expiries."""
 
+from datetime import date, timedelta
 import asyncio
 
 import pytest
@@ -134,7 +135,9 @@ def test_dreamdex_api_route_cannot_bypass_the_gate(db, monkeypatch):
 
 # ── T1.2 spreads: one package decision, booked legs ──────────────────────────
 
-CALL_LO, CALL_HI = "AAPL261218C00200000", "AAPL261218C00210000"
+# A date well ahead of today: a fixed one expires, and the gate then rightly refuses it.
+_EXPIRY = f"{date.today() + timedelta(days=45):%y%m%d}"
+CALL_LO, CALL_HI = f"AAPL{_EXPIRY}C00200000", f"AAPL{_EXPIRY}C00210000"
 
 
 class SpreadAlpaca(ac.AlpacaClient):

@@ -371,3 +371,5 @@ CREATE TABLE IF NOT EXISTS user_risk_prefs (
 \ir migrations/002_trading_core.sql
 \ir migrations/003_agency.sql
 \ir migrations/004_tier1.sql
+\ir migrations/005_evidence_once.sql
+\ir migrations/006_owner_settings.sql

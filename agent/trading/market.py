@@ -1,0 +1,236 @@
+"""What the gate finds out about the market by itself (plan HR1, TDR5, TDR7).
+
+No caller passes history in, so none can forget it. For every underlying in the order
+and the book: adjusted daily closes on NYSE sessions, joined by date, up to 500 of them.
+
+- at least `min_history` returns: used as they are;
+- a short but usable history: the engine simulates the name on a stand-in's returns
+  (its sector fund, else SPY) and charges the worse of two cases;
+- missing, unusable or over 3 sessions old: named in `no_history`, which refuses new risk.
+
+The order's own symbols also get their 20-session median volume, open interest and
+sessions to expiry; whatever is missing counts as zero or unknown, so it refuses.
+Only finished sessions are used, so one download serves the whole day.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+from datetime import date, datetime, timezone
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+
+import pandas as pd
+from loguru import logger
+
+from ._compat import agent_module
+from .quant import gateway
+
+RULES = 2  # version of the gate's rules, stored in every request
+WINDOW = 500
+MAX_STALE = 3
+VOLUME_DAYS = 20
+MARKET = "SPY"
+SECTOR_FUND = {
+    "Technology": "XLK", "Financials": "XLF", "Financial Services": "XLF", "Energy": "XLE", "Healthcare": "XLV",
+    "Health Care": "XLV", "Industrials": "XLI", "Consumer Discretionary": "XLY", "Consumer Cyclical": "XLY",
+    "Consumer Staples": "XLP", "Consumer Defensive": "XLP", "Utilities": "XLU", "Materials": "XLB",
+    "Basic Materials": "XLB", "Real Estate": "XLRE", "Communication Services": "XLC",
+}
+
+_bars: Dict[Tuple[str, date], pd.DataFrame] = {}
+_interest: Dict[Tuple[str, date], float] = {}
+
+
+def _sessions():
+    return agent_module("agency.sessions")
+
+
+def last_session(now: float) -> date:
+    """The latest session whose closing prices are final."""
+    s = _sessions()
+    t = datetime.fromtimestamp(now, tz=timezone.utc)
+    d = t.astimezone(s.NEW_YORK).date()
+    return d if s.is_session(d) and t >= s.settled_at(d) else s.add(d, -1)
+
+
+def today(now: float) -> date:
+    return datetime.fromtimestamp(now, tz=timezone.utc).astimezone(_sessions().NEW_YORK).date()
+
+
+def sessions_until(expiry: date, now: float) -> int:
+    s = _sessions()
+    return s.number(expiry) - s.number(today(now))
+
+
+def fetch_bars(symbols: Mapping[str, str], start: date, end: date) -> Dict[str, pd.DataFrame]:
+    """Adjusted daily bars (Close, Volume in units) by date. Missing symbols are left out."""
+    provider = agent_module("alpaca_data").provider
+    out: Dict[str, pd.DataFrame] = {}
+    stocks = [s for s, c in symbols.items() if c != "crypto"]
+    if stocks and provider.is_enabled():
+        from alpaca.data.enums import Adjustment, DataFeed
+        from alpaca.data.requests import StockBarsRequest
+        from alpaca.data.timeframe import TimeFrame
+
+        # The free feed sees one exchange, a few percent of all volume; the full tape is
+        # free for finished days, so it is asked first.
+        for feed in (DataFeed.SIP, None):
+            try:
+                resp = provider.stock_client.get_stock_bars(StockBarsRequest(
+                    symbol_or_symbols=stocks, timeframe=TimeFrame.Day, adjustment=Adjustment.ALL, feed=feed,
+                    start=datetime.combine(start, datetime.min.time()),
+                    end=datetime.combine(end, datetime.max.time())))
+                for s in stocks:
+                    f = provider._barset_to_frame(resp, s)
+                    if f is not None and not f.empty:
+                        out[s] = f
+                break
+            except Exception as exc:
+                logger.warning(f"adjusted bars ({feed or 'default feed'}) failed: {exc}")
+    for s, c in symbols.items():
+        if s in out:
+            continue
+        if c == "crypto" and provider.is_enabled():
+            f = provider._fetch_alpaca_range(s, start.isoformat(), end.isoformat())
+        else:
+            f = provider._fetch_yfinance_range(s.replace("/", "-"), start.isoformat(),
+                                               (pd.Timestamp(end) + pd.Timedelta(days=1)).date().isoformat())
+            if c == "crypto" and f is not None and not f.empty and "Volume" in f:
+                f = f.assign(Volume=f["Volume"] / f["Close"])  # Yahoo quotes crypto volume in dollars
+        if f is not None and not f.empty:
+            out[s] = f
+    return out
+
+
+def fetch_open_interest(symbol: str) -> Optional[float]:
+    provider = agent_module("options_market").options_provider
+    if not provider.is_configured():
+        return None
+    oi = getattr(provider.trading_client.get_option_contract(symbol), "open_interest", None)
+    return float(oi) if oi is not None else None
+
+
+def bars(symbols: Mapping[str, str], now: float) -> Dict[str, pd.DataFrame]:
+    """Bars on finished sessions, by date; a download that failed is tried again next time."""
+    s, end = _sessions(), last_session(now)
+    want = {k: c for k, c in symbols.items() if (k, end) not in _bars}
+    if want:
+        for k in [k for k in _bars if k[1] != end]:
+            del _bars[k]
+        for k, f in fetch_bars(want, s.add(end, -(WINDOW + 1)), end).items():
+            f = f.copy()
+            f.index = [pd.Timestamp(t).date() for t in f.index]
+            f = f[[d <= end and s.is_session(d) for d in f.index]]
+            if len(f):
+                _bars[(k, end)] = f[~f.index.duplicated(keep="last")].sort_index()
+    return {k: _bars[(k, end)] for k in symbols if (k, end) in _bars}
+
+
+def _judge(f: Optional[pd.DataFrame], end: date) -> Optional[str]:
+    """Why this history cannot be used, or None."""
+    if f is None or f.empty:
+        return "no price history"
+    bad = [d for d, x in f["Close"].items() if not (math.isfinite(x) and x > 0)]
+    if bad:
+        return f"unusable price on {bad[-1]}"
+    s = _sessions()
+    old = s.number(end) - s.number(f.index[-1])
+    return f"last price is {old} sessions old" if old > MAX_STALE else None
+
+
+def histories(names: Mapping[str, str], sectors: Mapping[str, Optional[str]], now: float,
+              min_history: int) -> Tuple[Dict[str, List[float]], Dict[str, List[float]], Dict[str, str]]:
+    """(returns by name on common dates, stand-in returns by name, reasons for the rest)."""
+    if not names:
+        return {}, {}, {}
+    end = last_session(now)
+    funds = {u: SECTOR_FUND.get(sectors.get(u) or "", MARKET) for u in names}
+    frames = bars({**{f: "equity" for f in [*funds.values(), MARKET]}, **names}, now)
+    why = {k: r for k in {*names, *funds.values(), MARKET} if (r := _judge(frames.get(k), end))}
+    full = {k: frames[k]["Close"] for k in frames if k not in why and len(frames[k]) > min_history}
+    keep = [u for u in names if u in full]
+    short = [u for u in names if u not in full and u not in why]
+
+    def common(ks: Iterable[str]) -> List[date]:
+        sets = [set(full[k].index) for k in ks]
+        return sorted(set.intersection(*sets)) if sets else []
+
+    while True:
+        stand_in = {u: next((f for f in (funds[u], MARKET) if f in full), None) for u in short}
+        days = common([*keep, *{f for f in stand_in.values() if f}])
+        if len(days) > min_history or not keep:
+            break
+        # Dates that do not overlap: the shortest record is simulated on a stand-in instead.
+        worst = min(keep, key=lambda k: (len(full[k]), k))
+        keep.remove(worst)
+        short.append(worst)
+
+    def rets(k: str) -> List[float]:
+        return [float(x) for x in full[k].loc[days].pct_change().iloc[1:]]
+
+    reasons = {u: why[u] for u in names if u in why}
+    proxies = {}
+    for u, f in stand_in.items():
+        if f is None or len(days) <= min_history:
+            reasons[u] = "short history and no stand-in"
+        else:
+            proxies[u] = rets(f)
+    return {u: rets(u) for u in keep}, proxies, reasons
+
+
+def daily_vol(symbol: str, now: float, asset_class: str = "equity") -> Optional[float]:
+    """Standard deviation of the last 60 daily returns."""
+    f = bars({symbol: asset_class}, now).get(symbol)
+    if _judge(f, last_session(now)) or len(f) < 21:
+        return None
+    sd = float(f["Close"].pct_change().dropna().iloc[-60:].std())
+    return sd if math.isfinite(sd) and sd > 0 else None
+
+
+def _open_interest(symbol: str, now: float) -> Optional[float]:
+    key = (symbol, last_session(now))
+    if key not in _interest:
+        try:
+            oi = fetch_open_interest(symbol)
+        except Exception as exc:
+            logger.warning(f"open interest of {symbol} unavailable: {exc}")
+            oi = None
+        if oi is None or not math.isfinite(oi):
+            return None
+        _interest[key] = oi
+    return _interest[key]
+
+
+def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gateway.Holding"], now: float,
+            limits: "gateway.RiskLimits") -> Tuple[Dict[str, List[float]], Dict[str, Any]]:
+    """(returns_history, context) for the engine request."""
+    ordered = [o.instrument for o in orders]
+    names: Dict[str, str] = {}
+    sectors: Dict[str, Optional[str]] = {}
+    for inst in [*ordered, *(h.instrument for h in holdings)]:
+        if inst.asset_class == "event":
+            continue
+        u = inst.option.underlying if inst.option else inst.symbol
+        names[u] = "crypto" if inst.asset_class == "crypto" else "equity"
+        sectors[u] = sectors.get(u) or inst.sector
+    ctx: Dict[str, Any] = {"rules": RULES, "proxies": {}, "no_history": {}, "volume": {}, "open_interest": {},
+                           "sessions_to_expiry": {}}
+    try:
+        returns, ctx["proxies"], ctx["no_history"] = histories(names, sectors, now, int(limits.min_history))
+        frames = bars({i.symbol: names[i.symbol] for i in ordered if i.symbol in names}, now)
+    except Exception as exc:  # nothing is known: the engine refuses new risk
+        logger.error(f"gate: price history unavailable: {exc}")
+        returns, frames = {}, {}
+        ctx["no_history"] = {u: "price history unavailable" for u in names}
+    for i in ordered:
+        if i.option:
+            ctx["sessions_to_expiry"][i.symbol] = sessions_until(i.option.expiry, now)
+            oi = _open_interest(i.symbol, now)
+            if oi is not None:
+                ctx["open_interest"][i.symbol] = oi
+        elif i.symbol in frames and "Volume" in frames[i.symbol]:
+            v = float(frames[i.symbol]["Volume"].iloc[-VOLUME_DAYS:].fillna(0).median())
+            if math.isfinite(v):
+                ctx["volume"][i.symbol] = v
+    return returns, ctx

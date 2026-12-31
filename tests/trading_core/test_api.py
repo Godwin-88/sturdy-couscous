@@ -36,11 +36,13 @@ def test_kill_switch_round_trip(client):
 
 
 def test_risk_limits_are_validated_and_versioned(client):
-    assert client.put("/trading/risk-limits", json={"overrides": {"max_order_notional": -1}},
+    assert client.put("/trading/risk-limits", json={"overrides": {"max_order_notional": -1}, "reason": "test"},
                       headers=ADMIN).status_code == 400
-    assert client.put("/trading/risk-limits", json={"overrides": {"no_such_limit": 1}},
+    assert client.put("/trading/risk-limits", json={"overrides": {"no_such_limit": 1}, "reason": "test"},
                       headers=ADMIN).status_code == 400
-    r = client.put("/trading/risk-limits", json={"overrides": {"max_order_notional": 5000}}, headers=ADMIN)
+    r = client.put("/trading/risk-limits", json={"overrides": {"max_order_notional": 5000}, "reason": "smaller account"},
+                   headers=ADMIN)
+    assert client.put("/trading/risk-limits", json={"overrides": {}}, headers=ADMIN).status_code == 422  # no reason
     assert r.status_code == 200
     assert client.get("/trading/controls").json()["risk_limits"]["max_order_notional"] == 5000
 

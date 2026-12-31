@@ -118,12 +118,18 @@ def test_dispatch_routes_by_signal_method():
     assert calls == ["value_mr", "momentum"] and r["ticker"] == "QQQ"
 
 
-def test_kelly_respects_risk_weight():
+def test_size_respects_risk_weight(monkeypatch):
     agent = RiskAgent()
-    base = agent._kelly_fraction({"score": 0.6})
-    scaled = agent._kelly_fraction({"score": 0.6, "risk_weight": 0.5})
-    assert abs(base * 0.5 - scaled) < 1e-9
-    assert agent._kelly_fraction({"score":  0.6,  "risk_weight": 2.5}) == pytest.approx(base)
+    agent.last_returns_history = {"SPY": [0.01, -0.01] * 30}
+    monkeypatch.setattr(agent, "_adv", lambda t: 5e7)
+
+    def fraction(**kw):
+        return agent._edge({"ticker": "SPY", "direction": "buy", "evidence": {"n": 1000.0, "z_bar": 0.2}, **kw},
+                           1e5, 100.0, 0.2)[0]["fraction"]
+
+    assert fraction() > 0
+    assert fraction(risk_weight=0.5) == pytest.approx(0.5 * fraction(), rel=1e-12)
+    assert fraction(risk_weight=2.5) == 0  # not a weight: refused, never enlarged
 
 
 def test_corr_breakdown_spikes_on_perfect_corr():

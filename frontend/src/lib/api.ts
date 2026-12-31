@@ -226,7 +226,6 @@ export interface MarketQuote {
   prev_close:   number;
   daily_chg:    number;
   realized_vol: number;
-  iv_rank:      number | null;
   volume:       number | null;
   error?:       string;
 }
@@ -476,7 +475,10 @@ export interface OptionSuggestion {
   graph_path:      string[];
   legs:            OptionLeg[];
   est_premium:     number;
-  max_profit_low:  number;
+  /** null: unlimited */
+  max_profit_low:  number | null;
+  /** the loss if the price doubles when `loss_unlimited` */
+  loss_unlimited?: boolean;
   max_loss:        number;
   max_loss_pct_nav: number | null;
   risk_reward_pct: number | null;
@@ -491,8 +493,8 @@ export interface OptionSuggestion {
 }
 
 export interface OptionSuggestionRejected {
-  strategy: string; signal_method: string; max_loss: number;
-  max_loss_pct_nav: number; reason: string;
+  strategy: string; signal_method: string; max_loss: number | null;
+  max_loss_pct_nav: number | null; reason: string;
 }
 
 export interface OptionSuggestionsResult {
@@ -656,6 +658,8 @@ export interface HedgeState {
   needs_rebalance:  boolean;
   reason:           string;
   proposal:         { symbol: string; side: string; qty: number } | null;
+  hedges?:          HedgeLine[];
+  proposals?:       { symbol: string; side: string; qty: number }[];
   tail_sleeve:      { recommended: boolean; reason?: string; budget_usd?: number; suggest?: string; note?: string };
 }
 
@@ -1316,6 +1320,16 @@ export interface PortfolioOptimizationResult {
   efficient_frontier?: { return: number; volatility: number }[];
   covariance_matrix: Record<string, Record<string, number>>;
   correlation_matrix: Record<string, Record<string, number>>;
+  label: string;
+  shared_days: number;
+  from: string;
+  to: string;
+  later_data: {
+    quarters: number;
+    quarters_without_answer: number;
+    method: { return: number; volatility: number; sharpe_ratio: number };
+    equal_weight: { return: number; volatility: number; sharpe_ratio: number };
+  } | null;
 }
 
 export interface AIInterpretation {
@@ -1788,7 +1802,10 @@ export interface TradingOrder {
     agreement?: number;
     rationale?: string;
     regime?: string;
-    calibration_evidence?: number;
+    evidence?: { n: number; z_bar: number };
+    /** P(edge > cost), from the sources' own record. */
+    confidence?: number;
+    expected_edge?: number;
     components?: { source: string; score: number; weight: number; status: string; ic_post: number; n_eff: number }[];
     [k: string]: unknown;
   };
@@ -1850,11 +1867,38 @@ async function adminFetch<T>(path: string, init: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export interface OwnerSetting {
+  name: string;
+  title: string;
+  value: boolean | number | null;
+  default: boolean | number | null;
+  in_use: boolean;
+  from_step: number;
+  changed_by?: string | null;
+  changed_at?: string | null;
+  reason?: string | null;
+}
+
+export interface PositionExtremes {
+  underlyings: Record<string, { up: number; down: number; calls: number; pnl_half: number | null; pnl_double: number | null }>;
+  options: { symbol: string; underlying: string; expiry: string; sessions: number; strike: number; right: string; contracts: number; strike_in_sd: number | null }[];
+}
+
+export interface ExpiryReport {
+  alerts: { symbol: string; underlying: string; sessions: number; contracts: number; spot: number | null; strike: number; day_loss_share: number | null }[];
+  proposals: { underlying: string; expiry: string; reason: string; legs: { symbol: string; side: string; quantity: number }[] }[];
+  awaiting: { symbol: string; underlying: string; possible_shares: number }[];
+}
+
+export interface HedgeLine {
+  symbol: string; net_delta: number | null; trade: number; reason: string; gamma: number | null; spot: number | null;
+}
+
 export interface StrategySummary {
   strategy: string;
   status: "shadow" | "paper" | "live" | "n/a";
   observations: number;
-  skill: { ic_hat: number; ic_post: number; n_eff: number; se: number; weight: number; n_obs: number };
+  skill: { ic_hat: number; ic_post: number; n_eff: number; se: number; weight: number; prob_positive: number; n_obs: number };
   sharpe: number | null;
   psr: number | null;
   dsr: number | null;
@@ -1876,7 +1920,6 @@ export interface PromotionDecision {
 export interface CalibrationReport {
   report: { n: number; brier?: number; reliability?: number; resolution?: number; uncertainty?: number; ece?: number;
             bins?: { lo: number; hi: number; n: number; mean_forecast: number; observed: number }[] };
-  buckets: { wins: number; n: number }[];
 }
 
 export const tradingApi = {
@@ -1892,8 +1935,13 @@ export const tradingApi = {
     adminFetch<{ state: string }>(`/trading/approvals/${encodeURIComponent(coid)}/approve`, { method: "POST", body: JSON.stringify({ note }) }),
   decline: (coid: string, note?: string) =>
     adminFetch<{ state: string }>(`/trading/approvals/${encodeURIComponent(coid)}/decline`, { method: "POST", body: JSON.stringify({ note }) }),
-  setLimits: (overrides: Record<string, unknown>) =>
-    adminFetch<{ risk_limits: Record<string, unknown> }>("/trading/risk-limits", { method: "PUT", body: JSON.stringify({ overrides }) }),
+  setLimits: (overrides: Record<string, unknown>, reason: string) =>
+    adminFetch<{ risk_limits: Record<string, unknown> }>("/trading/risk-limits", { method: "PUT", body: JSON.stringify({ overrides, reason }) }),
+  settings: () => apiFetch<OwnerSetting[]>("/trading/settings"),
+  setSetting: (name: string, value: unknown, reason: string) =>
+    adminFetch<{ name: string }>(`/trading/settings/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify({ value, reason }) }),
+  extremes: () => apiFetch<PositionExtremes>("/trading/positions/extremes"),
+  expiry: () => apiFetch<ExpiryReport>("/trading/expiry"),
   setAutonomy: (agent: string, level: number, max_auto_notional: number | null, enabled = true) =>
     adminFetch<AgentAutonomy>(`/trading/agents/${encodeURIComponent(agent)}`, {
       method: "PUT", body: JSON.stringify({ level, max_auto_notional, enabled }),

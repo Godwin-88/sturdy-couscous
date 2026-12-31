@@ -48,6 +48,8 @@ export const SECTIONS: Section[] = [
       { id: "orders", label: "Order audit" },
       { id: "strategies", label: "Strategies" },
       { id: "limits", label: "Risk limits" },
+      { id: "settings", label: "Owner settings" },
+      { id: "extremes", label: "Extremes & expiry" },
       { id: "agents", label: "Agent autonomy" },
     ],
   },

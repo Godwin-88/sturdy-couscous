@@ -166,11 +166,6 @@ function QuoteTile({ q }: { q: MarketQuote }) {
       <span className="text-[10px] font-mono text-slate-500" title="Realized Vol">
         σ {(q.realized_vol * 100).toFixed(1)}%
       </span>
-      {q.iv_rank != null && (
-        <span className="text-[10px] font-mono text-brand-400" title="IV Rank">
-          IVR {(q.iv_rank * 100).toFixed(0)}
-        </span>
-      )}
     </div>
   );
 }

@@ -5,12 +5,13 @@ so a sized order can be explained and replayed.
 
 Per instrument:
   1. components = one (source, score, weight) per source that scored it; weight is the
-     source's measured skill in this regime (posterior IC, partially pooled toward its
-     all-regime skill, which is shrunk toward the prior IC; Gelman & Hill ch. 12),
-     forced to 0 when the source's status is not tradable in this mode;
+     source's posterior IC in this regime (its record in the other regimes is the prior,
+     itself shrunk towards no skill), and 0 until P(IC > 0) reaches MIN_SKILL_PROB or
+     while the source's status is not tradable in this mode;
   2. Rust `alpha.combine` → skill-weighted score and agreement (Bates & Granger 1969);
-  3. Rust `alpha.calibrate` → P(win) for that score from resolved ensemble outcomes
-     (Think Bayes ch. 4); the sizer uses it instead of a fixed score map.
+  3. the evidence behind the bet: the weighted sources' edge per bet, drift removed.
+     The sizer turns it into a confidence and a Kelly fraction net of costs
+     (Rust `alpha.edge`). Without evidence there is no bet.
 """
 
 from __future__ import annotations
@@ -31,15 +32,40 @@ def _quant():
     return quant
 
 
-def skill_for(source: str, regime: str, states: Mapping[Tuple[str, str], dict]) -> dict:
-    """Posterior skill of `source` in `regime`.
-
-    `states[(source, "*")]` is the source's all-regime skill state and
-    `states[(source, regime)]` its state in this regime (missing = no history).
-    """
+def skill_for(evidence: Optional[Mapping[str, Any]]) -> dict:
+    """Skill of a source in the current regime from `store.evidence` (None = no history)."""
     alpha = _quant().alpha
-    pooled = alpha.skill_posterior(states.get((source, "*")), config.prior_ic(source), config.PRIOR_N)
-    return alpha.skill_posterior(states.get((source, regime)), pooled["ic_post"], config.PRIOR_N)
+    ev = evidence or {}
+
+    def posterior(key: str, prior_ic: float) -> dict:
+        e = ev.get(key) or {}
+        return alpha.skill_weight(e.get("estimate", 0.0), e.get("n_eff", 0.0), prior_ic,
+                                  config.PRIOR_N, config.MIN_SKILL_PROB)
+
+    elsewhere = posterior("other", 0.0)
+    skill = posterior("regime", elsewhere["ic_post"])
+    tail = ev.get("tail") or {}
+    if tail.get("applies") and not (tail.get("mean") or 0.0) > 0:
+        # Rare large losses eat the whole average profit, or cannot be measured: no trade.
+        skill["weight"] = 0.0
+    return skill
+
+
+def bet_evidence(components: Iterable[Mapping[str, Any]], score: float,
+                 evidence: Mapping[str, Mapping[str, Any]]) -> dict:
+    """What the record says about a bet in the direction of `score`.
+
+    `z_bar` is the skill-weighted mean of the sources' edge per bet (a source that points
+    the other way counts against it); `n` is the *smallest* effective sample among them,
+    so a bet is never trusted more than its least-tested source.
+    """
+    used = [c for c in components if c["weight"] > 0]
+    if not used or score == 0:
+        return {"n": 0.0, "z_bar": 0.0}
+    timing = [(c, evidence[c["source"]]["timing"]) for c in used]
+    total = sum(c["weight"] for c in used)
+    z = sum(c["weight"] * t["estimate"] * (1.0 if c["score"] * score > 0 else -1.0) for c, t in timing) / total
+    return {"n": min(t["n_eff"] for _, t in timing), "z_bar": z}
 
 
 def components_by_ticker(
@@ -70,8 +96,7 @@ def build_ensemble(
     signals: List[Mapping[str, Any]],
     regime: str,
     *,
-    skill_states: Mapping[Tuple[str, str], dict],
-    calibration_buckets: List[dict],
+    evidence: Mapping[str, Mapping[str, Any]],
     statuses: Mapping[str, str],
     mode: str = "paper",
     news_sentiment: Optional[Mapping[str, float]] = None,
@@ -88,20 +113,22 @@ def build_ensemble(
         weighted = []
         for src, z in pairs:
             if src not in skills:
-                skills[src] = skill_for(src, regime, skill_states)
+                skills[src] = skill_for(evidence.get(src))
             status = statuses.get(src, config.DEFAULT_STATUS)
             w = skills[src]["weight"] if status in allowed else 0.0
             weighted.append({"source": src, "score": z, "weight": w, "status": status,
                              "tradable": status in allowed,
-                             "ic_post": skills[src]["ic_post"], "n_eff": skills[src]["n_eff"]})
+                             "ic_post": skills[src]["ic_post"], "n_eff": skills[src]["n_eff"],
+                             "prob_skill": skills[src]["prob_positive"]})
         comb = alpha.combine(weighted)
         score = comb["score"]
         if abs(score) < config.ENTRY_THRESHOLD:
             direction = "hold"
         else:
             direction = "buy" if score > 0 else "sell"
-        cal = alpha.calibrate(calibration_buckets, scores=[score], **config.calib_params())
-        p_win = cal["win_probs"][0]
+        ev = bet_evidence(weighted, score, evidence)
+        # P(win) does not depend on cost or volatility; the sizer adds those.
+        p_win = alpha.edge(ev["n"], ev["z_bar"], 1.0, 0.0, config.EDGE_SPREAD)["win_prob"]
         base = dict(template[tk])
         sig = {
             **base,
@@ -111,10 +138,10 @@ def build_ensemble(
             "win_prob": p_win,
             "agreement": comb["agreement"],
             "components": weighted,
-            "calibration_evidence": cal["curve"]["evidence"],
+            "evidence": ev,
             "regime": regime,
         }
-        sig["rationale"] = rationale(tk, regime, weighted, comb, p_win, cal["curve"]["evidence"], regime_confidence)
+        sig["rationale"] = rationale(tk, regime, weighted, comb, p_win, ev["n"], regime_confidence)
         out.append(sig)
     return out
 
@@ -130,8 +157,8 @@ def rationale(ticker: str, regime: str, comps: List[dict], comb: dict, p_win: fl
         elif not c.get("tradable", True):
             trust = f"status {c['status']}, not tradable in this mode"
         else:
-            trust = f"no proven skill (IC {c['ic_post']:+.3f})"
+            trust = f"no proven skill (P {c.get('prob_skill', 0.5):.0%}, needs {config.MIN_SKILL_PROB:.0%})"
         parts.append(f"{c['source']} {c['score']:+.2f} [{trust}]")
     return (f"{regime}{rc} regime. {ticker}: " + "; ".join(parts)
             + f" → combined {comb['score']:+.2f}, agreement {comb['agreement']:.2f};"
-            + f" P(win) {p_win:.3f} calibrated on {evidence:.0f} resolved outcome(s).")
+            + f" P(win) {p_win:.3f} on {evidence:.0f} independent past bet(s).")

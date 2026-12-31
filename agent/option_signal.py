@@ -402,10 +402,10 @@ def _liquidity(row: dict) -> bool:
 
 def _card(name: str, method: str, weight: float, budget_pct: float, regime: str,
           confidence: float, concepts: list[str], legs: list[dict], max_loss: float,
-          max_profit: float, score: float, notes: list[str],
+          max_profit: float | None, score: float, notes: list[str],
           nav: float | None = None) -> dict:
     roi = None
-    if max_loss > 0:
+    if max_loss > 0 and max_profit is not None:
         roi = (max_profit / max_loss) * 100.0
     max_loss_pct_nav = round((max_loss / nav) * 100.0, 2) if nav and nav > 0 else None
     return {
@@ -417,7 +417,7 @@ def _card(name: str, method: str, weight: float, budget_pct: float, regime: str,
         "graph_path": concepts,
         "legs": legs,
         "est_premium": round(sum(_mid(l) * MULT * int(l.get("contracts") or 1) for l in legs), 2),
-        "max_profit_low": round(max_profit, 2),
+        "max_profit_low": round(max_profit, 2) if max_profit is not None else None,  # None: unlimited
         "max_loss": round(max_loss, 2),
         "max_loss_pct_nav": max_loss_pct_nav,
         "risk_reward_pct": round(roi, 1) if roi is not None else None,
@@ -496,8 +496,8 @@ def _hedge_requirement(method: str, legs: list[dict], regime: str) -> dict:
 def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying: str) -> list[dict] | None:
     """Construct concrete option orders for a KG strategy from the live chain.
 
-    Returns a list of leg dicts (each with max_loss / max_profit set on the
-    first leg) or None when the chain cannot support the strategy.
+    Returns a list of leg dicts, or None when the chain cannot support the strategy.
+    Profit and loss come from `payoff`, never from a formula per strategy.
     """
     method = strat["method"]
     mid_delta = (strat["delta_lo"] + strat["delta_hi"]) / 2.0
@@ -532,8 +532,6 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         premium = _mid(r) * MULT
         leg = _leg(r, "sell_to_open")
         leg["premium_total"] = round(premium, 2)
-        leg["max_profit"] = round(premium, 2)
-        leg["max_loss"] = 0.0  # underlying drawdown; flagged to user
         return [leg]
 
     if method == "cash_secured_put":
@@ -545,8 +543,6 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         leg = _leg(r, "sell_to_open")
         leg["premium_total"] = round(prem, 2)
         leg["collateral_required"] = round(collat, 2)
-        leg["max_profit"] = round(prem, 2)
-        leg["max_loss"] = round(collat - prem, 2)
         return [leg]
 
     if method == "put_credit_spread":
@@ -558,10 +554,7 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         credit = (_mid(short_r) - _mid(long_r)) * MULT
         if credit <= 0:
             return None
-        width = abs(float(long_r["strike_price"]) - float(short_r["strike_price"])) * MULT
         legs = [_leg(short_r, "sell_to_open"), _leg(long_r, "buy_to_open")]
-        legs[0]["max_profit"] = round(credit, 2)
-        legs[0]["max_loss"] = round(abs(width) - credit, 2)
         legs[0]["net_credit"] = round(credit, 2)
         return legs
 
@@ -574,10 +567,7 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         debit = (_mid(buy) - _mid(sell)) * MULT
         if debit <= 0:
             return None
-        width = abs(float(sell["strike_price"]) - float(buy["strike_price"])) * MULT
         legs = [_leg(buy, "buy_to_open"), _leg(sell, "sell_to_open")]
-        legs[0]["max_profit"] = round(abs(width) - debit, 2)
-        legs[0]["max_loss"] = round(debit, 2)
         legs[0]["net_debit"] = round(debit, 2)
         return legs
 
@@ -590,10 +580,7 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         debit = (_mid(buy) - _mid(sell)) * MULT
         if debit <= 0:
             return None
-        width = abs(float(buy["strike_price"]) - float(sell["strike_price"])) * MULT
         legs = [_leg(buy, "buy_to_open"), _leg(sell, "sell_to_open")]
-        legs[0]["max_profit"] = round(abs(width) - debit, 2)
-        legs[0]["max_loss"] = round(debit, 2)
         legs[0]["net_debit"] = round(debit, 2)
         return legs
 
@@ -609,11 +596,8 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         credit = (_mid(sc) - _mid(lc) + _mid(sp) - _mid(lp)) * MULT
         if credit <= 0:
             return None
-        width = abs(float(lc["strike_price"]) - float(sc["strike_price"])) * MULT
         legs = [_leg(sc, "sell_to_open"), _leg(lc, "buy_to_open"),
                 _leg(sp, "sell_to_open"), _leg(lp, "buy_to_open")]
-        legs[0]["max_profit"] = round(credit, 2)
-        legs[0]["max_loss"] = round(abs(width) - credit, 2)
         legs[0]["net_credit"] = round(credit, 2)
         return legs
 
@@ -632,13 +616,10 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         debit = (_mid(k1) + _mid(k3) - 2 * _mid(k2)) * MULT
         if debit <= 0:
             return None
-        width_m = abs(float(k3["strike_price"]) - float(k1["strike_price"])) * MULT
         k1l = _leg(k1, "buy_to_open"); k1l["contracts"] = 1
         k2l = _leg(k2, "sell_to_open"); k2l["contracts"] = 2  # Alpaca ratio_qty=2
         k3l = _leg(k3, "buy_to_open"); k3l["contracts"] = 1
         legs = [k1l, k2l, k3l]
-        legs[0]["max_profit"] = round(width_m - debit, 2)
-        legs[0]["max_loss"] = round(debit, 2)
         legs[0]["net_debit"] = round(debit, 2)
         return legs
 
@@ -654,16 +635,14 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         k3 = min(rows_c, key=lambda r: abs(float(r["strike_price"]) - (spot_k + width)))
         if not (float(k1["strike_price"]) < float(k2["strike_price"]) < float(k3["strike_price"])):
             return None
-        credit = (2 * _mid(k2) - _mid(k1) - _mid(k3)) * MULT
+        # Prices are convex in the strike, so the wings sold cost more than the body bought.
+        credit = (_mid(k1) + _mid(k3) - 2 * _mid(k2)) * MULT
         if credit <= 0:
             return None
-        width_m = abs(float(k3["strike_price"]) - float(k1["strike_price"])) * MULT
         k1l = _leg(k1, "sell_to_open"); k1l["contracts"] = 1
         k2l = _leg(k2, "buy_to_open"); k2l["contracts"] = 2
         k3l = _leg(k3, "sell_to_open"); k3l["contracts"] = 1
         legs = [k1l, k2l, k3l]
-        legs[0]["max_profit"] = round(credit, 2)
-        legs[0]["max_loss"] = round(width_m - credit, 2)
         legs[0]["net_credit"] = round(credit, 2)
         return legs
 
@@ -677,8 +656,6 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         cl = _leg(c, "buy_to_open"); cl["contracts"] = 1
         pl = _leg(p, "buy_to_open"); pl["contracts"] = 2  # 2 puts in a strip
         legs = [cl, pl]
-        legs[0]["max_profit"] = round(0.0, 2)
-        legs[0]["max_loss"] = round(debit, 2)
         legs[0]["net_debit"] = round(debit, 2)
         return legs
 
@@ -692,8 +669,6 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         cl = _leg(c, "buy_to_open"); cl["contracts"] = 2  # 2 calls in a strap
         pl = _leg(p, "buy_to_open"); pl["contracts"] = 1
         legs = [cl, pl]
-        legs[0]["max_profit"] = round(0.0, 2)
-        legs[0]["max_loss"] = round(debit, 2)
         legs[0]["net_debit"] = round(debit, 2)
         return legs
 
@@ -707,8 +682,6 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         if credit <= 0:
             return None
         legs = [_leg(sc, "sell_to_open"), _leg(sp, "sell_to_open")]
-        legs[0]["max_profit"] = round(credit, 2)
-        legs[0]["max_loss"] = round(0.0, 2)
         legs[0]["net_credit"] = round(credit, 2)
         return legs
 
@@ -722,10 +695,7 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
         credit = (_mid(short_r) - _mid(long_r)) * MULT
         if credit <= 0:
             return None
-        width = abs(float(long_r["strike_price"]) - float(short_r["strike_price"])) * MULT
         legs = [_leg(short_r, "sell_to_open"), _leg(long_r, "buy_to_open")]
-        legs[0]["max_profit"] = round(credit, 2)
-        legs[0]["max_loss"] = round(abs(width) - credit, 2)
         legs[0]["net_credit"] = round(credit, 2)
         return legs
 
@@ -740,10 +710,7 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
                 return None
             debit = _mid(r) * MULT
             leg = _leg(r, "buy_to_open")
-            leg["max_profit"] = round(None if method == "protective_put" else 0.0, 2) if False else round(0.0, 2)
-            leg["max_loss"] = round(debit, 2)  # max loss = premium for a hedge
             leg["net_debit"] = round(debit, 2)
-            leg["max_profit"] = round(debit, 2) if method == "put_spread_hedge" else round(0.0, 2)
             return [leg]
         if method == "long_straddle":
             c = _pick_near_delta(rows_c, 0.5, True) if rows_c else None
@@ -752,8 +719,6 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
                 return None
             debit = (_mid(c) + _mid(p)) * MULT
             legs = [_leg(c, "buy_to_open"), _leg(p, "buy_to_open")]
-            legs[0]["max_profit"] = round(0.0, 2)
-            legs[0]["max_loss"] = round(debit, 2)
             legs[0]["net_debit"] = round(debit, 2)
             return legs
         if method == "short_straddle":
@@ -763,8 +728,6 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
                 return None
             credit = (_mid(c) + _mid(p)) * MULT
             legs = [_leg(c, "sell_to_open"), _leg(p, "sell_to_open")]
-            legs[0]["max_profit"] = round(credit, 2)
-            legs[0]["max_loss"] = round(0.0, 2)
             legs[0]["net_credit"] = round(credit, 2)
             return legs
         if method == "collar":
@@ -774,13 +737,36 @@ def _build_legs(strat: dict, rows_c: list[dict], rows_p: list[dict], underlying:
                 return None
             credit = _mid(c) - _mid(p)
             legs = [_leg(p, "buy_to_open"), _leg(c, "sell_to_open")]
-            legs[0]["max_profit"] = round(credit * MULT, 2)
-            legs[0]["max_loss"] = round(abs(credit) * MULT, 2)
             legs[0]["net_credit"] = round(credit * MULT, 2)
             return legs
         return None
 
     return None
+
+
+# Structures that include 100 shares of the underlying per contract.
+_WITH_SHARES = {"covered_call", "protective_put", "collar"}
+
+
+def payoff(method: str, legs: list[dict], spot: float | None, expiration: str) -> dict:
+    """Best and worst result at expiry in $, from the Rust engine (Hull ch. 11).
+
+    `max_profit` / `max_loss` are None when unlimited; `stress_loss` is the loss if the
+    price doubles or goes to zero. Shares are taken at today's price.
+    """
+    try:
+        from agent.trading.quant import gateway
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        from trading.quant import gateway
+    if not spot:
+        raise ValueError("no price for the underlying")
+    return gateway.payoff_bounds(
+        [{"strike": float(l["strike"]), "is_call": str(l["contract_type"]).lower().startswith("c"),
+          "quantity": float(l.get("contracts") or 1) * (1 if str(l["side"]).startswith("buy") else -1),
+          "multiplier": MULT, "price": float(l["mid"]), "expiry": str(expiration or "")} for l in legs],
+        spot, shares=MULT if method in _WITH_SHARES else 0.0, share_cost=spot)
 
 
 def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
@@ -797,6 +783,7 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
     cards: list[dict] = []
     rejected: list[dict] = []
     chain_label = f"{dte}DTE/{contract_type}"
+    spot = _spot_estimate(rows_c + rows_p)
 
     for strat in kg:
         method = strat["method"]
@@ -820,8 +807,19 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
             notes.append(f"Net credit: {legs[0]['net_credit']:.0f}")
         if legs[0].get("net_debit") is not None:
             notes.append(f"Net debit: {legs[0]['net_debit']:.0f}")
-        max_loss = float(legs[0].get("max_loss") or 0.0)
-        max_profit = float(legs[0].get("max_profit") or 0.0)
+        try:
+            bounds = payoff(method, legs, spot, expiration)
+        except ValueError as exc:
+            rejected.append({"strategy": strat["name"], "signal_method": method, "max_loss": None,
+                             "max_loss_pct_nav": None, "reason": f"payoff unknown: {exc}",
+                             "expiration": expiration, "contract_type": contract_type})
+            continue
+        # An unlimited loss is ranked and capped on its stress loss, never on 0.
+        unlimited = bounds["max_loss"] is None
+        max_loss = bounds["stress_loss"] if unlimited else bounds["max_loss"]
+        max_profit = bounds["max_profit"]
+        if unlimited:
+            notes.append(f"Unlimited loss; {max_loss:.0f} if the price doubles")
         raw_score = _score(method, legs[0], strat["weight"], _iv_rank(legs[0], rows_c + rows_p),
                            dte, all(_liquidity(l) for l in legs))
         # ── Loss-aversion hard gate (leave the account, not the strategy) ─────
@@ -831,7 +829,7 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
                 "strategy": strat["name"], "signal_method": method,
                 "max_loss": round(max_loss, 2),
                 "max_loss_pct_nav": round(max_loss_pct_nav, 2),
-                "reason": f"max loss {max_loss_pct_nav:.1f}% > {max_loss_cap_pct:.0f}% NAV cap ({lens} lens)",
+                "reason": f"{'unlimited loss, stress ' if unlimited else 'max loss '}{max_loss_pct_nav:.1f}% > {max_loss_cap_pct:.0f}% NAV cap ({lens} lens)",
                 "expiration": expiration,
                 "contract_type": contract_type,
             })
@@ -842,6 +840,8 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
         card["loss_aversion_score"] = round(
             _loss_aversion_score(raw_score, max_loss, nav, lambda_), 1)
         card["lens"] = lens
+        card["loss_unlimited"] = unlimited
+        card["break_evens"] = [round(x, 2) for x in bounds["break_evens"]]
         card["hedge"] = _hedge_requirement(method, legs, regime)
         # Tag with the chain this card was built from — the UI uses this to
         # surface "compare with next-nearest expiry" without re-querying.

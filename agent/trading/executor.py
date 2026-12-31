@@ -9,15 +9,16 @@ fills) and each decision is appended to the EvidenceChain.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, Mapping, Optional, Sequence
+from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 
 from loguru import logger
 
-from . import controls, gate, oms
+from . import assets, controls, gate, oms, option_orders
 from .brokers import AlpacaBroker, Broker, BrokerResult, KrakenBroker, SimulatedBroker
 from .db import connect
 from .live import LiveTradingNotAllowed, trading_mode
@@ -55,6 +56,13 @@ class OrderIntent:
             out.append(f"side must be buy or sell, got {self.side!r}")
         if self.asset_class not in ("equity", "option", "crypto", "event"):
             out.append(f"unsupported asset class {self.asset_class!r}")
+        else:
+            # The symbol says what it is; a caller cannot declare a future to be a share.
+            actual, why = assets.resolve(self.symbol, self.asset_class)
+            if why:
+                out.append(why)
+            else:
+                self.asset_class = actual
         if self.order_type not in ("market", "limit"):
             out.append(f"unsupported order type {self.order_type!r}")
         if self.order_type == "limit" and not (
@@ -89,6 +97,16 @@ class ExecutionResult:
         d = dict(self.__dict__)
         d.pop("order", None)
         return d
+
+
+_tasks: set = set()
+
+
+def background(coro) -> None:
+    """Run on the current loop, keeping a reference so the task is not collected."""
+    t = asyncio.get_running_loop().create_task(coro)
+    _tasks.add(t)
+    t.add_done_callback(_tasks.discard)
 
 
 def default_broker(venue: str, mode: str) -> Broker:
@@ -173,6 +191,42 @@ class Executor:
             return await self._quote_fn(need)
         return await default_quotes(need, broker)
 
+    @staticmethod
+    def _price_option(conn, intent: OrderIntent, quotes: Mapping[str, "gateway.Quote"], coid: str) -> None:
+        """An option order without a price rests at the midpoint first (option_orders). The gate
+        still sees it as a market order, so it is approved at the far side of the quote."""
+        q = quotes.get(intent.symbol)
+        if intent.asset_class != "option" or intent.order_type != "market" or q is None:
+            return  # without a quote the gate refuses it
+        prices = option_orders.ladder(q.bid, q.ask, intent.side)
+        if prices:
+            option_orders.set_price(conn, coid, prices[0], prices)
+
+    def _follow(self, order: Dict[str, Any], broker: Broker) -> None:
+        """Move a resting option order towards the far side in the background."""
+        prices = (order.get("payload") or {}).get("ladder")
+        client = getattr(broker, "client", None)
+        if not prices or not broker.real or client is None or order["state"] not in ("submitted", "partially_filled"):
+            return
+        coid = order["client_order_id"]
+
+        async def send(cid, price, qty):
+            return await client._submit_option(
+                order["symbol"], int(round(qty)), order["side"],
+                order["payload"].get("position_intent") or ("buy_to_open" if order["side"] == "buy" else "sell_to_close"),
+                "limit", price, client_order_id=cid)
+
+        def book(conn, info):
+            oms.record_cumulative_fill(conn, coid, float(info["filled_qty"]), float(info["filled_avg_price"]))
+
+        def close(conn, why):
+            row = oms.get_order(conn, coid, for_update=True)
+            if row["state"] in ("submitted", "partially_filled"):
+                oms.transition(conn, coid, "cancelled", {"reason": why}, reason=why)
+
+        background(option_orders.work(self.connect, client, coid, lambda conn: [oms.get_order(conn, coid)], prices,
+                                      float(order["quantity"]), send, book, close))
+
     def _record(self, kind: str, payload: Dict[str, Any]) -> None:
         if self.evidence:
             self.evidence(kind, payload)
@@ -180,7 +234,6 @@ class Executor:
     async def submit(
         self,
         intent: OrderIntent,
-        returns_history: Optional[Mapping[str, Sequence[float]]] = None,
     ) -> ExecutionResult:
         """Run one intent through the whole pipeline. Idempotent on client_order_id."""
         coid = intent.client_order_id or oms.client_order_id(
@@ -206,8 +259,8 @@ class Executor:
 
             autonomy = controls.get_autonomy(conn, intent.agent_name)
             quotes = await self._quotes(conn, intent, broker)
-            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid,
-                                  returns_history=returns_history, sectors={intent.symbol: intent.sector} if intent.sector else None,
+            self._price_option(conn, intent, quotes, coid)
+            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid, sectors={intent.symbol: intent.sector} if intent.sector else None,
                                   now=self.clock())
             base = {"client_order_id": coid, "cycle_id": intent.cycle_id, "agent": intent.agent_name,
                     "symbol": intent.symbol, "side": intent.side, "quantity": float(intent.quantity),
@@ -263,6 +316,7 @@ class Executor:
                                      broker_order_id=res.broker_order_id)
                 if res.filled_qty > 0 and res.avg_price:
                     row, _ = oms.record_cumulative_fill(conn, coid, res.filled_qty, res.avg_price, res.fee)
+        self._follow(row, broker)
         self._record("order_" + row["state"], {"client_order_id": coid, "broker": broker.name,
                                                "broker_order_id": row.get("broker_order_id"),
                                                "filled_qty": float(row["filled_qty"]), "reason": res.reason})
@@ -283,7 +337,11 @@ class Executor:
                                  row["venue"], row["cycle_id"], coid, (row["payload"] or {}).get("sector"))
             broker = self.broker_for(row["venue"])
             quotes = await self._quotes(conn, intent, broker)
-            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid, now=self.clock())
+            if (row["payload"] or {}).get("ladder"):  # an option sent without a price: priced again now
+                intent.order_type, intent.limit_price = "market", None
+                self._price_option(conn, intent, quotes, coid)
+            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid,
+                                  sectors={intent.symbol: intent.sector} if intent.sector else None, now=self.clock())
             with conn.cursor() as cur:
                 cur.execute(
                     "UPDATE order_approvals SET status = %s, decided_by = %s, decided_at = NOW(), note = %s "

@@ -2,8 +2,8 @@
 
 Every order, from any agent, route or person, is checked here before it can
 reach a broker. The portfolio snapshot comes from the Postgres ledger, the
-limits and kill switch from `risk_config` / `trading_controls`, the checks
-from the Rust engine. The full engine request is stored with the decision in
+limits and kill switch from `risk_config` / `trading_controls`, price history,
+volume and open interest from `market`, the checks from the Rust engine. The full engine request is stored with the decision in
 `risk_decisions`, so any decision can be replayed bit-for-bit.
 
 Fail closed: if the controls or ledger cannot be read, the order is rejected.
@@ -17,7 +17,7 @@ from typing import Any, Dict, Mapping, Optional, Sequence
 
 from loguru import logger
 
-from . import controls, oms
+from . import controls, market, oms
 from .db import dict_cursor, jsonb
 from .quant import engine_version, gateway
 
@@ -61,8 +61,7 @@ def _ledger_asset_class(raw: Optional[str], symbol: str) -> str:
     return "equity"
 
 
-def snapshot(conn, now: Optional[float] = None, sectors: Optional[Mapping[str, str]] = None,
-             returns_history: Optional[Mapping[str, Sequence[float]]] = None) -> "gateway.PortfolioSnapshot":
+def snapshot(conn, now: Optional[float] = None, sectors: Optional[Mapping[str, str]] = None) -> "gateway.PortfolioSnapshot":
     """Portfolio snapshot for the gateway, read from the ledger in this transaction."""
     sectors = sectors or {}
     holdings = []
@@ -98,7 +97,6 @@ def snapshot(conn, now: Optional[float] = None, sectors: Optional[Mapping[str, s
         peak_equity=float(peak) if peak is not None else None,
         day_start_equity=float(r2["nav"]) if r2 else None,
         recent_order_times=oms.recent_order_times(conn),
-        returns_history=dict(returns_history or {}),
         kill_switch=ks.on,
         kill_switch_reason=ks.reason,
         today=datetime.fromtimestamp(now or time.time(), tz=timezone.utc).date(),
@@ -126,7 +124,6 @@ def check(
     quotes: Mapping[str, "gateway.Quote"],
     *,
     client_order_id: Optional[str] = None,
-    returns_history: Optional[Mapping[str, Sequence[float]]] = None,
     sectors: Optional[Mapping[str, str]] = None,
     now: Optional[float] = None,
     legs: Sequence["gateway.OrderProposal"] = (),
@@ -138,14 +135,16 @@ def check(
     with conn.cursor() as cur:
         cur.execute("SAVEPOINT gate_check")
     try:
-        snap = snapshot(conn, now, sectors, returns_history)
+        snap = snapshot(conn, now, sectors)
         limits = controls.load_limits(conn)
     except Exception as exc:
         logger.error(f"gate: cannot read controls/ledger, rejecting: {exc}")
         with conn.cursor() as cur:
             cur.execute("ROLLBACK TO SAVEPOINT gate_check")
         return _rejected("controls_unavailable", str(exc))
-    request = gateway.build_request(order, snap, quotes, limits, now, legs=list(legs))
+    # The gate looks up history, volume and open interest itself: no caller can leave a risk out.
+    snap.returns_history, context = market.context([order, *legs], snap.holdings, now, limits)
+    request = gateway.build_request(order, snap, quotes, limits, now, legs=list(legs), context=context)
     decision = gateway.evaluate_request(request)
     try:
         _store(conn, client_order_id, request, decision)

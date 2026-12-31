@@ -15,25 +15,30 @@ TRADING_ALLOW_LIVE=true (see agent/trading/live.py).
 from __future__ import annotations
 
 import os
-from typing import Any, Mapping, Sequence
+from datetime import datetime, timezone
+from typing import Any
 
 from loguru import logger
 
 try:  # imported as agent.execution_agent (API) or execution_agent (agent container)
-    from agent.trading import oms, packages, reconcile
+    from agent.trading import oms, option_orders, packages, reconcile
     from agent.trading.db import connect
     from agent.trading.executor import Executor, OrderIntent
     from agent.trading.live import trading_mode
 except ModuleNotFoundError as _e:
     if _e.name not in ("agent", "agent.trading"):
         raise
-    from trading import oms, packages, reconcile
+    from trading import oms, option_orders, packages, reconcile
     from trading.db import connect
     from trading.executor import Executor, OrderIntent
     from trading.live import trading_mode
 
 DEFAULT_VENUE = os.getenv("DEFAULT_VENUE", "alpaca")
 AGENT_NAME = os.getenv("EXECUTION_AGENT_NAME", "orchestrator")
+
+# The signal schema's asset classes, in the executor's vocabulary. A class that is not
+# listed passes through unchanged, so the executor still refuses what it does not know.
+_ASSET_CLASS = {"equity_xstock": "equity"}
 
 _ALPACA_TERMINAL = {"canceled": "cancelled", "expired": "expired", "rejected": "broker_rejected"}
 
@@ -45,33 +50,41 @@ class ExecutionAgent:
         self.executor = executor or Executor(mode=self.mode)
         logger.info(f"ExecutionAgent in [{self.mode}] mode on [{self.venue}] (gated, autonomy per agent)")
 
-    async def run(self, orders: list[dict], cycle_id: str = "",
-                  returns_history: Mapping[str, Sequence[float]] | None = None) -> list[dict]:
+    async def run(self, orders: list[dict], cycle_id: str = "") -> list[dict]:
         """Submit a cycle's risk-sized orders. Re-running the same cycle submits nothing twice."""
         results = []
         cycle = cycle_id or "adhoc"
         for n, order in enumerate(orders):
             ticker = order.get("ticker", "")
+            asset_class = order.get("asset_class", "crypto" if ticker.upper().endswith("-USD") else "equity")
             intent = OrderIntent(
                 agent_name=order.get("agent_name") or AGENT_NAME,
                 symbol=order.get("venue_symbol") or ticker,
                 side=order.get("direction", "buy"),
                 quantity=order.get("quantity", 0),
-                asset_class=order.get("asset_class", "crypto" if ticker.upper().endswith("-USD") else "equity"),
+                asset_class=_ASSET_CLASS.get(asset_class, asset_class),
                 venue=order.get("venue", self.venue),
                 cycle_id=cycle,
                 client_order_id=oms.client_order_id(cycle, ticker, n),
                 sector=order.get("sector"),
                 meta={k: order.get(k) for k in ("strategy", "score", "kelly_fraction", "var_contribution",
                                                 "kraken_pair", "win_prob", "agreement", "rationale",
-                                                "components", "calibration_evidence", "regime",
+                                                "components", "evidence", "confidence", "expected_edge", "regime",
                                                 "round_trip_cost", "cost_detail")
                       if order.get(k) is not None},
             )
-            res = await self.executor.submit(intent, returns_history=returns_history)
+            res = await self.executor.submit(intent)
             logger.info(f"{res.client_order_id}: {res.state} ({res.reason or 'ok'})")
             results.append(res.to_dict())
         return results
+
+    @staticmethod
+    def _being_priced(o: dict) -> bool:
+        """An option order still moving along its prices belongs to that task: between a cancel
+        and the next attempt the broker's view would read as cancelled."""
+        n = len((o.get("payload") or {}).get("ladder") or [])
+        age = (datetime.now(timezone.utc) - o["created_at"]).total_seconds()
+        return n > 0 and age < (n + 1) * (option_orders.STEP_SECONDS + 10)
 
     async def sync_open_orders(self) -> int:
         """Poll the broker for orders still open and book new fills (real brokers only)."""
@@ -85,14 +98,16 @@ class ExecutionAgent:
         for o in open_orders:
             coid = o["client_order_id"]
             pkg = (o.get("payload") or {}).get("package")
+            if self._being_priced(o):
+                continue
             if pkg:  # a spread leg: the broker knows the package, which reports every leg
                 if pkg in packages_seen:
                     continue
                 packages_seen.add(pkg)
-                updated += await self._sync_package(broker, pkg)
+                updated += await self._sync_package(broker, pkg, o["payload"].get("attempts", 1))
                 continue
             try:
-                info = await broker.client.get_order_by_client_id(coid)
+                info = await option_orders.combined(broker.client, coid, (o.get("payload") or {}).get("attempts", 1))
             except Exception as exc:
                 logger.warning(f"order sync failed for {coid}: {exc}")
                 continue
@@ -116,9 +131,9 @@ class ExecutionAgent:
                     updated += 1
         return updated
 
-    async def _sync_package(self, broker, pkg: str) -> int:
+    async def _sync_package(self, broker, pkg: str, attempts: int = 1) -> int:
         try:
-            info = await broker.client.get_order_by_client_id(pkg)
+            info = await option_orders.combined(broker.client, pkg, attempts)
         except Exception as exc:
             logger.warning(f"package sync failed for {pkg}: {exc}")
             return 0

@@ -115,9 +115,11 @@ class Orchestrator:
             )
             with psycopg2.connect(conn_str) as conn:
                 with conn.cursor() as cur:
+                    # NUMERIC arrives as Decimal, which cannot be mixed with the float
+                    # sizing and drawdown arithmetic: cast here, at the boundary.
                     cur.execute("""
-                        SELECT ticker, direction, quantity, avg_entry_price,
-                               current_price, (quantity * current_price) AS notional
+                        SELECT ticker, direction, quantity::float8, avg_entry_price::float8,
+                               current_price::float8, (quantity * current_price)::float8 AS notional
                         FROM positions WHERE status = 'open'
                     """)
                     rows = cur.fetchall()
@@ -126,7 +128,7 @@ class Orchestrator:
                     positions = {r[0]: dict(zip(cols, r)) for r in rows}
                     total_notional = sum(p["notional"] for p in positions.values())
 
-                    cur.execute("SELECT cash_balance FROM portfolio_state ORDER BY id DESC LIMIT 1")
+                    cur.execute("SELECT cash_balance::float8 FROM portfolio_state ORDER BY id DESC LIMIT 1")
                     row = cur.fetchone()
                     cash = row[0] if row else float(os.getenv("INITIAL_CAPITAL_USD", 10000))
 
@@ -333,7 +335,6 @@ class Orchestrator:
                                                "halted": recon["halted"]}
                 executed = await self.execution_agent.run(
                     orders=approved_orders, cycle_id=cycle_id,
-                    returns_history=risk_agent.last_returns_history,
                 ) if approved_orders else []
                 audit["executed"] = executed
                 audit["steps"].append({"agent": "ExecutionAgent", "status": "ok",
@@ -355,7 +356,7 @@ class Orchestrator:
                 audit["hedge"] = {
                     "regime": hedge_state.get("regime"),
                     "needs_rebalance": hedge_state.get("needs_rebalance"),
-                    "proposal": hedge_state.get("proposal"),
+                    "proposals": hedge_state.get("proposals"),
                     "greeks": hedge_state.get("greeks"),
                     "tail_sleeve": hedge_state.get("tail_sleeve"),
                     "net_premium_usd": option_pnl.get("net_premium_usd"),
@@ -574,24 +575,24 @@ class Orchestrator:
         news = (self._last_news or {}).get("ticker_sentiment") or {}
         sources = {s["strategy"] for s in signals if s.get("strategy")} | {"news_sentiment"}
         with connect() as conn:
-            resolved = store.resolve_due(conn, now, price)
-            states = store.skill_states(conn, sources, regime)
-            buckets = store.calibration_buckets(conn)
+            store.adopt_legacy(conn)
+            resolved = store.resolve_due(conn, now, lambda tk: provider.get_close_series(tk, days=400))
+            evidence = store.evidence(conn, sources, regime, now)
             statuses = store.statuses(conn)
         ensemble = combiner.build_ensemble(
-            signals, regime, skill_states=states, calibration_buckets=buckets, statuses=statuses,
+            signals, regime, evidence=evidence, statuses=statuses,
             mode=TRADING_MODE, news_sentiment=news, regime_confidence=regime_result.get("confidence"),
         )
         raw = [(c["source"], e["ticker"], c["score"]) for e in ensemble for c in e["components"]]
         with connect() as conn:
             recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, price, cost=cost)
-        skills = {src: combiner.skill_for(src, regime, states) for src in sources}
+        skills = {src: combiner.skill_for(evidence[src]) for src in sources}
         kg_written = feedback.write_skills(self.regime_agent.db, regime, skills, now.isoformat())
         for e in ensemble:
             logger.info(f"Ensemble {e['ticker']}: {e['rationale']}")
         return ensemble, {"tickers": len(tickers), "ensemble": len(ensemble), "resolved": resolved,
                           "recorded": recorded, "kg_skills_written": kg_written,
-                          "calibration_evidence": sum(b["n"] for b in buckets)}
+                          "proven_sources": sorted(s for s, sk in skills.items() if sk["weight"] > 0)}
 
     # ── Background cycles ──────────────────────────────────────────────────────
 

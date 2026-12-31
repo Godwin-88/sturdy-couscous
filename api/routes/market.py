@@ -263,15 +263,6 @@ def get_quotes(tickers: str = ""):
             rets = hist["Close"].pct_change().dropna()
             realized_vol = float(rets.tail(20).std() * (252 ** 0.5)) if len(rets) >= 5 else 0.0
 
-            iv_rank: float | None = None
-            try:
-                info = t_obj.fast_info
-                iv_rank = getattr(info, "implied_volatility", None)
-                if iv_rank is not None:
-                    iv_rank = float(iv_rank)
-            except Exception:
-                pass
-
             results.append({
                 "ticker":       ticker,
                 "display":      DISPLAY_NAME.get(ticker, ticker),
@@ -280,7 +271,6 @@ def get_quotes(tickers: str = ""):
                 "prev_close":   round(prev_close, 4),
                 "daily_chg":    round(daily_chg, 6),
                 "realized_vol": round(realized_vol, 4),
-                "iv_rank":      round(iv_rank, 4) if iv_rank is not None else None,
                 "volume":       int(hist["Volume"].iloc[-1]) if "Volume" in hist.columns else None,
             })
         except Exception as e:

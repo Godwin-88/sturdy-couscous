@@ -1,16 +1,17 @@
-"""Backtest risk: the live sizing and pre-trade checks, on simulated state.
+"""Backtest risk: the live pre-trade checks on simulated state.
 
-The same stack as a live order, in the same order:
+In the order a live trade meets them:
 
   1. Drawdown halt (circuit breaker)
-  2. Half-Kelly notional from the Rust engine x position cap (RiskAgent)
+  2. Half-Kelly notional from the Rust engine x position cap
   3. Sector cap (RiskAgent)
   4. Incremental covariance VaR of the trade against the book, Rust (RiskAgent)
   5. The Rust pre-trade gateway (`BacktestGate`): the same checks the live gate
      runs (order and position notional, gross, concentration, VaR budget with
      delta-normal and historical simulation, drawdown and daily-loss breakers)
 
-so a backtest is sized and constrained exactly as live trading would be. Only
+so a backtest is constrained as live trading would be. It is *not* sized as live
+trading is: see SIZING. Only
 returns available on the simulated day are used (no look-ahead). Quotes are
 synthetic at the day's close with zero spread, so spread, staleness and rate
 limit checks never bind here; fees and slippage are modelled by the engines.
@@ -52,6 +53,11 @@ VAR_WINDOW        = 60    # RiskAgent: last 60 daily returns for incremental VaR
 GATE_HISTORY      = 250   # RiskAgent: last 250 returns go to the gate
 FALLBACK_VOL      = 0.03
 
+# A backtest asks what a signal would have done if it were believed, so it maps the
+# score to a win probability. Live trading believes nothing until a source's own
+# record proves an edge (RiskAgent._edge), and would have sized most of these at 0.
+SIZING = "score taken at face value; live trading also requires a proven edge"
+
 SECTOR_MAP: dict[str, str] = {
     "SPY": "equity_broad",      "QQQ": "equity_tech",
     "XLF": "equity_financials", "XLE": "equity_energy",
@@ -72,7 +78,7 @@ def instrument(ticker: str) -> "G.Instrument":
 
 
 def kelly_fraction(score: float, risk_weight: Optional[float] = None) -> float:
-    """Half-Kelly fraction from the Rust engine (identical to RiskAgent._kelly_fraction)."""
+    """Half-Kelly fraction for a score taken at face value (see SIZING)."""
     try:
         score = float(score)
     except (TypeError, ValueError):
@@ -83,7 +89,7 @@ def kelly_fraction(score: float, risk_weight: Optional[float] = None) -> float:
 
 
 def net_kelly(signal: Mapping[str, Any], nav: float, price: float, prices: Mapping[str, pd.Series]):
-    """Half-Kelly net of trading costs, the live rule (RiskAgent._net_kelly).
+    """Half-Kelly net of trading costs for a score taken at face value (see SIZING).
 
     σ_d from the last 60 daily returns up to the simulated day, horizon
     SIGNAL_HORIZON_DAYS, ADV from `signal["adv"]` when the loader has volume
@@ -108,7 +114,7 @@ def net_kelly(signal: Mapping[str, Any], nav: float, price: float, prices: Mappi
 
 
 def target_notional(score: float, nav: float, risk_weight: Optional[float] = None) -> float:
-    """Live position size for a signal: nav x half-Kelly x position cap."""
+    """Backtest position size for a signal: nav x half-Kelly x position cap."""
     return nav * kelly_fraction(score, risk_weight) * MAX_POSITION_PCT
 
 
@@ -185,7 +191,7 @@ class BacktestGate:
         return decision
 
     def summary(self) -> dict:
-        return {"orders_checked": self.checked, "rejections_by_check": dict(self.rejections),
+        return {"sizing": SIZING, "orders_checked": self.checked, "rejections_by_check": dict(self.rejections),
                 "limits": self.limits.to_dict() if hasattr(self.limits, "to_dict") else None}
 
 

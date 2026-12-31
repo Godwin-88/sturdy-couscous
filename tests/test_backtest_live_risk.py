@@ -19,13 +19,15 @@ def _prices(n=300, seed=0):
     return {t: pd.Series(100 * np.exp(np.cumsum(rng.normal(0, 0.01, n))), index=idx) for t in ("SPY", "GLD")}
 
 
-def test_backtest_kelly_is_the_live_kelly():
-    import risk_agent
-
-    agent = risk_agent.RiskAgent.__new__(risk_agent.RiskAgent)
-    for s in (-1.0, -0.3, 0.0, 1e-9, 0.2, 0.7, 1.0):
-        assert risk_sim.kelly_fraction(s) == pytest.approx(agent._kelly_fraction({"score": s}), abs=0)
-    assert risk_sim.target_notional(1.0, 1e6) == pytest.approx(1e6 * agent._kelly_fraction({"score": 1.0}) * 0.20)
+def test_backtest_takes_the_score_at_face_value_and_says_so():
+    """Live sizing needs a proven edge (RiskAgent._edge); a backtest asks "what if it were believed"."""
+    b, top = 1.5, 0.75
+    for s in (-1.0, -0.3, 0.2, 0.7, 1.0):
+        p = 1 / (1 + b) + abs(s) * (top - 1 / (1 + b))
+        assert risk_sim.kelly_fraction(s) == pytest.approx((p * b - (1 - p)) / b / 2, rel=1e-12)
+    assert risk_sim.kelly_fraction(0.0) == 0.0 and risk_sim.kelly_fraction(1e-9) < 1e-9
+    assert risk_sim.target_notional(1.0, 1e6) == pytest.approx(1e6 * risk_sim.kelly_fraction(1.0) * 0.20)
+    assert "proven edge" in risk_sim.BacktestGate().summary()["sizing"]
     assert risk_sim.kelly_fraction(float("nan")) == 0.0
 
 

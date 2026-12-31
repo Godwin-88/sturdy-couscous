@@ -283,7 +283,7 @@ def _fetch_regime_history(start_date: Optional[str] = None, end_date: Optional[s
 
 class OptimizeRequest(BaseModel):
     tickers: list[str] = Field(..., description="List of tickers to optimize")
-    method: str = Field("mvo", description="Optimization method: mvo, risk_parity, max_diversification")
+    method: str = Field("mvo", description="Optimization method: mvo, risk_parity")
     constraint_long_only: bool = True
     max_weight: float = Field(0.25, ge=0.05, le=1.0)
     target_return: Optional[float] = None
@@ -1179,141 +1179,24 @@ def _factor_interpretation(model) -> str:
 
 @router.post("/optimize")
 def post_portfolio_optimize(req: OptimizeRequest):
-    """Mean-Variance Optimization with configurable constraints."""
-    if len(req.tickers) < 2:
-        raise HTTPException(status_code=400, detail="Need at least 2 tickers for optimization")
+    """Weights from past prices (portfolio_opt). Refuses rather than dropping an asset."""
+    import portfolio_opt
+    from agent.trading import assets
 
-    # Fetch historical returns
-    returns_dict: dict[str, np.ndarray] = {}
-    for ticker in req.tickers:
-        df = _fetch_price_series(ticker, "2023-01-01", datetime.utcnow().strftime("%Y-%m-%d"))
-        if df is None or df.empty:
-            continue
-        rets = df["Close"].pct_change().dropna().values
-        if len(rets) > 20:
-            returns_dict[ticker] = rets
-
-    if len(returns_dict) < 2:
-        raise HTTPException(status_code=400, detail="Could not fetch sufficient price data")
-
-    # Align lengths
-    min_len = min(len(v) for v in returns_dict.values())
-    aligned = {k: v[-min_len:] for k, v in returns_dict.items()}
-
-    # Compute mean returns and covariance
-    tickers_list = list(aligned.keys())
-    returns_matrix = np.column_stack([aligned[t] for t in tickers_list])
-    mean_rets = np.array([np.mean(aligned[t]) for t in tickers_list]) * 252  # Annualized
-    cov_matrix = np.cov(returns_matrix.T) * 252  # Annualized
-
-    n = len(tickers_list)
-    from scipy.optimize import minimize
-
-    if req.method == "mvo":
-        # Mean-Variance Optimization
-        def portfolio_stats(weights):
-            port_ret = np.dot(weights, mean_rets)
-            port_vol = np.sqrt(np.dot(weights.T, np.dot(cov_matrix, weights)))
-            return port_ret, port_vol
-
-        def neg_sharpe(weights):
-            port_ret, port_vol = portfolio_stats(weights)
-            rf = req.risk_free_rate
-            return -(port_ret - rf) / port_vol if port_vol > 0 else 0
-
-        constraints = [{"type": "eq", "fun": lambda x: np.sum(x) - 1.0}]
-        bounds = [(0, req.max_weight) if req.constraint_long_only else (-req.max_weight, req.max_weight) for _ in range(n)]
-
-        # Initial guess: equal weight
-        x0 = np.array([1.0 / n] * n)
-
-        result = minimize(neg_sharpe, x0, method="SLSQP", bounds=bounds, constraints=constraints, options={"maxiter": 1000})
-        optimal_weights = result.x
-
-        # Compute efficient frontier
-        frontier = []
-        target_rets = np.linspace(min(mean_rets), max(mean_rets), 20)
-        for tr in target_rets:
-            cons = [{"type": "eq", "fun": lambda x, t=tr: np.dot(x, mean_rets) - t},
-                    {"type": "eq", "fun": lambda x: np.sum(x) - 1.0}]
-            res = minimize(lambda w: np.sqrt(np.dot(w.T, np.dot(cov_matrix, w))), x0, method="SLSQP", bounds=bounds, constraints=cons)
-            if res.success:
-                vol = np.sqrt(np.dot(res.x.T, np.dot(cov_matrix, res.x)))
-                frontier.append({"return": round(float(tr), 4), "volatility": round(float(vol), 4)})
-
-        # Current equal-weight position
-        equal_weights = np.array([1.0 / n] * n)
-        eq_ret, eq_vol = portfolio_stats(equal_weights)
-        opt_ret, opt_vol = portfolio_stats(optimal_weights)
-
-        # Min variance portfolio
-        cons_min_var = [{"type": "eq", "fun": lambda x: np.sum(x) - 1.0}]
-        min_var_res = minimize(lambda w: np.sqrt(np.dot(w.T, np.dot(cov_matrix, w))), x0, method="SLSQP", bounds=bounds, constraints=cons_min_var)
-        mv_weights = min_var_res.x
-        mv_ret, mv_vol = portfolio_stats(mv_weights)
-
-        return _sanitize({
-            "method": "mvo",
-            "tickers": tickers_list,
-            "optimal_weights": {t: float(w) for t, w in zip(tickers_list, optimal_weights)},
-            "optimal_portfolio": {
-                "expected_return": opt_ret,
-                "expected_volatility": opt_vol,
-                "sharpe_ratio": (opt_ret - req.risk_free_rate) / opt_vol if opt_vol > 0 else 0,
-            },
-            "equal_weight_portfolio": {
-                "expected_return": eq_ret,
-                "expected_volatility": eq_vol,
-                "sharpe_ratio": (eq_ret - req.risk_free_rate) / eq_vol if eq_vol > 0 else 0,
-            },
-            "min_variance_portfolio": {
-                "weights": {t: float(w) for t, w in zip(tickers_list, mv_weights)},
-                "expected_return": mv_ret,
-                "expected_volatility": mv_vol,
-            },
-            "efficient_frontier": frontier,
-            "covariance_matrix": {t: {t2: float(cov_matrix[i][j]) for j, t2 in enumerate(tickers_list)} for i, t in enumerate(tickers_list)},
-            "correlation_matrix": _compute_corr_matrix(cov_matrix, tickers_list),
-        })
-
-    elif req.method == "risk_parity":
-        # Risk Parity: equal risk contribution
-        def risk_parity_obj(weights):
-            port_vol = np.sqrt(np.dot(weights.T, np.dot(cov_matrix, weights)))
-            marginal_contrib = np.dot(cov_matrix, weights) / port_vol if port_vol > 0 else np.zeros(n)
-            risk_contrib = weights * marginal_contrib
-            target = port_vol / n
-            return np.sum((risk_contrib - target) ** 2)
-
-        cons = [{"type": "eq", "fun": lambda x: np.sum(x) - 1.0}]
-        bounds = [(0, req.max_weight) for _ in range(n)]
-        res = minimize(risk_parity_obj, x0, method="SLSQP", bounds=bounds, constraints=cons, options={"maxiter": 1000})
-
-        rp_weights = res.x
-        rp_vol = np.sqrt(np.dot(rp_weights.T, np.dot(cov_matrix, rp_weights)))
-        rp_ret = np.dot(rp_weights, mean_rets)
-
-        # Compute risk contributions
-        marginal = np.dot(cov_matrix, rp_weights) / rp_vol if rp_vol > 0 else np.zeros(n)
-        risk_contrib = rp_weights * marginal
-
-        return _sanitize({
-            "method": "risk_parity",
-            "tickers": tickers_list,
-            "optimal_weights": {t: float(w) for t, w in zip(tickers_list, rp_weights)},
-            "risk_contributions": {t: float(rc / rp_vol) if rp_vol > 0 else 0 for t, rc in zip(tickers_list, risk_contrib)},
-            "expected_return": rp_ret,
-            "expected_volatility": rp_vol,
-            "sharpe_ratio": (rp_ret - req.risk_free_rate) / rp_vol if rp_vol > 0 else 0,
-        })
-
-    raise HTTPException(status_code=400, detail=f"Unknown method: {req.method}")
-
-
-def _compute_corr_matrix(cov: np.ndarray, tickers: list[str]) -> dict:
-    std = np.sqrt(np.diag(cov))
-    corr = cov / np.outer(std, std)
-    return {t: {t2: float(corr[i][j]) for j, t2 in enumerate(tickers)} for i, t in enumerate(tickers)}
+    tickers = list(dict.fromkeys(t.strip().upper() for t in req.tickers))
+    refused = [why for t in tickers if (why := assets.classify(t)[1])]
+    if refused:
+        raise HTTPException(status_code=422, detail="; ".join(refused))
+    try:
+        if len(tickers) >= 2:
+            portfolio_opt.check_cap(len(tickers), req.max_weight)  # before any download
+        end = datetime.utcnow().strftime("%Y-%m-%d")
+        frames = {t: _fetch_price_series(t, "2023-01-01", end) for t in tickers}
+        closes = {t: f["Close"] if f is not None and "Close" in f else None for t, f in frames.items()}
+        return _sanitize(portfolio_opt.optimise(closes, req.method, req.max_weight, req.constraint_long_only,
+                                                req.risk_free_rate, req.target_return))
+    except portfolio_opt.CannotSolve as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

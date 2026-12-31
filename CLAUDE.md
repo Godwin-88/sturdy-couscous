@@ -25,7 +25,11 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/gate.py` | Pre-trade gate: snapshot → Rust `evaluate` → `risk_decisions` row; `replay` |
 | `agent/trading/executor.py` | Single submitter: validate → gate → autonomy → OMS → broker |
 | `agent/trading/oms.py` | Order state machine, deterministic `client_order_id`, exactly-once fills, ledger |
-| `agent/trading/controls.py` | Kill switch, versioned risk-limit overrides, agent autonomy levels |
+| `agent/trading/controls.py` | Kill switch, versioned risk-limit overrides (with a reason), agent autonomy levels, owner settings |
+| `agent/trading/market.py` | The gate's own price history, volume, open interest and NYSE sessions; callers never supply them |
+| `agent/trading/assets.py` | Asset class read from the symbol; what the system cannot handle is refused |
+| `agent/trading/option_orders.py` | Option market orders become limits from the midpoint to the far side, re-priced in steps |
+| `agent/trading/expiry.py` | Short options in their last week, proposals to close, expired options awaiting assignment |
 | `agent/trading/reconcile.py` | Ledger vs broker positions; a break trips the kill switch |
 | `agent/trading/manual.py` | Gated path for `AlpacaClient.place_*` (UI, hedge agent) |
 | `agent/trading/packages.py` | Multi-leg options: one gate decision for the package, one broker order, a row and booked fills per leg |
@@ -35,6 +39,8 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/evidence.py` | EvidenceChain store in Postgres (hash-chained decisions) |
 | `api/routes/trading.py` | `/trading/*`: controls, approvals, orders, reconcile, replay, `positions/adopt` (dry-run first), `positions/settle` (admin key) |
 | `infra/postgres/migrations/002_trading_core.sql` | Trading tables |
+| `infra/postgres/migrations/005_evidence_once.sql` | One scored forecast per source, ticker and session |
+| `infra/postgres/migrations/006_owner_settings.sql` | Owner settings and a reason for every limit change |
 | `infra/postgres/migrations/004_tier1.sql` | Settlement fills at 0; `signal_outcomes.cost` and `.excluded` (apply by hand to an existing database) |
 
 **Invariants (do not break):**
@@ -52,6 +58,13 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
   and `prefill_order` needs a user trade request on a ticker the user named.
 - Live trading needs both `ALPACA_LIVE=true` and `TRADING_ALLOW_LIVE=true`.
 - Every decision is stored with its full request and must replay identically.
+- The gate loads its own market data (`market.context`). New risk is refused without
+  usable history, with uncovered calls (owner setting), in the last week of a short
+  option, or when the position cannot be sold within a day; an exit is never refused
+  for these. The request's `context.rules` keeps old decisions replayable.
+- Owner settings change only with an admin key and a reason; refusals are recorded.
+- Options are hedged in their own underlying (`quant.gateway.hedge`); an unknown delta
+  means no hedge order.
 - Unknown agents are L0 (advisory); `manual` is L3; `orchestrator` is L1 by default.
 - A failure to read controls or write the audit row rejects the order (fail closed).
 
@@ -59,10 +72,10 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 
 ```
 signals (strategies, KG formulas) + headline sentiment ─► agent/agency/combiner.py
-   weight = measured skill (IC, Rust alpha.skill, partially pooled by regime), 0 if status not tradable
-   Rust alpha.combine → score + agreement;  Rust alpha.calibrate → P(win) from resolved outcomes
-        ─► RiskAgent (Kelly from P(win)) ─► Executor (gate) ─► order payload carries the rationale
-every forecast ─► signal_outcomes ─► resolved after SIGNAL_HORIZON_DAYS ─► skill, calibration,
+   weight = proven skill (IC, Rust alpha.evidence, partially pooled by regime), 0 below 95% confidence
+   Rust alpha.combine → score + agreement;  Rust alpha.edge → expected net edge and its uncertainty
+        ─► RiskAgent (Kelly on the net edge) ─► Executor (gate) ─► order payload carries the rationale
+every forecast ─► signal_outcomes ─► resolved after SIGNAL_HORIZON_DAYS sessions ─► skill, calibration,
                                                        KG ACTIVATED_BY.skill_ic, promotion track record
 ```
 
@@ -77,8 +90,10 @@ every forecast ─► signal_outcomes ─► resolved after SIGNAL_HORIZON_DAYS 
 | `infra/postgres/migrations/003_agency.sql` | Agency tables |
 
 **Invariants:** a source with no demonstrated skill (prior IC 0: `news_sentiment`,
-`llm_sentiment`) has weight 0 until its outcomes show skill; no evidence means
-sizing equals the prior score map; live mode trades only `live` strategies;
+`llm_sentiment`) has weight 0 until its outcomes show skill, as has every other source; **no evidence
+means no bet**; one forecast per source, ticker and session is scored, close to close;
+a source with rare large losses (`AGENCY_OPTION_SELLERS`, or a worst loss over 5 times
+its average gain) needs a positive mean with its tail fitted, and two promotion passes; live mode trades only `live` strategies;
 demotion is always allowed; the agency step failing means no orders that cycle.
 
 ## Frontend navigation (drill-down)

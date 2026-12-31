@@ -60,19 +60,18 @@ def test_listed_options_use_american_delta():
     assert g_am["early_exercise_premium"] > 0
 
 
-def test_kelly_from_the_engine():
-    agent = RiskAgent.__new__(RiskAgent)
-    b, top = 1.5, 0.75
-    for s in (0.25, 0.5, 1.0, -1.0):
-        p = 1 / (1 + b) + abs(s) * (top - 1 / (1 + b))
-        assert agent._kelly_fraction({"score": s}) == pytest.approx((p * b - (1 - p)) / b / 2, rel=1e-12)
-    assert agent._kelly_fraction({"score": 1.0, "risk_weight": 0.5}) == pytest.approx(
-        agent._kelly_fraction({"score": 1.0}) / 2, rel=1e-12)
-    # No information, no bet; garbage in, no bet.
-    assert agent._kelly_fraction({"score": 0.0}) == 0.0
-    assert agent._kelly_fraction({"score": 1e-9}) < 1e-9
-    assert agent._kelly_fraction({"score": float("nan")}) == 0.0
-    assert agent._kelly_fraction({}) == 0.0
+def test_edge_from_the_engine():
+    """The plan's worked example: 60 independent bets averaging +0.10σ do not pay a 10 bp cost."""
+    tau = 0.5 / 50.4 ** 0.5
+    e = quant.alpha.edge(60, 0.10, 0.025, 0.001, tau)
+    assert e["mean"] == pytest.approx(0.0229, abs=5e-5) and e["confidence"] == pytest.approx(0.391, abs=5e-4)
+    assert e["edge"] == pytest.approx(-0.00043, abs=5e-6) and e["fraction"] == 0
+    # Unlimited evidence: half-Kelly for a normal return, edge/σ² (Thorp 2006).
+    full = quant.alpha.edge(1e12, 0.10, 0.025, 0.001, tau)
+    assert full["fraction"] == pytest.approx(0.5 * 0.0015 / 0.025 ** 2, rel=1e-6)
+    good = {"n": 1e6, "z_bar": 1.0, "sigma": 0.02, "cost": 0.0, "tau": tau}
+    for bad in ({"sigma": None}, {"cost": None}, {"sigma": float("nan")}, {"z_bar": float("inf")}):
+        assert quant.alpha.edge(**{**good, **bad})["fraction"] == 0
 
 
 def _prices(seed=0, n=120):

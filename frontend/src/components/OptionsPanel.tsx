@@ -113,7 +113,7 @@ export default function OptionsPanel({ onNavigate }: { onNavigate?: (tab: string
   const [sugMeta, setSugMeta] = useState<{ regime: string; regime_confidence: number; spot_estimate: number | null; dte: number; active_strategies: string[]; lens: string; max_loss_cap_pct: number; nav: number; alt_expirations: string[]; alt_count: number; primary_count: number } | null>(null);
   const [loadingSug, setLoadingSug] = useState(false);
   const [sugErr, setSugErr] = useState<string | null>(null);
-  const [rejected, setRejected] = useState<{ strategy: string; max_loss_pct_nav: number; reason: string }[]>([]);
+  const [rejected, setRejected] = useState<{ strategy: string; max_loss_pct_nav: number | null; reason: string }[]>([]);
 
   const [lens, setLens] = useState<"average" | "defensive">("defensive");
   const [regimeOverride, setRegimeOverride] = useState<string>("");
@@ -662,6 +662,12 @@ export default function OptionsPanel({ onNavigate }: { onNavigate?: (tab: string
                 </button>
               </div>
 
+              {hedgeState.hedges?.map(h => (
+                <div key={h.symbol} className="text-slate-400">
+                  {h.symbol}: net delta <b className="text-slate-100">{h.net_delta == null ? "unknown" : h.net_delta.toFixed(0)}</b> shares, {h.reason}
+                </div>
+              ))}
+
               {/* 3D Greeks exposure */}
               <Greeks3DVisualization greeks={hedgeState.greeks} title="Portfolio Greeks 3D" size={170} />
             </>
@@ -1069,7 +1075,7 @@ function OrderModal({
               </div>
               {matching && (
                 <div className="text-[10px] text-slate-500 font-mono pt-1 border-t border-brand-900/40">
-                  {matching.strategy} (agent) · maxP {fmt$(matching.max_profit_low)} · maxL {fmt$(matching.max_loss)} — edits re-compute above
+                  {matching.strategy} (agent) · maxP {matching.max_profit_low == null ? "unlimited" : fmt$(matching.max_profit_low)} · maxL {matching.loss_unlimited ? `unlimited (${fmt$(matching.max_loss)} if the price doubles)` : fmt$(matching.max_loss)} — edits re-compute above
                 </div>
               )}
             </div>
@@ -1095,7 +1101,7 @@ function OrderModal({
           {matching && (
             <div className="rounded border border-brand-800/50 bg-brand-950/10 px-3 py-2 text-[11px] font-mono text-slate-300 space-y-0.5">
               <div className="text-brand-300 uppercase tracking-widest text-[10px]">Strategy: {matching.strategy}</div>
-              <div>maxP <b className="text-emerald-400">{fmt$(matching.max_profit_low)}</b> · maxL <b className="text-red-400">{fmt$(matching.max_loss)}</b> · RR <b className="text-slate-100">{matching.risk_reward_pct != null ? matching.risk_reward_pct.toFixed(2) : "-"}</b></div>
+              <div>maxP <b className="text-emerald-400">{matching.max_profit_low == null ? "unlimited" : fmt$(matching.max_profit_low)}</b> · maxL <b className="text-red-400">{matching.loss_unlimited ? `unlimited (${fmt$(matching.max_loss)} if the price doubles)` : fmt$(matching.max_loss)}</b> · RR <b className="text-slate-100">{matching.risk_reward_pct != null ? matching.risk_reward_pct.toFixed(2) : "-"}</b></div>
               <div>premium <b className="text-slate-100">{fmt$(matching.est_premium)}</b> · budget <b className="text-slate-100">{matching.budget_pct.toFixed(1)}%</b>{matching.liquidity_ok ? <span className="text-emerald-400"> · liq ✓</span> : <span className="text-brand-400"> · liq low</span>}</div>
             </div>
           )}
@@ -1243,8 +1249,8 @@ function StrategyCard({ s, sugMeta, onOpenTicket }: { s: OptionSuggestion; sugMe
 
       <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] font-mono text-slate-300">
         <span>prem {fmt$(s.est_premium)}</span>
-        <span className="text-emerald-400">maxP {fmt$(s.max_profit_low)}</span>
-        <span className="text-red-400">maxL {fmt$(s.max_loss)}</span>
+        <span className="text-emerald-400">maxP {s.max_profit_low == null ? "unlimited" : fmt$(s.max_profit_low)}</span>
+        <span className="text-red-400">maxL {s.loss_unlimited ? `unlimited (${fmt$(s.max_loss)} if the price doubles)` : fmt$(s.max_loss)}</span>
         {s.max_loss_pct_nav != null && (
           <span className={clsx("font-bold", s.max_loss_pct_nav > (sugMeta?.max_loss_cap_pct ?? 5) ? "text-red-400" : "text-slate-400")}>
             {s.max_loss_pct_nav.toFixed(1)}% NAV
