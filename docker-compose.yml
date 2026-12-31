@@ -150,7 +150,7 @@ services:
       - ./docs:/app/docs            # P8 architecture/parity/runbook docs
       - ./docker-compose.yml:/app/docker-compose.yml
       - ./.env.example:/app/.env.example
-    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload --timeout-graceful-shutdown 10
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/health\")'"]
       interval: 10s
