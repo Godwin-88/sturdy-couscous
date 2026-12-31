@@ -23,6 +23,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 import pandas as pd
 from loguru import logger
 
+from common import events
+
 from ._compat import agent_module
 from .quant import gateway
 
@@ -122,7 +124,12 @@ def bars(symbols: Mapping[str, str], now: float, fetch: bool = True) -> Dict[str
         _down.append("the last download failed")
         for k in [k for k in _bars if k[1] != end]:
             del _bars[k]
-        for k, f in fetch_bars(want, s.add(end, -(WINDOW + 1)), end).items():
+        with events.span("market_data", symbols=sorted(want), asked=len(want)) as ev:
+            got = fetch_bars(want, s.add(end, -(WINDOW + 1)), end)
+            ev.set(got=len(got), missing=sorted(set(want) - set(got)))
+            if set(want) - set(got):
+                ev.unknown("no price history")
+        for k, f in got.items():
             f = f.copy()
             f.index = [pd.Timestamp(t).date() for t in f.index]
             f = f[[d <= end and s.is_session(d) for d in f.index]]
@@ -142,6 +149,23 @@ def _judge(f: Optional[pd.DataFrame], end: date) -> Optional[str]:
     s = _sessions()
     old = s.number(end) - s.number(f.index[-1])
     return f"last price is {old} sessions old" if old > MAX_STALE else None
+
+
+def problem(now: float) -> Optional[str]:
+    """Why today's decisions would rest on old prices, or None: the market's own daily series."""
+    try:
+        end = last_session(now)
+        f = bars({MARKET: "equity"}, now).get(MARKET)
+        if why := _judge(f, end):
+            return f"{MARKET}: {why}"
+        old = _sessions().number(end) - _sessions().number(f.index[-1])
+        return f"{MARKET}: the last session is missing" if old else None
+    except Exception as exc:
+        return f"prices not available ({type(exc).__name__})"
+
+
+def is_open(now: float) -> bool:
+    return _sessions().place(datetime.fromtimestamp(now, tz=timezone.utc))[1]
 
 
 def histories(names: Mapping[str, str], sectors: Mapping[str, Optional[str]], now: float,

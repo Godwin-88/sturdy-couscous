@@ -380,4 +380,5 @@ CREATE TABLE IF NOT EXISTS user_risk_prefs (
 \ir migrations/011_comparison_state.sql
 \ir migrations/012_ledger_checks.sql
 \ir migrations/013_evidence_entries.sql
+\ir migrations/014_system_events.sql
 \ir migrations/roles.sql

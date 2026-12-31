@@ -108,6 +108,7 @@ def test_an_order_is_refused_while_another_session_holds_the_gate(db):
 
 
 def test_a_session_that_went_to_sleep_loses_its_locks(db, monkeypatch):
+    monkeypatch.setattr(pool, "_pools", {})  # connections kept by earlier tests have the usual limit
     monkeypatch.setitem(pool.LIMITS, "idle_in_transaction_session_timeout", 700)  # 15 s in use; the same rule
     with pytest.raises(psycopg2.Error):
         with connect() as conn:

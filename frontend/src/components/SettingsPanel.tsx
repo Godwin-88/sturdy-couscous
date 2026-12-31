@@ -2,7 +2,7 @@
  * Settings: the owner's account and every outside service the platform uses.
  *
  *   /settings/overview             what works now: broker, AI model, data; what to do next
- *   /settings/brokers|ai|data|chains   the services of one kind
+ *   /settings/brokers|ai|data|alerts|chains   the services of one kind
  *   /settings/<group>/<service>    connect, check, change or remove one service
  *   /settings/account              the owner, and the last changes
  *
@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import clsx from "clsx";
-import {
+import { Bell,
   AlertTriangle, ArrowLeft, Bot, CheckCircle2, ChevronRight, Circle, Database, ExternalLink, Eye, EyeOff, Link2,
   Loader2, Lock, LogOut, Wallet,
 } from "lucide-react";
@@ -22,7 +22,7 @@ import {
 import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
 import { sectionById, sectionUrl } from "@/lib/nav";
 
-const SUBS = ["overview", "brokers", "ai", "data", "chains", "account"] as const;
+const SUBS = ["overview", "brokers", "ai", "data", "alerts", "chains", "account"] as const;
 type Sub = typeof SUBS[number];
 type Group = ConnectorInfo["group"];
 
@@ -30,6 +30,7 @@ const GROUPS: Record<Group, { title: string; lead: string; icon: typeof Wallet }
   brokers: { title: "Brokers", lead: "Accounts that can take your orders. Start with a practice account: no real money is involved.", icon: Wallet },
   ai: { title: "AI models", lead: "One model reads news, answers your questions and explains the screens. Connect several and switch whenever you like.", icon: Bot },
   data: { title: "Data", lead: "Extra sources for the agents. The platform works without them.", icon: Database },
+  alerts: { title: "Alarms", lead: "How the platform reaches you when something goes wrong.", icon: Bell },
   chains: { title: "Blockchains", lead: "Optional markets on test networks. Use a wallet made for testing only.", icon: Link2 },
 };
 const VENUE_NAMES: Record<string, string> = { simulated: "Simulation (inside the platform)" };

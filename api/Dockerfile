@@ -28,6 +28,8 @@ RUN --mount=type=cache,target=/root/.cache/pip pip install "pip>=25.1,<27"
 COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
 COPY --from=engine /wheels /wheels
+# The commit it was built from: /health/ready compares the API's with the agent's.
+COPY --from=engine /src/.git/HEAD /etc/quant_engine_ref
 RUN pip install --no-cache-dir /wheels/quant_engine-*.whl && rm -rf /wheels
 
 COPY . .

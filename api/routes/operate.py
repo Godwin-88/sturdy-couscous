@@ -1,0 +1,93 @@
+"""What the platform did and whether it works: events, promises, health, alarms (plan OER2 to OER4, GFR2)."""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Dict, List, Optional
+
+from common.db import connect, reports
+from fastapi import APIRouter, Depends, HTTPException, Query
+from psycopg2.extras import RealDictCursor
+
+from agent.trading import alarms, health, promises
+from routes.trading import _jsonable, require_admin
+
+router = APIRouter(prefix="/operate", tags=["operate"])
+
+COLUMNS = "id, at, trace_id, span_id, parent_id, service, name, duration_ms, outcome, reason, cause, body"
+
+
+def _rows(sql: str, *args: Any) -> List[Dict[str, Any]]:
+    with reports() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(sql, args)
+        return [_jsonable(dict(r)) for r in cur.fetchall()]
+
+
+@router.get("/health")
+def get_health() -> Dict[str, Any]:
+    """Every part with its age, and the five promises."""
+    parts = health.parts()
+    kept: Optional[List[Dict[str, Any]]] = None
+    if parts[0]["ok"]:
+        with reports() as conn:
+            kept = [_jsonable(p) for p in promises.measure(conn, time.time())]
+    return {"ready": all(p["ok"] is not False for p in parts), "parts": parts, "promises": kept}
+
+
+@router.get("/events")
+def get_events(name: Optional[str] = Query(None, max_length=40), outcome: Optional[str] = Query(None, pattern="^(ok|refused|failed|unknown)$"),
+               cause: Optional[str] = Query(None, max_length=400), order: Optional[str] = Query(None, max_length=128),
+               hours: float = Query(24, gt=0, le=24 * 90), limit: int = Query(100, ge=1, le=500)) -> List[Dict[str, Any]]:
+    return _rows(f"""SELECT {COLUMNS} FROM system_events WHERE at > NOW() - make_interval(secs => %s)
+                       AND (%s::text IS NULL OR name = %s) AND (%s::text IS NULL OR outcome = %s) AND (%s::text IS NULL OR cause = %s)
+                       AND (%s::text IS NULL OR body ->> 'client_order_id' = %s) ORDER BY at DESC, id DESC LIMIT %s""",
+                 hours * 3600, name, name, outcome, outcome, cause, cause, order, order, limit)
+
+
+@router.get("/causes")
+def get_causes(hours: float = Query(24, gt=0, le=24 * 90)) -> List[Dict[str, Any]]:
+    """What went wrong or was refused, equal reasons counted together."""
+    return _rows("""SELECT name, outcome, cause, count(*) AS n, min(at) AS first, max(at) AS last FROM system_events
+                    WHERE outcome <> 'ok' AND at > NOW() - make_interval(secs => %s)
+                    GROUP BY 1, 2, 3 ORDER BY n DESC, last DESC LIMIT 50""", hours * 3600)
+
+
+@router.get("/traces/{trace_id}")
+def get_trace(trace_id: str) -> List[Dict[str, Any]]:
+    """Every step of one cycle or request. A cycle's id is accepted with its dashes."""
+    rows = _rows(f"SELECT {COLUMNS} FROM system_events WHERE trace_id = %s ORDER BY at, id LIMIT 1000", trace_id.replace("-", "").lower())
+    if not rows:
+        raise HTTPException(404, "Nothing is recorded under this number.")
+    return rows
+
+
+@router.get("/alarms")
+def get_alarms(limit: int = Query(100, ge=1, le=500)) -> Dict[str, Any]:
+    from common.connectors import configured
+
+    rows = _rows("""SELECT a.*, (SELECT count(*) FROM alarm_messages m WHERE m.alarm_id = a.id AND m.sent) AS messages,
+                      (SELECT to_jsonb(m) - 'id' FROM alarm_messages m WHERE m.alarm_id = a.id ORDER BY m.id DESC LIMIT 1) AS last_message
+                    FROM alarms a ORDER BY (closed_at IS NULL) DESC, opened_at DESC LIMIT %s""", limit)
+    well = _rows("SELECT session, at, sent, error FROM alarm_messages WHERE kind = 'well' ORDER BY id DESC LIMIT 1")
+    return {"alarms": rows, "email": configured("email"), "last_well": well[0] if well else None}
+
+
+@router.get("/alarms/{alarm_id}")
+def get_alarm(alarm_id: int) -> Dict[str, Any]:
+    rows = _rows("SELECT * FROM alarms WHERE id = %s", alarm_id)
+    if not rows:
+        raise HTTPException(404, "There is no such alarm.")
+    return {**rows[0], "messages": _rows("SELECT kind, at, sent, error FROM alarm_messages WHERE alarm_id = %s ORDER BY id", alarm_id)}
+
+
+@router.post("/alarms/test")
+def test_message(who: str = Depends(require_admin)) -> Dict[str, Any]:
+    """Send one message now, to see that it arrives."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO alarm_messages (kind, sent, error) VALUES ('test', FALSE, 'being sent') RETURNING id")
+        m = {"kind": "test", "alarm": None, "id": cur.fetchone()[0]}
+    alarms.deliver([m])
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT sent, error FROM alarm_messages WHERE id = %s", (m["id"],))
+        sent, error = cur.fetchone()
+    return {"sent": sent, "error": error}

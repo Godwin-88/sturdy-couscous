@@ -30,7 +30,9 @@ export const SECTIONS: Section[] = [
   { id: "holdings", label: "Holdings" },
   { id: "account", label: "Account" },
   { id: "optionpnl", label: "Option income" },
-  { id: "cycles", label: "Cycles" },
+  { id: "cycles", label: "Cycles", entityNoun: "Steps" },
+  { id: "health", label: "Health", entityNoun: "Cause" },
+  { id: "alarms", label: "Alarms", entityNoun: "Alarm" },
   { id: "backups", label: "Backups" },
   { id: "planned", label: "Planned" },
   {
@@ -119,6 +121,7 @@ export const SECTIONS: Section[] = [
       { id: "brokers", label: "Brokers" },
       { id: "ai", label: "AI models" },
       { id: "data", label: "Data" },
+      { id: "alerts", label: "Alarms" },
       { id: "chains", label: "Blockchains" },
       { id: "account", label: "Account" },
     ],
@@ -193,12 +196,12 @@ export const PLACES: Place[] = [
   planned("results", "days", "Days", { step: "11", answers: "What happened each day, which rule made or lost the money, and what you wrote about it?", meanwhile: { label: "See the account now", to: "/results/account" } }),
   planned("results", "live", "Live against backtest", { step: "11", answers: "Do real fills and results match what the test promised?", meanwhile: { label: "See the signals' own record", to: "/research/signals" } }),
 
+  { menu: "operate", path: "operate/health", label: "Health", section: "health" },
+  { menu: "operate", path: "operate/alarms", label: "Alarms", section: "alarms" },
   { menu: "operate", path: "operate/cycles", label: "Cycles", section: "cycles" },
   { menu: "operate", path: "operate/backups", label: "Backups", section: "backups" },
   { menu: "operate", path: "operate/agents", label: "Agent performance", section: "risk", sub: "agents" },
   { menu: "operate", path: "operate/engine", label: "Engine check", section: "risk", sub: "parity" },
-  planned("operate", "health", "Health", { step: "4a", answers: "Which part of the platform is slow, stopped or out of date?", meanwhile: { label: "See the last cycles", to: "/operate/cycles" } }),
-  planned("operate", "alarms", "Alarms", { step: "4a", answers: "What went wrong, when, and were you told by e-mail?" }),
   planned("operate", "cases", "Cases", { step: "7", answers: "Which problems are still open, and who closes them?" }),
 
   { menu: "settings", path: "settings/connections", label: "Connections", section: "settings" },

@@ -32,7 +32,7 @@ class Field:
 class Connector:
     id: str
     name: str
-    group: str                    # brokers | ai | data | chains
+    group: str                    # brokers | ai | data | chains | alerts
     summary: str                  # what it is for, in the owner's words
     fields: Tuple[Field, ...]
     orders: Tuple[str, ...] = ()  # which orders it can carry: stocks, crypto
@@ -155,6 +155,19 @@ CONNECTORS: List[Connector] = [
         limits="Used when the books are loaded into the graph; load them again after changing the model."),
     Connector("speechmatics", "Speechmatics", "data", "Turns earnings calls into text for the research agent.",
               (_key("SPEECHMATICS_API_KEY"),), signup="https://portal.speechmatics.com/settings/api-keys"),
+
+    # ── Alarms ───────────────────────────────────────────────────────────────
+    Connector("email", "Alarms by e-mail", "alerts", "Writes to you when something goes wrong, and once after each session that all is well.", (
+        Field("to", "Send alarms to", "ALARM_EMAIL_TO", required=True, help="Your e-mail address."),
+        Field("server", "E-mail service", "ALARM_EMAIL_SERVER", "select", default="smtp.gmail.com:587", options=(
+            ("smtp.gmail.com:587", "Gmail"), ("smtp.mail.yahoo.com:587", "Yahoo"), ("smtp.mail.me.com:587", "iCloud"),
+            ("smtp.zoho.com:587", "Zoho"), ("smtp.fastmail.com:587", "Fastmail"))),
+        Field("account", "Sent from this account", "ALARM_EMAIL_ACCOUNT", required=True,
+              help="The address you sign in with. It can be the same as above."),
+        Field("password", "App password", "ALARM_EMAIL_PASSWORD", "secret", required=True,
+              help="Not your normal password. Gmail: turn on 2-Step Verification, then create one at myaccount.google.com/apppasswords."),
+    ), signup="https://myaccount.google.com/apppasswords",
+        limits="Messages never contain balances or positions. Checking sends one test message."),
 
     # ── Chains ───────────────────────────────────────────────────────────────
     Connector("dreamdex", "DreamDEX on Somnia", "chains", "Event contracts on the Somnia test network.", (

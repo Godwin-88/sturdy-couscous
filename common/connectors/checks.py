@@ -181,6 +181,26 @@ async def chain(c: registry.Connector, v: Mapping[str, str]) -> Dict[str, Any]:
     return {"ok": True, "message": "The network answers and its helper program is running."}
 
 
+def _email(v: Mapping[str, str]) -> Dict[str, Any]:
+    import smtplib
+
+    from agent.trading import alarms
+
+    try:
+        alarms.send_email(*alarms.text_of({"kind": "test", "alarm": None}), dict(v))
+    except smtplib.SMTPAuthenticationError:
+        return {"ok": False, "message": "The e-mail service refused the password. Use an app password, not your normal one."}
+    except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused):
+        return {"ok": False, "message": "The e-mail service refused one of the addresses."}
+    return {"ok": True, "message": f"A test message is on its way to {v['to']}. Look in the spam folder if it does not arrive."}
+
+
+async def email(v: Mapping[str, str]) -> Dict[str, Any]:
+    if any(v[k].count("@") != 1 or any(ch.isspace() for ch in v[k]) for k in ("to", "account")):
+        return {"ok": False, "message": "Enter one e-mail address in each field."}
+    return await asyncio.to_thread(_email, v)
+
+
 async def check(cid: str, v: Mapping[str, str]) -> Dict[str, Any]:
     c = registry.BY_ID[cid]
     missing = [f.label for f in c.fields if f.required and not v.get(f.name) and f.kind != "model"]
@@ -195,7 +215,7 @@ async def check(cid: str, v: Mapping[str, str]) -> Dict[str, Any]:
             out = await practice(cid, v)
         else:
             out = await {"alpaca": alpaca, "kraken": kraken, "ibkr": ibkr, "fred": fred, "speechmatics": speechmatics,
-                         "embeddings": embeddings}[cid](v)
+                         "embeddings": embeddings, "email": email}[cid](v)
     except (httpx.TimeoutException, asyncio.TimeoutError):
         out = {"ok": False, "message": f"{c.name} did not answer in time."}
     except (httpx.TransportError, httpx.InvalidURL, OSError):

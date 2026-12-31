@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from loguru import logger
 
+from common import events
 from common.connectors import BrokerUnavailable
 from common.connectors.venues import VenueError
 
@@ -85,6 +86,17 @@ async def compare(connect, broker, chosen: Optional[Mapping[str, Any]] = None, *
     """Read one broker and compare. A failed read is recorded as unknown, never as an empty account."""
     from . import reconcile
 
+    with events.span("comparison", venue=broker.name) as ev:
+        r = await _compare(reconcile, connect, broker, chosen, now, while_ordering)
+        ev.set(checked=r["checked"], breaks=len(r["breaks"]), halted=r["halted"])
+        if r["state"] == "unknown":
+            ev.unknown(r["reason"])
+        elif r["state"] == "break":
+            ev.failed("the ledger and the broker differ")
+        return r
+
+
+async def _compare(reconcile, connect, broker, chosen, now, while_ordering) -> Dict[str, Any]:
     try:
         held = await asyncio.wait_for(_read(connect, broker, chosen), READ_SECONDS)
     except Exception as exc:

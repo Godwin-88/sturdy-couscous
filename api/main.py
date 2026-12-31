@@ -6,6 +6,7 @@ WebSocket endpoint broadcasts live agent events from Redis pub/sub.
 import asyncio
 import json
 import os
+import threading
 from contextlib import asynccontextmanager
 
 import redis.asyncio as aioredis
@@ -36,6 +37,9 @@ from routes.creditgraph    import router as creditgraph_ui_router
 from routes.fund           import router as fund_router
 from routes.trading        import router as trading_router
 from routes.charts         import router as charts_router
+from routes.operate        import router as operate_router
+from agent.trading         import alarms
+from common                import events
 
 # ── CreditGraph (P10): Attestcoin × Creditcoin risk surface, mounted at /api/v1 ──
 try:
@@ -49,6 +53,7 @@ except Exception:  # pragma: no cover - import-time guard keeps gateway booting
     _CREDITGRAPH_AVAILABLE = False
 
 load_dotenv()
+os.environ.setdefault("SERVICE_NAME", "api")
 
 REDIS_URL = (
     f"redis://{os.getenv('REDIS_HOST', 'redis')}:"
@@ -59,6 +64,10 @@ REDIS_URL = (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("GraphAlpha API starting")
+    # The watcher runs here and not in the agent, so that a stopped agent is noticed.
+    stop = threading.Event()
+    if os.getenv("ALARMS", "on") == "on":
+        threading.Thread(target=alarms.run_forever, args=(stop,), name="alarms", daemon=True).start()
     if _CREDITGRAPH_AVAILABLE:
         try:
             await creditgraph_init_neo4j()
@@ -67,6 +76,7 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"CreditGraph init skipped (non-fatal): {e}")
     yield
+    stop.set()
     if _CREDITGRAPH_AVAILABLE:
         try:
             await creditgraph_close_redis()
@@ -91,12 +101,53 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+
+class RequestEvents:
+    """One event for each request that changes something, fails or takes over a second (plan OER2). The many quick
+    reads of the open screens are left out: they would bury the rest. Every answer names its trace."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"].startswith(("/metrics", "/health")):
+            return await self.app(scope, receive, send)
+        status = 500
+
+        async def answer(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                message = {**message, "headers": [*message["headers"], (b"x-trace-id", ev.trace_id.encode())]}
+            await send(message)
+
+        with events.trace():
+            ev = events.Span("request", {"method": scope["method"]})
+            token = events.enter(ev)
+            try:
+                await self.app(scope, receive, answer)
+            finally:
+                ms = events.leave(ev, token)
+                if scope["method"] not in ("GET", "HEAD", "OPTIONS") or status >= 400 or ms > 1000:
+                    route = scope.get("route")
+                    ev.set(route=getattr(route, "path", None) or "unknown address", status=status)
+                    if status >= 500:
+                        ev.failed(f"HTTP {status}")
+                    elif status >= 400:
+                        ev.refused(f"HTTP {status}")
+                    events.record(ev)
+
+
+app.add_middleware(RequestEvents)
+
 # Prometheus metrics sub-app
 metrics_app = make_asgi_app()
 app.mount("/metrics", metrics_app)
 
 app.include_router(trading_router)
 app.include_router(charts_router)
+app.include_router(operate_router)
 app.include_router(agent_router)
 app.include_router(signals_router)
 app.include_router(positions_router)
@@ -131,8 +182,20 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 
 @app.get("/health")
-def health():
+@app.get("/health/live")
+def live():
+    """This process answers. Whether the platform works is `/health/ready`."""
     return {"status": "ok", "version": "1.0.0"}
+
+
+@app.get("/health/ready")
+def ready():
+    """Every part with its age; 503 when one is known to be down. For people and alarms: it restarts nothing."""
+    from agent.trading import health
+
+    parts = health.parts()
+    ok = all(p["ok"] is not False for p in parts)
+    return JSONResponse({"ready": ok, "parts": parts}, status_code=200 if ok else 503)
 
 
 # ── WebSocket: live agent event stream ────────────────────────────────────────

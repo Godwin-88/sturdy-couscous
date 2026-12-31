@@ -48,7 +48,7 @@ BEGIN
     END LOOP;
 END $$;
 
--- Which statements cost the most (docs/runbook_database.md); collected once the server has loaded the library.
+-- Which statements cost the most (docs/runbook_alarms.md); collected once the server has loaded the library.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_stat_statements') THEN
@@ -70,12 +70,20 @@ DO $$
 DECLARE t TEXT;
 BEGIN
     FOREACH t IN ARRAY ARRAY['risk_decisions', 'order_events', 'fills', 'reconciliation_runs', 'evidence_entries', 'evidence_checks',
-                             'evidence_store', 'cash_entries', 'trading_control_log', 'connector_log', 'system_events']
+                             'evidence_store', 'cash_entries', 'trading_control_log', 'connector_log', 'system_events', 'system_event_days']
     LOOP
         IF to_regclass('public.' || t) IS NOT NULL THEN
             EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON public.%I FROM ga_app', t);
         END IF;
     END LOOP;
+END $$;
+
+DO $$
+BEGIN
+    IF to_regprocedure('public.tidy_system_events()') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION tidy_system_events() FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION tidy_system_events() TO ga_app;
+    END IF;
 END $$;
 
 -- ga_read: everything but people and keys. A new table is closed to it until the next start has looked at its name.

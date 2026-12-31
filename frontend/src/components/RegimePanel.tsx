@@ -114,13 +114,13 @@ export default function RegimePanel({ onNavigate }: { onNavigate?: (tab: string)
 
   const liveRegime = data.regime;
   const liveConfidence = data.regime_confidence;
-  const effectiveRegime = bench?.regime || liveRegime || "Neutral";
+  const effectiveRegime = bench?.regime || liveRegime || "Not known";
   const effectiveConfidence = bench?.confidence ?? liveConfidence;
   const meta = REGIME_META[effectiveRegime] ?? {
     color: "text-slate-300", bg: "bg-slate-800 border-slate-600", desc: "Unknown",
   };
 
-  const confWidth = `${Math.round(effectiveConfidence * 100)}%`;
+  const confWidth = `${Math.round((effectiveConfidence ?? 0) * 100)}%`;
   const liveActiveSet = new Set(data.active_strategies);
   const eligible = bench?.eligible ?? [];
   const activeInEligible = eligible.filter(s => liveActiveSet.has(s.name));
@@ -173,7 +173,7 @@ export default function RegimePanel({ onNavigate }: { onNavigate?: (tab: string)
           <span className="text-[10px] text-slate-500 font-mono">
             {bench?.is_override && bench?.live_regime
               ? `live: ${bench.live_regime} @ ${Math.round((bench.live_confidence || 0) * 100)}%`
-              : `live @ ${Math.round(liveConfidence * 100)}%`}
+              : liveConfidence === null ? "live: not known" : `live @ ${Math.round(liveConfidence * 100)}%`}
           </span>
         </div>
         <div className="text-[10px] text-slate-500 mt-0.5">{meta.desc}</div>
@@ -183,13 +183,13 @@ export default function RegimePanel({ onNavigate }: { onNavigate?: (tab: string)
       <div>
         <div className="flex justify-between text-[10px] text-slate-400 mb-1">
           <span>Effective confidence</span>
-          <span>{fmtPct(effectiveConfidence)}</span>
+          <span>{effectiveConfidence === null ? "Not known" : fmtPct(effectiveConfidence)}</span>
         </div>
         <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
           <div
             className={clsx("h-full rounded-full transition-all duration-500",
-              effectiveConfidence > 0.75 ? "bg-emerald-500" :
-              effectiveConfidence > 0.55 ? "bg-brand-500" : "bg-red-500")}
+              (effectiveConfidence ?? 0) > 0.75 ? "bg-emerald-500" :
+              (effectiveConfidence ?? 0) > 0.55 ? "bg-brand-500" : "bg-red-500")}
             style={{ width: confWidth }}
           />
         </div>
@@ -294,9 +294,9 @@ export default function RegimePanel({ onNavigate }: { onNavigate?: (tab: string)
 
       {/* Cycle stats (live only) */}
       <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-700">
-        <Stat label="Signals" value={String(data.signals_generated)} />
-        <Stat label="Approved" value={String(data.orders_approved)} />
-        <Stat label="Cycle"    value={`${data.cycle_duration_s.toFixed(1)}s`} />
+        <Stat label="Signals" value={String(data.signals_generated ?? "—")} />
+        <Stat label="Approved" value={String(data.orders_approved ?? "—")} />
+        <Stat label="Cycle"    value={data.cycle_duration_s === null ? "—" : `${data.cycle_duration_s.toFixed(1)}s`} />
       </div>
     </div>
   );

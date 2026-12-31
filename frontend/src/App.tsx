@@ -7,7 +7,6 @@ import {
 
 import RegimePanel         from "@/components/RegimePanel";
 import PnLDashboard        from "@/components/PnLDashboard";
-import AgentLog            from "@/components/AgentLog";
 import GraphCanvas         from "@/components/GraphCanvas";
 import SignalsTable        from "@/components/SignalsTable";
 import BacktestWorkspace   from "@/components/BacktestWorkspace";
@@ -39,6 +38,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import Today from "@/components/Today";
 import PlannedPage from "@/components/PlannedPage";
 import BackupsPage from "@/components/BackupsPage";
+import { AlarmsPage, CyclesPage, HealthPage } from "@/components/OperatePages";
 import Workspace from "@/components/workspace/Workspace";
 import { locate, redirectFor, sectionUrl } from "@/lib/nav";
 import { researchApi, hypothesisApi } from "@/lib/api";
@@ -152,7 +152,9 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "holdings":     return scroll(<div className="p-4"><BrokerTablePanel onNavigate={onNavigate} /></div>);
     case "account":      return scroll(<div className="p-4"><PnLDashboard onNavigate={onNavigate} /></div>);
     case "optionpnl":    return scroll(<div className="p-4"><OptionPnlPanel /></div>);
-    case "cycles":       return <div className="h-full p-4"><AgentLog /></div>;
+    case "cycles":       return <CyclesPage />;
+    case "health":       return <HealthPage />;
+    case "alarms":       return <AlarmsPage />;
     case "backups":      return <BackupsPage />;
     case "orders":       return <SignalsTab onNavigate={onNavigate} />;
     case "options":      return <OptionsPanel onNavigate={onNavigate} />;

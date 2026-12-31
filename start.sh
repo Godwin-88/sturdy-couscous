@@ -166,7 +166,8 @@ ensure_env() {
   fi
   # Logins with only the rights each program needs (infra/postgres/migrations/roles.sql).
   local k
-  for k in POSTGRES_APP_PASSWORD POSTGRES_READ_PASSWORD; do
+  [[ "$(env_get GRAFANA_PASSWORD)" != admin ]] || set_env GRAFANA_PASSWORD ""
+  for k in POSTGRES_APP_PASSWORD POSTGRES_READ_PASSWORD GRAFANA_PASSWORD; do
     [[ -n "$(env_get $k)" ]] || { set_env $k "$(rand 32)"; ok "generated $k"; }
   done
   # Encrypts the keys saved on the Settings page. Kept out of the database and its backups on purpose.

@@ -97,6 +97,7 @@ const TOOLS_PART1: WebMCPTool[] = [
     },
     async function(input) {
       const regime = input.regime ? String(input.regime) : (await agentApi.status()).regime;
+      if (!regime) throw new Error("The regime is not known: no cycle finished within the last hour.");
       const res = await webmcpApi.activeStrategies(regime);
       return ok(res);
     },

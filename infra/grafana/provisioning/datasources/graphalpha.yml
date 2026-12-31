@@ -1,0 +1,18 @@
+# Read with ga_read: no people, no keys, no settings, and nothing can be changed (plan PAR2, GFR1).
+apiVersion: 1
+prune: true
+datasources:
+  - name: Ledger
+    uid: ledger
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: ga_read
+    isDefault: true
+    editable: false
+    jsonData: {database: "$POSTGRES_DB", sslmode: disable, postgresVersion: 1600, maxOpenConns: 3, maxIdleConns: 1}
+    secureJsonData: {password: "$POSTGRES_READ_PASSWORD"}
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    editable: false

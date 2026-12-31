@@ -40,6 +40,7 @@ from research_agent import ResearchAgent
 from news_agent import NewsAgent
 from macro_calendar import MacroCalendarAgent
 from kg_signal_generator import KGSignalGenerator
+from common import events
 from common.db import connect
 from hedge_agent import HedgeAgent
 from dreamdex_agent import DreamDEXAgent
@@ -54,9 +55,10 @@ from common.redis_publisher import publish_signal_batch, publish_heartbeat
 load_dotenv()
 
 # ── Metrics ───────────────────────────────────────────────────────────────────
-LOOP_COUNTER    = Counter("agent_loop_total", "Number of completed agent loops")
+LOOP_COUNTER    = Counter("agent_loop_total", "Agent cycles by how they ended", ["outcome"])
 SIGNAL_GAUGE    = Gauge("active_signals", "Number of active signals this cycle")
 PNL_GAUGE       = Gauge("portfolio_pnl_usd", "Current unrealised PnL in USD")
+PNL_GAUGE.set(float("nan"))   # not known is not zero
 DRAWDOWN_GAUGE  = Gauge("portfolio_drawdown_pct", "Current drawdown from peak")
 DATA_SOURCE_GAUGE = Gauge(
     "market_data_source",
@@ -102,6 +104,7 @@ class Orchestrator:
         self.portfolio_peak  = 0.0
         self.halted          = False
         self._tick           = 0
+        self._tidied         = float("-inf")
         self._last_news: dict = {}   # NewsAgent runs every NEWS_EVERY ticks; reuse between runs
 
     async def _get_portfolio_state(self) -> dict:
@@ -113,12 +116,45 @@ class Orchestrator:
             return _marks().portfolio(conn)
 
     async def run_cycle(self) -> dict:
-        """One full agent cycle. Returns a structured audit record."""
+        """One full agent cycle. Returns a structured audit record, with how it ended."""
+        from trading import market
+        from trading.quant import engine_build, engine_version
+
+        cycle_id, now = str(uuid.uuid4()), time.time()
+        with events.trace(cycle_id), events.span("cycle", tick=self._tick + 1, mode=TRADING_MODE, in_session=market.is_open(now),
+                                                 interval_s=LOOP_INTERVAL, engine_version=engine_version(), engine_build=engine_build()) as ev:
+            audit = await self._cycle(cycle_id)
+            old = await asyncio.to_thread(market.problem, now)
+            audit["outcome"], audit["error"] = self._ended(audit, old)
+            getattr(ev, audit["outcome"], lambda _: None)(audit["error"])
+            ev.set(regime=audit.get("regime"), confidence=audit.get("regime_confidence"), fresh=old is None,
+                   signals=len(audit.get("signals") or []), sized=len(audit.get("sized_orders") or []),
+                   orders=len(audit.get("executed") or []), step=audit.get("failed_step"))
+        LOOP_COUNTER.labels(audit["outcome"]).inc()
+        if audit["outcome"] != "ok":
+            logger.error(f"cycle {cycle_id} {audit['outcome']}: {audit['error']}")
+        await self._persist_cycle_audit(audit, cycle_id)
+        return audit
+
+    # Without these a cycle decided or traded on nothing, whatever else worked.
+    NEEDED = ("Valuation", "Agency", "ExecutionAgent")
+
+    def _ended(self, audit: dict, old_prices: str | None) -> tuple[str, str | None]:
+        """failed: an error, or a step that everything rests on; unknown: finished on prices that are not current."""
+        if audit.get("error"):
+            return "failed", audit["error"]
+        for s in audit["steps"]:
+            if s.get("status") == "error" and s["agent"] in self.NEEDED:
+                audit["failed_step"] = s["agent"]
+                return "failed", f"{s['agent']}: {s.get('error')}"
+        return ("unknown", old_prices) if old_prices else ("ok", None)
+
+    async def _cycle(self, cycle_id: str) -> dict:
         cycle_start = time.time()
         self._tick += 1
         audit = {"timestamp": datetime.utcnow().isoformat(), "steps": [], "tick": self._tick}
-        cycle_id = "unassigned"
         signals: list[dict] = []
+        defi_candidates: list[dict] = []
 
         # ── Step 0: What the book is worth now, and the loss limits ───────────
         # Before anything can fail or be decided: a loss counts even when nothing trades.
@@ -126,7 +162,9 @@ class Orchestrator:
 
         try:
             # ── Step 1: Regime classification ─────────────────────────────────
-            regime_result = await self.regime_agent.run()
+            with events.span("regime") as ev:
+                regime_result = await self.regime_agent.run()
+                ev.set(regime=regime_result["regime"], confidence=regime_result["confidence"])
             regime        = regime_result["regime"]
             audit["regime"]            = regime
             audit["regime_confidence"] = regime_result["confidence"]
@@ -145,7 +183,9 @@ class Orchestrator:
             news_result: dict = {}
             if self._tick % NEWS_EVERY == 0:
                 try:
-                    news_result = await self.news_agent.run(max_articles=40)
+                    with events.span("news") as ev:
+                        news_result = await self.news_agent.run(max_articles=40)
+                        ev.set(articles=news_result.get("articles", 0))
                     await self._cache_news(news_result)
                     audit["steps"].append({"agent": "NewsAgent", "status": "ok",
                                            "articles": news_result.get("articles", 0)})
@@ -157,7 +197,9 @@ class Orchestrator:
             macro_result: dict = {}
             if self._tick % MACRO_EVERY == 0:
                 try:
-                    macro_result = await self.macro_agent.run(lookahead_days=7)
+                    with events.span("macro") as ev:
+                        macro_result = await self.macro_agent.run(lookahead_days=7)
+                        ev.set(events=macro_result.get("events", 0))
                     await self._cache_macro(macro_result)
                     audit["steps"].append({"agent": "MacroCalendarAgent", "status": "ok",
                                            "events": macro_result.get("events", 0)})
@@ -168,9 +210,11 @@ class Orchestrator:
             # ── Step 2c: KG Formula signals ────────────────────────────────────
             kg_signals: list[dict] = []
             try:
-                kg_signals = await self.kg_signals.run(
-                    regime=regime, tickers=KG_SIGNAL_TICKERS
-                )
+                with events.span("graph_signals", symbols=KG_SIGNAL_TICKERS) as ev:
+                    kg_signals = await self.kg_signals.run(
+                        regime=regime, tickers=KG_SIGNAL_TICKERS
+                    )
+                    ev.set(signals=len(kg_signals))
                 audit["steps"].append({"agent": "KGSignalGenerator", "status": "ok",
                                        "signals": len(kg_signals)})
             except Exception as e:
@@ -222,12 +266,13 @@ class Orchestrator:
                 logger.warning(f"DeFiAgent failed: {e}")
 
             # ── Step 3: Price/vol signal generation ───────────────────────────
-            cycle_id = str(uuid.uuid4())
             timestamp = datetime.utcnow().isoformat()
-            signals = await self.signal_agent.run(
-                regime=regime,
-                active_strategies=regime_result["active_strategies"]
-            )
+            with events.span("signals") as ev:
+                signals = await self.signal_agent.run(
+                    regime=regime,
+                    active_strategies=regime_result["active_strategies"]
+                )
+                ev.set(signals=len(signals))
 
             # Merge KG formula signals into the main signal list. Each signal is
             # one source's forecast; nothing is sized from it directly.
@@ -252,9 +297,11 @@ class Orchestrator:
             # Fail closed: if the agency store is unavailable nothing is sized.
             ensemble: list[dict] = []
             try:
-                ensemble, agency_audit = await asyncio.to_thread(
-                    self._agency_step, signals, regime, regime_result, cycle_id
-                )
+                with events.span("weighing", signals=len(signals)) as ev:
+                    ensemble, agency_audit = await asyncio.to_thread(
+                        self._agency_step, signals, regime, regime_result, cycle_id
+                    )
+                    ev.set(tradable=sum(e.get("direction") in ("buy", "sell") for e in ensemble))
                 audit["agency"] = agency_audit
                 audit["steps"].append({"agent": "Agency", "status": "ok", **agency_audit})
             except Exception as e:
@@ -272,7 +319,9 @@ class Orchestrator:
             # ── Step 4: Risk sizing (Python + Rust quant_engine) ──────────────
             from risk_agent import RiskAgent
             risk_agent = RiskAgent()
-            approved_orders = await risk_agent.run(signals=tradable, cycle_id=cycle_id)
+            with events.span("sizing", tradable=len(tradable)) as ev:
+                approved_orders = await risk_agent.run(signals=tradable, cycle_id=cycle_id)
+                ev.set(sized=len(approved_orders))
             audit["sized_orders"] = approved_orders
             audit["steps"].append({"agent": "RiskAgent", "status": "ok",
                                    "approved": len(approved_orders),
@@ -349,8 +398,8 @@ class Orchestrator:
 
             # ── Step 6: Circuit breaker check ─────────────────────────────────
             portfolio = await self._get_portfolio_state()
-            pnl       = portfolio.get("unrealised_pnl_usd", 0.0)
-            PNL_GAUGE.set(pnl)
+            pnl       = portfolio.get("unrealised_pnl_usd")
+            PNL_GAUGE.set(pnl if pnl is not None else float("nan"))
 
             # The breaker's own figures: the high-water mark survives a restart, and a deposit
             # or withdrawal is neither a gain nor a loss.
@@ -377,14 +426,13 @@ class Orchestrator:
             audit["error"] = str(e)
 
         audit["cycle_duration_s"] = round(time.time() - cycle_start, 2)
-        LOOP_COUNTER.inc()
 
         # ── EvidenceChain (P11 U25/U26): signed hash-chain of this cycle ──
         try:
             from trading import evidence
             res = evidence.append(
                 "graphalpha:evidence",
-                cycle_id or "unassigned",
+                cycle_id,
                 audit.get("regime", "?"),
                 [{"agents": [step.get("agent") for step in audit.get("steps", [])],
                   "signals": len(signals),
@@ -396,7 +444,6 @@ class Orchestrator:
 
         # Persist to Postgres for research endpoints
         try:
-            asyncio.create_task(self._persist_cycle_audit(audit, cycle_id))
             asyncio.create_task(self._persist_signal_archive(signals, cycle_id))
             asyncio.create_task(self._persist_kg_edge_snapshots(audit))
         except Exception as e:
@@ -479,10 +526,14 @@ class Orchestrator:
         except Exception as exc:
             logger.error(f"fills not synced before the valuation: {exc}")
         try:
-            valuation = await self.execution_agent.mark_book()
+            with events.span("valuation") as ev:
+                valuation = await self.execution_agent.mark_book()
+                if valuation.get("unknown"):
+                    ev.unknown(valuation["unknown"])
         except Exception as exc:
             logger.exception(f"the book could not be valued: {exc}")
             valuation = {"equity": None, "unknown": f"valuation failed: {exc}"}
+            audit["steps"].append({"agent": "Valuation", "status": "error", "error": str(exc)})
         audit["valuation"] = {k: valuation.get(k) for k in ("equity", "unknown")}
         audit["breakers"] = self._run_breakers(valuation)
         try:
@@ -664,8 +715,8 @@ class Orchestrator:
                 with conn.cursor() as cur:
                     cur.execute("""
                         INSERT INTO agent_cycle_audit
-                            (cycle_id, duration_s, regime, regime_confidence, sub_agents, signals, rejections)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
+                            (cycle_id, duration_s, regime, regime_confidence, sub_agents, signals, rejections, outcome, error)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """, (
                         cycle_id,
                         audit.get("cycle_duration_s", 0.0),
@@ -674,6 +725,8 @@ class Orchestrator:
                         json.dumps(audit.get("steps", [])),
                         json.dumps(audit.get("signals", [])),
                         json.dumps(audit.get("rejections", [])),
+                        audit.get("outcome"),
+                        events.clean(audit["error"]) if audit.get("error") else None,
                     ))
             logger.debug(f"Persisted agent_cycle_audit cycle_id={cycle_id}")
         except Exception as e:
@@ -760,6 +813,7 @@ class Orchestrator:
                 with connect() as conn, conn.cursor() as cur:
                     cur.execute("SELECT 1")
                 if since is not None:
+                    events.event("database", "failed", "no database: no cycle ran", duration_ms=(time.time() - since) * 1000)
                     logger.warning(f"database back after {time.time() - since:.0f} s: cycles go on")
                 return
             except Exception as exc:
@@ -768,6 +822,29 @@ class Orchestrator:
                     logger.critical(f"no database: no cycle runs until it answers ({type(exc).__name__})")
                 await asyncio.sleep(every)
 
+    async def _until(self, then: float, every: float = 30.0) -> None:
+        """Wait for the next cycle, which starts one interval after the last one started, however long it took.
+        Meanwhile orders at a real broker are looked at, so that a fill is in the ledger within a minute."""
+        while (left := then - time.monotonic()) > 0:
+            await asyncio.sleep(min(left, every))
+            if then - time.monotonic() > 5:
+                try:
+                    await self.execution_agent.sync_open_orders()
+                except Exception as exc:
+                    logger.warning(f"open orders not checked between the cycles: {type(exc).__name__}")
+            await self._tidy()
+
+    async def _tidy(self) -> None:
+        """Once a day: events older than 90 days become daily totals."""
+        if time.monotonic() - self._tidied < 86400:
+            return
+        self._tidied = time.monotonic()
+        try:
+            with connect(60) as conn, conn.cursor() as cur:
+                cur.execute("SELECT tidy_system_events()")
+        except Exception as exc:
+            logger.warning(f"old events not tidied: {exc}")
+
     async def main_loop(self):
         logger.info(f"Orchestrator starting | mode={TRADING_MODE} | "
                     f"interval={LOOP_INTERVAL}s | max_dd={MAX_DRAWDOWN:.0%}")
@@ -775,12 +852,14 @@ class Orchestrator:
 
         while True:
             await self._wait_for_database()
+            started = time.monotonic()
             await self.run_cycle()
 
             if self._tick % RESEARCH_EVERY == 0:
-                await self.run_research_cycle()
+                with events.trace(), events.span("research"):
+                    await self.run_research_cycle()
 
-            await asyncio.sleep(LOOP_INTERVAL)
+            await self._until(started + LOOP_INTERVAL)
 
 
 if __name__ == "__main__":

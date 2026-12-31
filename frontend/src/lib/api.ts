@@ -26,14 +26,15 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 export interface AgentStatus {
-  regime:            string;
-  regime_confidence: number;
+  /** null: no cycle finished within the last hour, so nothing is known. */
+  regime:            string | null;
+  regime_confidence: number | null;
   active_strategies: string[];
-  signals_generated: number;
-  orders_approved:   number;
+  signals_generated: number | null;
+  orders_approved:   number | null;
   last_cycle_at:     string | null;
   halted:            boolean;
-  cycle_duration_s:  number;
+  cycle_duration_s:  number | null;
 }
 
 export interface RegimeBenchSpot {
@@ -1773,7 +1774,7 @@ export interface ConnectorField {
   saved: boolean | null; hint: string;
 }
 export interface ConnectorInfo {
-  id: string; name: string; group: "brokers" | "ai" | "data" | "chains"; summary: string; limits: string; signup: string;
+  id: string; name: string; group: "brokers" | "ai" | "data" | "alerts" | "chains"; summary: string; limits: string; signup: string;
   orders: string[]; practice: boolean; service: string;
   state: "ok" | "problem" | "unchecked" | "off"; source: "settings" | "env" | null; note: string; checked_at: string | null;
   fields: ConnectorField[];
@@ -1969,6 +1970,34 @@ export interface BackupStatus {
   runs: Record<string, { kind: string; finished_at: string | null; ok: boolean | null; last_good: string | null }>;
   copies: string;
 }
+
+export interface HealthPart { id: string; name: string; ok: boolean | null; says: string; age_s: number | null; link: string }
+export interface PlatformPromise {
+  code: string; what: string; target: number; link: string; events: number; failed: number; allowed: number; left: number;
+  last_hour: number; this_session: number; cause: string | null; last_failure: string | null; kept: number | null;
+  level: "urgent" | "ordinary" | null; release_ok: boolean;
+}
+export interface SystemEvent {
+  id: number; at: string; trace_id: string; span_id: string; parent_id: string | null; service: string; name: string; duration_ms: number | null;
+  outcome: "ok" | "refused" | "failed" | "unknown"; reason: string | null; cause: string | null; body: Record<string, unknown>;
+}
+export interface EventCause { name: string; outcome: SystemEvent["outcome"]; cause: string | null; n: number; first: string; last: string }
+interface AlarmMessage { kind: string; at: string; sent: boolean; error: string | null }
+interface AlarmBase { id: number; code: string; urgent: boolean; what: string; done: string | null; link: string; opened_at: string; closed_at: string | null }
+export interface AlarmRow extends AlarmBase { messages: number; last_message: AlarmMessage | null }
+
+export const operateApi = {
+  health: () => apiFetch<{ ready: boolean; parts: HealthPart[]; promises: PlatformPromise[] | null }>("/operate/health"),
+  causes: (hours: number) => apiFetch<EventCause[]>(`/operate/causes?hours=${hours}`),
+  events: (q: { name?: string; outcome?: string; cause?: string; order?: string; hours?: number; limit?: number }) => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "") p.set(k, String(v));
+    return apiFetch<SystemEvent[]>(`/operate/events?${p}`);
+  },
+  trace: (id: string) => apiFetch<SystemEvent[]>(`/operate/traces/${encodeURIComponent(id)}`),
+  alarms: () => apiFetch<{ alarms: AlarmRow[]; email: boolean; last_well: { session: string; at: string; sent: boolean; error: string | null } | null }>("/operate/alarms"),
+  alarm: (id: string) => apiFetch<AlarmBase & { messages: AlarmMessage[] }>(`/operate/alarms/${encodeURIComponent(id)}`),
+};
 
 export const tradingApi = {
   controls: () => apiFetch<TradingControlsState>("/trading/controls"),

@@ -129,9 +129,19 @@ def engine_version() -> str:
     return getattr(quant_engine, "__version__", "unknown")
 
 
+def engine_build() -> str:
+    """The commit the engine of this container was built from (written by the Dockerfile)."""
+    try:
+        with open("/etc/quant_engine_ref") as f:
+            return f.read().strip()[:12]
+    except OSError:
+        return "unknown"
+
+
 __all__ = [
     "american",
     "bsm_greeks",
+    "engine_build",
     "engine_version",
     "gateway",
     "incremental_var",

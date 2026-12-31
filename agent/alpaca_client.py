@@ -146,6 +146,7 @@ class AlpacaClient:
             "id": str(o.id), "status": o.status.value if o.status else "unknown",
             "filled_qty": float(o.filled_qty or 0),
             "filled_avg_price": float(o.filled_avg_price) if o.filled_avg_price else None,
+            "filled_at": o.filled_at.timestamp() if getattr(o, "filled_at", None) else None,
             # A multi-leg order reports each leg's own fill.
             "legs": [{"symbol": str(l.symbol), "filled_qty": float(l.filled_qty or 0),
                       "filled_avg_price": float(l.filled_avg_price) if l.filled_avg_price else None,

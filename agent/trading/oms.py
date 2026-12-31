@@ -23,10 +23,12 @@ cash exactly once.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from common import events
 from loguru import logger
 from psycopg2.errors import LockNotAvailable
 
@@ -305,6 +307,9 @@ def book_pending(connect) -> int:
                 with conn.cursor() as cur:
                     cur.execute("UPDATE pending_fills SET booked_at = NOW() WHERE id = %s", (r["id"],))
             booked += 1
+            waited = time.time() - r["created_at"].timestamp()
+            events.event("fill", client_order_id=r["client_order_id"], filled_qty=float(r["cumulative_qty"]), attempt=r["attempts"],
+                         lag_s=waited, duration_ms=waited * 1000)
         except Exception as exc:
             logger.critical(f"waiting fill of {r['client_order_id']} still not booked: {exc}")
             with connect() as conn, conn.cursor() as cur:

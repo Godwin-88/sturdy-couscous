@@ -29,14 +29,15 @@ def agent_status():
     if raw:
         return json.loads(raw)
     return {
-        "regime":            "LowVolatility",
-        "regime_confidence": 0.65,
+        # Nothing is known: no cycle finished within the last hour.
+        "regime":            None,
+        "regime_confidence": None,
         "active_strategies": [],
-        "signals_generated": 0,
-        "orders_approved":   0,
+        "signals_generated": None,
+        "orders_approved":   None,
         "last_cycle_at":     None,
         "halted":            False,
-        "cycle_duration_s":  0.0,
+        "cycle_duration_s":  None,
     }
 
 

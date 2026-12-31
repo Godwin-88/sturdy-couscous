@@ -15,9 +15,11 @@ TRADING_ALLOW_LIVE=true (see agent/trading/live.py).
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any
 
+from common import events
 from loguru import logger
 
 try:  # imported as agent.execution_agent (API) or execution_agent (agent container)
@@ -154,6 +156,11 @@ class ExecutionAgent:
                 row, applied = oms.record_cumulative_fill(conn, coid, info["filled_qty"], info["filled_avg_price"],
                                                           max(float(info.get("fee") or 0) - float(row["fees"] or 0), 0.0))
                 updated += int(applied)
+                if applied:
+                    at = info.get("filled_at")  # when the broker filled it, if it says so
+                    lag = time.time() - at if at else None
+                    events.event("fill", client_order_id=coid, symbol=row["symbol"], broker=row["venue"], filled_qty=info["filled_qty"],
+                                 lag_s=lag, duration_ms=lag * 1000 if lag is not None else None)
             end = _ALPACA_TERMINAL.get(info["status"])
             if end and row["state"] in ("submitted", "partially_filled"):
                 oms.transition(conn, coid, end, {"sync": info["status"]})

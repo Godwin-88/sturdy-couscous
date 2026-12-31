@@ -1,0 +1,423 @@
+{
+ "uid": "honest",
+ "title": "3. Is it honest?",
+ "description": "Forecasts against what happened, after costs.",
+ "tags": [
+  "graphalpha"
+ ],
+ "editable": false,
+ "schemaVersion": 41,
+ "version": 1,
+ "refresh": "1m",
+ "timezone": "browser",
+ "time": {
+  "from": "now-24h",
+  "to": "now"
+ },
+ "templating": {
+  "list": [
+   {
+    "name": "app",
+    "type": "constant",
+    "hide": 2,
+    "query": "http://localhost:5173",
+    "current": {
+     "text": "http://localhost:5173",
+     "value": "http://localhost:5173"
+    }
+   }
+  ]
+ },
+ "links": [
+  {
+   "type": "dashboards",
+   "tags": [
+    "graphalpha"
+   ],
+   "title": "Dashboards",
+   "asDropdown": false
+  }
+ ],
+ "panels": [
+  {
+   "id": 1,
+   "title": "Forecasts recorded and resolved",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "time_series",
+     "rawSql": "SELECT date_trunc('day', t) AS time, what AS metric, count(*) AS value FROM (SELECT created_at AS t, 'recorded' AS what FROM signal_outcomes UNION ALL SELECT resolved_at, 'resolved' FROM signal_outcomes WHERE resolved_at IS NOT NULL) x WHERE $__timeFilter(t) GROUP BY 1, 2 ORDER BY 1, 2"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "auto",
+      "spanNulls": false
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "resolved"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "green"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "recorded"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "blue"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/research/signals",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "title": "Forecasts that wait for their result",
+   "type": "stat",
+   "gridPos": {
+    "x": 12,
+    "y": 0,
+    "w": 6,
+    "h": 4
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT count(*) AS n FROM signal_outcomes WHERE scored AND resolved_at IS NULL AND excluded IS NULL"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "mappings": [
+      {
+       "type": "special",
+       "options": {
+        "match": "null",
+        "result": {
+         "text": "None yet",
+         "color": "text",
+         "index": 0
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "values": false,
+     "fields": "/.*/"
+    },
+    "colorMode": "none"
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/research/signals",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "title": "Strategies by permission",
+   "type": "table",
+   "gridPos": {
+    "x": 18,
+    "y": 0,
+    "w": 6,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT status AS \"Permission\", count(*) AS \"Strategies\" FROM strategy_status GROUP BY 1 ORDER BY 1"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/research/signals",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "title": "Late results",
+   "type": "stat",
+   "gridPos": {
+    "x": 12,
+    "y": 4,
+    "w": 6,
+    "h": 4
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT count(*) AS n FROM signal_outcomes WHERE scored AND resolved_at IS NULL AND excluded IS NULL AND due_at < NOW() - INTERVAL '4 days'"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 1
+       },
+       {
+        "color": "red",
+        "value": 20
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     },
+     "mappings": [
+      {
+       "type": "special",
+       "options": {
+        "match": "null",
+        "result": {
+         "text": "None yet",
+         "color": "red",
+         "index": 0
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "values": false,
+     "fields": "/.*/"
+    },
+    "colorMode": "value"
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/research/signals",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "title": "What each source earned per forecast, after its cost",
+   "type": "table",
+   "gridPos": {
+    "x": 0,
+    "y": 8,
+    "w": 24,
+    "h": 9
+   },
+   "description": "Averages of stored results. Whether a source has skill is decided by the engine, not by this table.",
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT source AS \"Source\", count(*) AS \"Results\", round((10000 * avg(sign(score) * fwd_return))::numeric, 1) AS \"Before cost, bp\", round((10000 * avg(cost))::numeric, 1) AS \"Expected cost, bp\", round((10000 * avg(sign(score) * fwd_return - cost))::numeric, 1) AS \"After cost, bp\" FROM signal_outcomes WHERE scored AND resolved_at IS NOT NULL AND excluded IS NULL AND cost IS NOT NULL GROUP BY 1 ORDER BY 2 DESC"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/research/signals",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "title": "Last decisions about strategies",
+   "type": "table",
+   "gridPos": {
+    "x": 0,
+    "y": 17,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT created_at AS \"When\", strategy AS \"Strategy\", requested AS \"Asked\", approved AS \"Allowed\", reason AS \"Reason\" FROM strategy_promotions ORDER BY id DESC LIMIT 20"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/research/signals",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "title": "Live against backtest",
+   "type": "text",
+   "gridPos": {
+    "x": 12,
+    "y": 17,
+    "w": 6,
+    "h": 8
+   },
+   "options": {
+    "mode": "markdown",
+    "content": "**Not built yet.** It comes with step 11 of the plan: real fills beside what the test promised."
+   }
+  },
+  {
+   "id": 8,
+   "title": "Cost expected against paid",
+   "type": "text",
+   "gridPos": {
+    "x": 18,
+    "y": 17,
+    "w": 6,
+    "h": 8
+   },
+   "options": {
+    "mode": "markdown",
+    "content": "**Not built yet.** It comes with step 9 of the plan: each fill's cost beside its forecast."
+   }
+  }
+ ]
+}

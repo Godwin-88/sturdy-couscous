@@ -1,6 +1,6 @@
 # P12: Quantitative Upgrade Plan
 
-**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31). OER1, the new menu and the Workspace are built and tested on the branch `graphalpha-step-4a` ([14.7](#147-menu-and-workspace-as-built), [14.8](#148-oer1-as-built)); next is OER2 (PAR2 to PAR6, PGR3 and PAR4 are built too: [14.9](#149-par3-pgr3-and-par4-as-built), [14.10](#1410-par2-par5-and-par6-as-built)). Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
+**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31). OER1, the new menu and the Workspace are built and tested on the branch `graphalpha-step-4a` ([14.7](#147-menu-and-workspace-as-built), [14.8](#148-oer1-as-built)); next is step 5 (step 4a is complete: [14.11](#1411-oer2-oer4-oer3-gfr1-and-gfr2-as-built), [14.9](#149-par3-pgr3-and-par4-as-built), [14.10](#1410-par2-par5-and-par6-as-built)). Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
 **Architecture:** 12 domains, 43 epics, 92 features, 144 user stories and 291 acceptance criteria in [section 15](#15-solution-architecture).
 **Reading source:** `Strategic reading timetable.xlsx` (12 weeks from 2026-12-28).
 **Code:** GraphAlpha (`agent/`, `api/`, `backtest/`) and the Rust `quant_engine` (psychic-invention, `src/`).
@@ -1940,6 +1940,16 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **The record can only grow.** `ga_app` cannot change or delete a decision, an order event, a fill, a cash entry, a comparison or an evidence entry. All tests of the trading core run with its rights.
 - **The server** has its settings in `infra/postgres/postgresql.conf`, each with its reason. Checksums are switched on at the next start, in a stop of seconds. All services restart by themselves and listen on this computer only.
 - **Rehearsal:** `scripts/rehearse_migrations.sh` applies every migration twice to the newest backup, or in CI to the tables of the last release, and compares a hash of every stored record. On the backup of 2026-12-31: 157 decisions, 314 events and 195 comparisons unchanged, under 5 seconds a round.
+
+### 14.11 OER2, OER4, OER3, GFR1 and GFR2 as built
+
+- **Events** (`common/events.py`, `system_events`): each cycle, order and changing request is one trace; each step has its time, how it ended and why. Equal reasons count together. Only listed field names are kept and anything that looks like a key is removed. A thread of its own writes them, so an order never waits for one. After 90 days daily totals remain. *Left out:* quick, successful reads by the open screens; they would bury the rest.
+- **A cycle says how it ended.** Before, a cycle that failed early left no row at all, and the counter went up as if it had finished. A cycle that ran on old prices is now `unknown`, not `ok`. The next cycle starts five minutes after the last one *started*. Between cycles, orders at a broker are looked at every 30 seconds.
+- **Health** (`/health/ready`, Operate → Health): nine parts, each with its age. A stopped part changes its own line and no other. `/health` and `/health/live` only say that the process answers.
+- **Five promises** (`agent/trading/promises.py`) with the budget arithmetic of the book, reproduced in a test. Every failed cycle of 30 December gives one urgent alarm at the fourth, not 161.
+- **Alarms** (`agent/trading/alarms.py`, Operate → Alarms). *Changed from the plan:* the platform sends them itself, not Grafana. It knows the exchange's holidays, the rules are tested on Postgres in CI, and nothing more has to run. The API's process watches, so a silent agent is noticed; it can also write when the database is down. The e-mail account is entered under Settings → Connections → Alarms.
+- **Three dashboards** (`infra/grafana/`, `./start.sh --with monitoring`), read with `ga_read`. Every query and link is tested. The promises show the same figures as the app. Panels for what is not built say so.
+- *Still open here:* a stopped computer cannot write. The missing daily "all is well" is the sign for that.
 
 ## 15. Solution architecture
 
