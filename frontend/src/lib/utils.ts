@@ -1,4 +1,4 @@
-export function fmt$  (v: number) { return `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`; }
+export function fmt$  (v: number | null | undefined) { return v == null ? "—" : `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`; }
 export function fmtPct(v: number) { return `${(v * 100).toFixed(2)}%`; }
 export function fmtN  (v: number | null | undefined, d = 4) { return v == null ? "N/A" : v.toFixed(d); }
 

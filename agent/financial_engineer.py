@@ -467,7 +467,10 @@ def run_agentic(question: str, page_context: dict | None = None,
     If no ticker/intent is detected, falls back to the existing single-shot path
     (the caller detects ``agentic == False``).
     """
-    from agent.fe_tools import call_tool
+    try:
+        from agent.fe_tools import call_tool
+    except ImportError:  # the agent container has no package named `agent`
+        from fe_tools import call_tool  # type: ignore
 
     page_context = page_context or {}
     # With an LLM key the model chooses its own tools (fe_agent.run, bounded and

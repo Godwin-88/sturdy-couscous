@@ -1,19 +1,9 @@
 /**
  * Trading Controls — the operator's view of the single pre-trade gate.
  *
- * Drill-down (every level is a URL):
- *   /controls                         overview: kill switch, queue sizes, engine
- *   /controls/approvals               orders waiting for a human (autonomy L1/L2)
- *   /controls/approvals/<coid>        one order: approve / decline
- *   /controls/orders                  order audit (filter by state)
- *   /controls/orders/<coid>           events, fills, risk decisions (replayable)
- *   /controls/strategies              signal sources: skill, deflated Sharpe, status; calibration
- *   /controls/strategies/<name>       one strategy: track record and promote / demote
- *   /controls/limits                  effective limits and overrides
- *   /controls/settings                the owner's decisions, who changed them and why
- *   /controls/extremes                shares held after a very large move; options near expiry
- *   /controls/agents                  autonomy level per agent
- *   /controls/agents/<name>           change one agent's level
+ * Each subview is a place in the menu (lib/nav.ts): approvals under Invest; limits, order checks, large
+ * moves and the trading switch under Protect; signals under Research; agents and preferences under Settings.
+ * Opening an item keeps its list on the left: /invest/approvals/<id>, /research/signals/<name>, ...
  */
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
@@ -24,7 +14,7 @@ import {
   type AgentAutonomy, type CalibrationReport, type ExpiryReport, type OwnerSetting, type PositionExtremes, type DecisionReplay, type PromotionDecision, type StrategySummary, type TradingControlsState, type TradingOrder, type TradingOrderHistory,
 } from "@/lib/api";
 import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
-import { sectionById } from "@/lib/nav";
+import { sectionUrl } from "@/lib/nav";
 
 const SUBS = ["overview", "approvals", "orders", "strategies", "limits", "settings", "extremes", "agents"] as const;
 type Sub = typeof SUBS[number];
@@ -48,46 +38,64 @@ function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
 }
 
 export default function TradingControls() {
-  const [sub, setSub] = useSubview<Sub>("controls", SUBS, "overview");
+  const [sub] = useSubview<Sub>("controls", SUBS, "overview");
   const { entity, go } = useDrillDown("controls");
-  const tabs = sectionById("controls")!.subviews!;
+  const open = (id: string) => go(sub, id);
 
   return (
     <div className="h-full flex flex-col" data-testid="trading-controls">
-      <div className="flex items-center gap-1 px-4 py-2 border-b border-slate-800" role="tablist">
-        {tabs.map(t => (
-          <button key={t.id} role="tab" aria-selected={sub === t.id} onClick={() => setSub(t.id as Sub)}
-            className={clsx("px-3 py-1.5 text-xs font-mono rounded-lg border transition-colors",
-              sub === t.id ? "bg-brand-600/20 text-brand-400 border-brand-500/30"
-                : "text-slate-400 border-transparent hover:text-slate-200 hover:bg-slate-800")}>
-            {t.label}
-          </button>
-        ))}
-        <AdminKeyBox />
-      </div>
-      <div className="flex-1 overflow-y-auto p-4">
-        {sub === "overview" && <Overview onOpen={(s) => go(s)} />}
-        {sub === "approvals" && (entity
-          ? <OrderDetail coid={entity} base="approvals" />
-          : <OrderList load={tradingApi.approvals} empty="No orders are waiting for approval." onOpen={(c) => go("approvals", c)} />)}
-        {sub === "orders" && (entity
-          ? <OrderDetail coid={entity} base="orders" />
-          : <OrderAudit onOpen={(c) => go("orders", c)} />)}
-        {sub === "limits" && <Limits />}
-        {sub === "settings" && <Settings />}
-        {sub === "extremes" && <Extremes />}
-        {sub === "strategies" && (entity
-          ? <StrategyDetail name={entity} />
-          : <Strategies onOpen={(n) => go("strategies", n)} />)}
-        {sub === "agents" && (entity ? <AgentDetail name={entity} onDone={() => go("agents")} /> : <Agents onOpen={(n) => go("agents", n)} />)}
+      <div className="flex-1 min-h-0">
+        {sub === "approvals" && <Split open={!!entity}
+          list={<OrderList load={tradingApi.approvals} empty="No orders are waiting for approval." onOpen={open} openId={entity} />}
+          detail={entity && <OrderDetail key={entity} coid={entity} base="approvals" />} />}
+        {sub === "orders" && <Split open={!!entity} list={<OrderAudit onOpen={open} openId={entity} />}
+          detail={entity && <OrderDetail key={entity} coid={entity} base="orders" />} />}
+        {sub === "strategies" && <Split open={!!entity} list={<Strategies onOpen={open} openId={entity} />}
+          detail={entity && <StrategyDetail key={entity} name={entity} />} />}
+        {sub === "agents" && <Split open={!!entity} list={<Agents onOpen={open} openId={entity} />}
+          detail={entity && <AgentDetail key={entity} name={entity} onDone={() => go("agents")} />} />}
+        {sub === "overview" && <Split list={<Overview onOpen={(s) => go(s)} />} />}
+        {sub === "limits" && <Split list={<Limits />} />}
+        {sub === "settings" && <Split list={<Settings />} />}
+        {sub === "extremes" && <Split list={<Extremes />} />}
       </div>
     </div>
   );
 }
 
+/** List on the left, the open item on the right. On a narrow screen the open item takes the page. */
+function Split({ list, detail, open }: { list: ReactNode; detail?: ReactNode; open?: boolean }) {
+  return (
+    <div className={clsx("h-full grid grid-rows-[minmax(0,1fr)]", open && "lg:grid-cols-[300px_minmax(0,1fr)]")}>
+      <div className={clsx("min-h-0 overflow-y-auto", open ? "hidden lg:block border-r border-slate-600 p-2" : "p-4 space-y-3")}>
+        {!open && <div className="flex"><AdminKeyBox /></div>}
+        {list}
+      </div>
+      {open && <div className="min-h-0 overflow-y-auto p-4 space-y-3"><div className="flex"><AdminKeyBox /></div>{detail}</div>}
+    </div>
+  );
+}
+
+/** The list beside an open item: same rows, only what tells them apart. */
+function NarrowList({ rows, openId, onOpen }: { rows: { id: string; title: string; meta: ReactNode }[]; openId: string; onOpen: (id: string) => void }) {
+  return (
+    <ul className="space-y-0.5">
+      {rows.map(r => (
+        <li key={r.id}>
+          <button onClick={() => onOpen(r.id)} aria-current={r.id === openId ? "true" : undefined}
+            className={clsx("w-full rounded-lg px-3 py-2 text-left", r.id === openId ? "bg-brand-600/20" : "hover:bg-slate-800")}>
+            <div className="truncate text-[13px] text-slate-100">{r.title}</div>
+            <div className="mt-0.5 flex items-center gap-2 text-[12px] text-slate-400">{r.meta}</div>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 // ── Shared bits ──────────────────────────────────────────────────────────────
 
-function AdminKeyBox() {
+export function AdminKeyBox() {
   const [key, setKey] = useState(tradingAdminKey.get());
   const [editing, setEditing] = useState(false);
   return (
@@ -186,6 +194,20 @@ function Overview({ onOpen }: { onOpen: (sub: Sub) => void }) {
           </div>
         )}
       </Card>
+      {!!ctl.data?.brokers?.length && (
+        <Card title="Checked against the broker">
+          <ul className="divide-y divide-slate-800 text-xs">
+            {ctl.data.brokers.map(b => (
+              <li key={b.venue} className="py-2">
+                <span className="text-slate-200">{b.venue}</span>{" "}
+                {b.problem
+                  ? <span className="text-red-400">{b.problem}. Orders that add risk are refused; exits pass.</span>
+                  : <span className="text-slate-400">agrees, last checked {fmtTime(b.compared_at)}</span>}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
       <Card title="Drill into">
         <ul className="divide-y divide-slate-800">
           {drill.map(d => (
@@ -210,7 +232,7 @@ function Overview({ onOpen }: { onOpen: (sub: Sub) => void }) {
 const STATES = ["", "proposed", "advisory", "pending_approval", "accepted", "submitted", "partially_filled", "filled",
   "unknown", "risk_rejected", "declined", "expired", "cancelled", "broker_rejected", "submit_failed"];
 
-function OrderAudit({ onOpen }: { onOpen: (coid: string) => void }) {
+function OrderAudit({ onOpen, openId }: { onOpen: (coid: string) => void; openId?: string }) {
   const [state, setState] = useState("");
   return (
     <div className="space-y-3">
@@ -221,16 +243,18 @@ function OrderAudit({ onOpen }: { onOpen: (coid: string) => void }) {
           {STATES.map(s => <option key={s} value={s}>{s || "all"}</option>)}
         </select>
       </label>
-      <OrderList key={state} load={() => tradingApi.orders(state || undefined)} empty="No orders." onOpen={onOpen} />
+      <OrderList key={state} load={() => tradingApi.orders(state || undefined)} empty="No orders." onOpen={onOpen} openId={openId} />
     </div>
   );
 }
 
-function OrderList({ load, empty, onOpen }: { load: () => Promise<TradingOrder[]>; empty: string; onOpen: (coid: string) => void }) {
+function OrderList({ load, empty, onOpen, openId }: { load: () => Promise<TradingOrder[]>; empty: string; onOpen: (coid: string) => void; openId?: string }) {
   const { data, error, loading } = useLoad<TradingOrder[]>(load, []);
   if (loading) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
   if (error) return <ErrorLine error={error} />;
   if (!data?.length) return <div className="text-xs text-slate-500 font-mono">{empty}</div>;
+  if (openId) return <NarrowList openId={openId} onOpen={onOpen} rows={data.map(o => ({
+    id: o.client_order_id, title: `${o.side} ${fmtNum(o.quantity)} ${o.symbol}`, meta: <><StateBadge state={o.state} />{fmtTime(o.created_at)}</> }))} />;
   return (
     <table className="w-full text-xs font-mono">
       <thead className="text-slate-500 text-left">
@@ -259,7 +283,7 @@ function OrderList({ load, empty, onOpen }: { load: () => Promise<TradingOrder[]
 function OrderDetail({ coid, base }: { coid: string; base: "approvals" | "orders" }) {
   const { data, error, loading, reload } = useLoad<TradingOrderHistory>(() => tradingApi.order(coid), [coid]);
   const o = data?.order;
-  useCrumbLabel(`/controls/${base}/${encodeURIComponent(coid)}`, o ? `${o.side} ${fmtNum(o.quantity)} ${o.symbol}` : null);
+  useCrumbLabel(sectionUrl("controls", base, coid), o ? `${o.side} ${fmtNum(o.quantity)} ${o.symbol}` : null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -584,10 +608,12 @@ function Extremes() {
 
 const LEVELS: Record<number, string> = { 0: "L0 advisory", 1: "L1 approval", 2: "L2 auto ≤ limit", 3: "L3 auto" };
 
-function Agents({ onOpen }: { onOpen: (name: string) => void }) {
+function Agents({ onOpen, openId }: { onOpen: (name: string) => void; openId?: string }) {
   const { data, error } = useLoad<TradingControlsState>(tradingApi.controls, []);
   if (error) return <ErrorLine error={error} />;
   if (!data) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
+  if (openId) return <NarrowList openId={openId} onOpen={onOpen} rows={data.autonomy.map(a => ({
+    id: a.agent_name, title: a.agent_name, meta: LEVELS[a.autonomy_level] }))} />;
   return (
     <Card title="Agent autonomy (unknown agents are L0)">
       <ul className="divide-y divide-slate-800">
@@ -661,9 +687,11 @@ function StatusBadge({ status }: { status: string }) {
   return <span className={clsx("px-1.5 py-0.5 rounded border text-[10px] font-mono", color)}>{status}</span>;
 }
 
-function Strategies({ onOpen }: { onOpen: (name: string) => void }) {
+function Strategies({ onOpen, openId }: { onOpen: (name: string) => void; openId?: string }) {
   const st = useLoad<StrategySummary[]>(tradingApi.strategies, []);
   const cal = useLoad<CalibrationReport>(tradingApi.calibration, []);
+  if (openId) return <NarrowList openId={openId} onOpen={onOpen} rows={(st.data ?? []).filter(s => s.strategy !== "ensemble").map(s => ({
+    id: s.strategy, title: s.strategy, meta: `${s.status}, chance of skill ${pct(s.skill.prob_positive)}` }))} />;
   return (
     <div className="space-y-4">
       <Card title="Signal sources: measured skill and deflated Sharpe">

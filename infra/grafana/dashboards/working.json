@@ -1,0 +1,696 @@
+{
+ "uid": "working",
+ "title": "1. Is it working?",
+ "description": "The five promises, and how old everything is.",
+ "tags": [
+  "graphalpha"
+ ],
+ "editable": false,
+ "schemaVersion": 41,
+ "version": 1,
+ "refresh": "1m",
+ "timezone": "browser",
+ "time": {
+  "from": "now-24h",
+  "to": "now"
+ },
+ "templating": {
+  "list": [
+   {
+    "name": "app",
+    "type": "constant",
+    "hide": 2,
+    "query": "http://localhost:5173",
+    "current": {
+     "text": "http://localhost:5173",
+     "value": "http://localhost:5173"
+    }
+   }
+  ]
+ },
+ "links": [
+  {
+   "type": "dashboards",
+   "tags": [
+    "graphalpha"
+   ],
+   "title": "Dashboards",
+   "asDropdown": false
+  }
+ ],
+ "panels": [
+  {
+   "id": 1,
+   "title": "The five promises, last 21 sessions",
+   "type": "table",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 16,
+    "h": 8
+   },
+   "description": "The same figures as Operate, Health. A percentage appears from 100 events on.",
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT what AS \"Promise\", events AS \"Events\", failed AS \"Failed\", floor(allowed) AS \"Allowed\", CASE WHEN events >= 100 THEN round((100.0 * (events - failed) / events)::numeric, 1) END AS \"Kept %\", COALESCE(level, 'fine') AS \"Now\" FROM promise_state ORDER BY code"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/operate/health",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "title": "Last cycle ended",
+   "type": "stat",
+   "gridPos": {
+    "x": 16,
+    "y": 0,
+    "w": 4,
+    "h": 4
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT EXTRACT(EPOCH FROM NOW() - max(timestamp)) AS age FROM agent_cycle_audit"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "unit": "s",
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 600
+       },
+       {
+        "color": "red",
+        "value": 900
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     },
+     "mappings": [
+      {
+       "type": "special",
+       "options": {
+        "match": "null",
+        "result": {
+         "text": "None yet",
+         "color": "red",
+         "index": 0
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "values": false,
+     "fields": "/.*/"
+    },
+    "colorMode": "value"
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/operate/cycles",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "title": "Last backup",
+   "type": "stat",
+   "gridPos": {
+    "x": 20,
+    "y": 0,
+    "w": 4,
+    "h": 4
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT EXTRACT(EPOCH FROM NOW() - min(t)) AS age FROM (SELECT max(finished_at) AS t FROM backup_runs WHERE ok AND kind IN ('base', 'dump') GROUP BY kind) x"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "unit": "s",
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 86400
+       },
+       {
+        "color": "red",
+        "value": 93600
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     },
+     "mappings": [
+      {
+       "type": "special",
+       "options": {
+        "match": "null",
+        "result": {
+         "text": "None yet",
+         "color": "red",
+         "index": 0
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "values": false,
+     "fields": "/.*/"
+    },
+    "colorMode": "value"
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/operate/backups",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "title": "Last good comparison with a broker",
+   "type": "stat",
+   "gridPos": {
+    "x": 16,
+    "y": 4,
+    "w": 4,
+    "h": 4
+   },
+   "description": "Matters only while a real or practice broker is in use.",
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT EXTRACT(EPOCH FROM NOW() - max(created_at)) AS age FROM reconciliation_runs WHERE state = 'ok'"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "unit": "s",
+     "decimals": 0,
+     "mappings": [
+      {
+       "type": "special",
+       "options": {
+        "match": "null",
+        "result": {
+         "text": "None yet",
+         "color": "text",
+         "index": 0
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "values": false,
+     "fields": "/.*/"
+    },
+    "colorMode": "none"
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/protect/switch",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "title": "Open alarms",
+   "type": "stat",
+   "gridPos": {
+    "x": 20,
+    "y": 4,
+    "w": 4,
+    "h": 4
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT count(*) AS n FROM alarms WHERE closed_at IS NULL"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 1
+       },
+       {
+        "color": "red",
+        "value": 3
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     },
+     "mappings": [
+      {
+       "type": "special",
+       "options": {
+        "match": "null",
+        "result": {
+         "text": "None yet",
+         "color": "red",
+         "index": 0
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "values": false,
+     "fields": "/.*/"
+    },
+    "colorMode": "value"
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/operate/alarms",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "title": "Cycles by how they ended",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 0,
+    "y": 8,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "time_series",
+     "rawSql": "SELECT date_trunc('hour', at) AS time, outcome AS metric, count(*) AS value FROM system_events WHERE name = 'cycle' AND $__timeFilter(at) GROUP BY 1, 2 ORDER BY 1, 2"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 60,
+      "showPoints": "auto",
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal"
+      },
+      "drawStyle": "bars"
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "ok"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "green"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "failed"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "red"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "refused"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "orange"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "unknown"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "yellow"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/operate/cycles",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "title": "Time a cycle takes",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 12,
+    "y": 8,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "time_series",
+     "rawSql": "SELECT date_trunc('hour', at) AS time, percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) AS \"half of them\", percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS \"95% of them\" FROM system_events WHERE name = 'cycle' AND $__timeFilter(at) GROUP BY 1 ORDER BY 1"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "unit": "ms",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "auto",
+      "spanNulls": false
+     }
+    },
+    "overrides": []
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/operate/cycles",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "title": "Age of the price at the risk check",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 0,
+    "y": 16,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "time_series",
+     "rawSql": "SELECT at AS time, (body ->> 'price_age_s')::float8 AS \"age\" FROM system_events WHERE name = 'gate' AND body ? 'price_age_s' AND $__timeFilter(at) ORDER BY 1"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "unit": "s",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "auto",
+      "spanNulls": false
+     }
+    },
+    "overrides": []
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/operate/health",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 9,
+   "title": "What went wrong",
+   "type": "table",
+   "gridPos": {
+    "x": 12,
+    "y": 16,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT count(*) AS \"Times\", name AS \"Step\", COALESCE(cause, outcome) AS \"Cause\", max(at) AS \"Last\" FROM system_events WHERE outcome <> 'ok' AND $__timeFilter(at) GROUP BY 2, 3 ORDER BY 1 DESC LIMIT 20"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/operate/health",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 10,
+   "title": "Agent metrics answer",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 0,
+    "y": 24,
+    "w": 24,
+    "h": 5
+   },
+   "description": "1: the program answers Prometheus. No line: Prometheus itself is down.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "up",
+     "legendFormat": "{{job}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "auto",
+      "spanNulls": false
+     }
+    },
+    "overrides": []
+   }
+  }
+ ]
+}

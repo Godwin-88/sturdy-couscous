@@ -5,6 +5,7 @@ from datetime import datetime, time, timezone
 
 import pandas as pd
 import pytest
+from db_roles import as_admin
 
 from agency import promotion, sessions, store
 from trading import controls, monitor
@@ -14,7 +15,7 @@ T0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
 
 @pytest.fixture
 def agency_db(db):
-    with db.cursor() as cur:
+    with as_admin(db), db.cursor() as cur:
         cur.execute("TRUNCATE signal_outcomes, strategy_status, strategy_promotions RESTART IDENTITY")
     db.commit()
     return db
@@ -40,7 +41,7 @@ def test_drawdown_breaker_latches_the_kill_switch(db):
 
 def test_book_exactly_at_the_limit_trips(db):
     """Regression (float boundary): 1 − 90/100 = 0.0999…98 read as under 10%."""
-    with db.cursor() as cur:
+    with as_admin(db), db.cursor() as cur:
         cur.execute("TRUNCATE portfolio_state")
     nav(db, 100.0, 90.0)
     assert monitor.portfolio(db)["trip"]

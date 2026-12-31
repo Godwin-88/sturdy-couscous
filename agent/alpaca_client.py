@@ -4,6 +4,7 @@ Wraps alpaca-py for paper trading on Alpaca.
 Falls back to simulation if alpaca-py is not installed or keys are missing.
 """
 
+import asyncio
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -20,8 +21,19 @@ try:
 except ImportError:
     _ALPACA_AVAILABLE = False
 
-from common.connectors import alpaca_keys
+from common.connectors import BrokerUnavailable, alpaca_keys
 from loguru import logger
+
+
+def _unavailable(what: str, exc: Exception) -> BrokerUnavailable:
+    """Alpaca's own answer if it gave one; any other error by its type only (it may carry an address)."""
+    said = getattr(exc, "message", None) if type(exc).__name__ == "APIError" else None
+    logger.error(f"Alpaca {what} not read: {said or type(exc).__name__}")
+    return BrokerUnavailable(f"Alpaca did not give the {what}: {said or type(exc).__name__}")
+
+
+def _number(x) -> float | None:
+    return float(x) if x is not None else None
 
 
 def _trading():
@@ -134,6 +146,7 @@ class AlpacaClient:
             "id": str(o.id), "status": o.status.value if o.status else "unknown",
             "filled_qty": float(o.filled_qty or 0),
             "filled_avg_price": float(o.filled_avg_price) if o.filled_avg_price else None,
+            "filled_at": o.filled_at.timestamp() if getattr(o, "filled_at", None) else None,
             # A multi-leg order reports each leg's own fill.
             "legs": [{"symbol": str(l.symbol), "filled_qty": float(l.filled_qty or 0),
                       "filled_avg_price": float(l.filled_avg_price) if l.filled_avg_price else None,
@@ -208,7 +221,10 @@ class AlpacaClient:
         sym = str(symbol or "").strip().upper()
         if "/" not in sym:
             try:
-                from agent.alpaca_data import CRYPTO_MAP
+                try:
+                    from agent.alpaca_data import CRYPTO_MAP
+                except ImportError:  # the agent container has no package named `agent`
+                    from alpaca_data import CRYPTO_MAP  # type: ignore
             except Exception:
                 CRYPTO_MAP = {}
             sym = CRYPTO_MAP.get(sym, sym)
@@ -298,30 +314,30 @@ class AlpacaClient:
             return []
 
     async def get_positions(self) -> list[dict]:
+        """Holdings, or BrokerUnavailable. An empty list always means an empty account."""
         if not self.is_configured():
             return []
         try:
-            positions = self.client.get_all_positions()
+            positions = await asyncio.to_thread(self.client.get_all_positions)
             return [
                 {
                     "symbol": p.symbol,
                     "qty": float(p.qty),
                     "avg_entry_price": float(p.avg_entry_price),
-                    "current_price": float(p.current_price or 0),
-                    "market_value": float(p.market_value or 0),
+                    "current_price": _number(p.current_price),   # None: Alpaca has no price
+                    "market_value": _number(p.market_value),
                     "side": "buy" if float(p.qty) > 0 else "sell",
                 }
                 for p in positions
             ]
         except Exception as e:
-            logger.error(f"Alpaca get_positions failed: {e}")
-            return []
+            raise _unavailable("positions", e) from e
 
     async def get_account(self) -> dict:
         if not self.is_configured():
             return {"status": "unconfigured", "cash": 0, "equity": 0}
         try:
-            account = self.client.get_account()
+            account = await asyncio.to_thread(self.client.get_account)
             return {
                 "status": account.status,
                 "cash": float(account.cash or 0),
@@ -329,8 +345,7 @@ class AlpacaClient:
                 "buying_power": float(account.buying_power or 0),
             }
         except Exception as e:
-            logger.error(f"Alpaca get_account failed: {e}")
-            return {"status": "error", "error": str(e)}
+            raise _unavailable("account", e) from e
 
     async def portfolio_history(self, days: int = 30) -> dict:
         """Return the broker's real equity curve (NAV) over the trailing window.

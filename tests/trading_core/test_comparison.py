@@ -1,0 +1,213 @@
+"""Plan OER1: a broker that cannot be read is "unknown", never an empty account."""
+
+import asyncio
+import types
+from pathlib import Path
+
+import psycopg2
+import pytest
+
+import alpaca_client
+from common.connectors import BrokerUnavailable
+from trading import comparison, controls, gate, reconcile
+from trading.brokers import BrokerResult, SimulatedBroker
+from trading.executor import Executor, OrderIntent
+from trading.quant import gateway
+
+NOW = 1_795_014_000.0
+MIGRATION = Path(__file__).resolve().parents[2] / "infra/postgres/migrations/011_comparison_state.sql"
+
+
+class Client:
+    paper = True
+
+    def __init__(self, held=None):
+        self.held, self.reads = held, 0
+
+    def is_configured(self):
+        return True
+
+    async def get_positions(self):
+        self.reads += 1
+        if isinstance(self.held, Exception):
+            raise self.held
+        return self.held or []
+
+
+class Alpaca:
+    name, real = "alpaca", True
+
+    def __init__(self, held=None):
+        self.client, self.sent = Client(held), []
+
+    async def submit(self, order, reference_price):
+        self.sent.append(order)
+        return BrokerResult("filled", f"b-{len(self.sent)}", float(order["quantity"]), reference_price, 0.0)
+
+
+REFUSED = BrokerUnavailable("Alpaca did not give the positions: request is not authorized")
+
+
+async def quotes(need):
+    return {s: gateway.Quote(499.95, 500.05, ts=NOW - 1) for s in need}
+
+
+def order(broker, side="buy", qty=1, coid="c:SPY:0"):
+    ex = Executor(broker=broker, quote_fn=quotes, mode="paper", evidence=None, clock=lambda: NOW)
+    return asyncio.run(ex.submit(OrderIntent("manual", "SPY", side, qty, client_order_id=coid)))
+
+
+def hold(db, qty=100, venue="alpaca"):
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO positions (ticker, venue, asset_class, direction, quantity, avg_entry_price, current_price, status) "
+                    "VALUES ('SPY', %s, 'equity', 'buy', %s, 500, 500, 'open')", (venue, qty))
+    db.commit()
+
+
+def seen(db, state, minutes_ago, venue="alpaca", reason=None):
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO reconciliation_runs (ok, state, venue, reason, checked, created_at) "
+                    "VALUES (%s, %s, %s, %s, 0, to_timestamp(%s))", (state == "ok", state, venue, reason, NOW - 60 * minutes_ago))
+    db.commit()
+
+
+def rows(db, sql):
+    db.rollback()
+    with db.cursor() as cur:
+        cur.execute(sql)
+        return cur.fetchall()
+
+
+def compare(broker, **kw):
+    from trading.db import connect
+
+    return asyncio.run(comparison.compare(connect, broker, now=NOW, **kw))
+
+
+def test_refused_keys_give_unknown_and_leave_the_switch_alone(db):
+    hold(db)  # an empty answer would have been a break of 100 SPY
+    out = compare(Alpaca(REFUSED))
+    assert out["state"] == "unknown" and not out["ok"] and out["breaks"] == [] and out["checked"] == 0
+    assert "not authorized" in out["reason"]
+    assert rows(db, "SELECT ok, state, venue, halted FROM reconciliation_runs") == [(False, "unknown", "alpaca", False)]
+    assert not controls.get_kill_switch(db).on
+
+
+def test_an_empty_account_is_still_a_break(db):
+    hold(db)
+    out = compare(Alpaca([]))
+    db.rollback()
+    assert out["state"] == "break" and out["halted"] and controls.get_kill_switch(db).on
+
+
+def test_other_errors_show_their_type_only(db):
+    out = compare(Alpaca(RuntimeError("GET https://broker/?signature=abc")))
+    assert out["reason"] == "RuntimeError"
+
+
+@pytest.mark.parametrize("minutes, state", [(14, "filled"), (16, "risk_rejected")])
+def test_new_risk_needs_a_good_comparison_of_the_last_quarter_hour(db, minutes, state):
+    hold(db)
+    seen(db, "ok", minutes)
+    broker = Alpaca(REFUSED)
+    r = order(broker)
+    assert r.state == state, r.reason
+    if state == "risk_rejected":
+        assert "not compared with alpaca since" in r.reason and "not authorized" in r.reason and broker.sent == []
+
+
+def test_an_exit_passes_while_the_broker_cannot_be_read(db):
+    hold(db)
+    seen(db, "ok", 600)
+    assert order(Alpaca(REFUSED), side="sell", qty=100).state == "filled"
+
+
+def test_an_order_asks_once_more_before_it_is_refused(db):
+    hold(db)
+    broker = Alpaca([{"symbol": "SPY", "qty": 100}])
+    assert order(broker).state == "filled" and broker.client.reads == 1
+    assert order(broker, coid="c:SPY:1").state == "filled" and broker.client.reads == 1  # still fresh
+
+
+def test_a_broker_that_just_failed_is_not_asked_by_every_order(db):
+    broker = Alpaca(REFUSED)
+    assert [order(broker, coid=f"c:SPY:{n}").state for n in range(3)] == ["risk_rejected"] * 3
+    assert broker.client.reads == 1
+
+
+def test_a_found_difference_is_not_healed_by_an_older_good_run(db):
+    seen(db, "ok", 5)
+    seen(db, "break", 2)
+    hold(db)
+    assert "found a difference" in comparison.problem(comparison.last(db, "alpaca", NOW))
+
+
+def test_a_comparison_from_the_future_or_of_another_venue_proves_nothing(db):
+    seen(db, "ok", -60)
+    seen(db, "ok", 1, venue="tradier")
+    assert comparison.problem(comparison.last(db, "alpaca", NOW))
+    assert comparison.problem(comparison.last(db, "tradier", NOW)) is None
+
+
+def test_a_fill_on_its_way_is_not_called_a_break_before_an_order(db):
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO orders (client_order_id, agent_name, symbol, side, quantity, venue, state) "
+                    "VALUES ('x', 'manual', 'SPY', 'buy', 5, 'alpaca', 'submitted')")
+    db.commit()
+    held = [{"symbol": "SPY", "qty": 5}]
+    out = compare(Alpaca(held), while_ordering=True)
+    assert out["state"] == "unknown" and "SPY" in out["reason"]
+    assert compare(Alpaca(held + [{"symbol": "AAPL", "qty": 1}]))["state"] == "break"  # the cycle still judges
+
+
+def test_every_decision_replays_with_and_without_a_comparison(db):
+    seen(db, "ok", 16)
+    order(Alpaca(REFUSED))
+    order(SimulatedBroker(), coid="c:SPY:1")
+    got = rows(db, "SELECT id, approved, request ? 'comparison' FROM risk_decisions ORDER BY id")
+    assert [g[1:] for g in got] == [(False, True), (True, False)]
+    for g in got:
+        assert gate.replay(db, g[0])["identical"]
+
+
+def test_the_simulation_and_the_relay_need_no_comparison():
+    assert not comparison.needed(SimulatedBroker())
+    assert not comparison.needed(types.SimpleNamespace(real=True, name="dreamdex"))
+    assert comparison.needed(Alpaca())
+
+
+def test_the_alpaca_client_raises_instead_of_answering_empty(monkeypatch):
+    class APIError(Exception):
+        message = "request is not authorized"
+
+    class Trading:
+        def get_all_positions(self):
+            raise APIError("raw text with an address")
+
+        get_account = get_all_positions
+
+    monkeypatch.setattr(alpaca_client.AlpacaClient, "is_configured", lambda self: True)
+    monkeypatch.setattr(alpaca_client.AlpacaClient, "client", property(lambda self: Trading()))
+    c = alpaca_client.AlpacaClient()
+    for read in (c.get_positions, c.get_account):
+        with pytest.raises(BrokerUnavailable, match="request is not authorized") as e:
+            asyncio.run(read())
+        assert "address" not in str(e.value)
+
+
+def test_the_migration_keeps_old_runs_and_can_run_twice(database_url):
+    conn = psycopg2.connect(database_url)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("CREATE SCHEMA old_shape; SET LOCAL search_path = old_shape")
+            cur.execute("CREATE TABLE reconciliation_runs (id BIGSERIAL PRIMARY KEY, ok BOOLEAN NOT NULL, checked INT NOT NULL, "
+                        "breaks JSONB NOT NULL DEFAULT '[]', halted BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+            cur.execute("INSERT INTO reconciliation_runs (ok, checked) VALUES (TRUE, 1), (FALSE, 1)")
+            cur.execute(MIGRATION.read_text())
+            cur.execute("INSERT INTO reconciliation_runs (ok, checked) VALUES (FALSE, 0)")  # a writer that does not know the column
+            cur.execute(MIGRATION.read_text())
+            cur.execute("SELECT state, venue FROM reconciliation_runs ORDER BY id")
+            assert cur.fetchall() == [("ok", None), ("break", None), ("unknown", None)]
+    finally:
+        conn.rollback()
+        conn.close()

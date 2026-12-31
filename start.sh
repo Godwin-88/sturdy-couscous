@@ -164,6 +164,12 @@ ensure_env() {
     set_env TRADING_ADMIN_KEYS "$(rand 40)"
     ok "generated TRADING_ADMIN_KEYS (X-Admin-Key for /trading/* admin routes)"
   fi
+  # Logins with only the rights each program needs (infra/postgres/migrations/roles.sql).
+  local k
+  [[ "$(env_get GRAFANA_PASSWORD)" != admin ]] || set_env GRAFANA_PASSWORD ""
+  for k in POSTGRES_APP_PASSWORD POSTGRES_READ_PASSWORD GRAFANA_PASSWORD; do
+    [[ -n "$(env_get $k)" ]] || { set_env $k "$(rand 32)"; ok "generated $k"; }
+  done
   # Encrypts the keys saved on the Settings page. Kept out of the database and its backups on purpose.
   if [[ -z "$(env_get CREDENTIALS_MASTER_KEY)" ]]; then
     set_env CREDENTIALS_MASTER_KEY "$(head -c 32 /dev/urandom | base64 | tr '+/' '-_')"
@@ -221,11 +227,37 @@ build_images() {
 
 start_databases() {
   step "Starting databases"
+  checksums
   dc up -d "${CORE_DB[@]}"
   wait_healthy graphalpha-postgres
+  roles
   wait_healthy graphalpha-redis
   wait_healthy graphalpha-neo4j   # first boot can take ~90 s
   dc exec -T postgres-backup gosu postgres sh /backup-scripts/backup.sh after-restore || die "the restore was not finished: trading must not start"
+}
+
+admin_sql() {  # as the database's administrator, inside its own container
+  dc exec -T -e PGOPTIONS="${PGOPT:-} -c client_min_messages=warning" postgres psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"
+}
+
+roles() {
+  local i=0
+  until [[ "$(admin_sql -Atc 'SELECT pg_is_in_recovery()')" == f ]]; do (( ++i <= 900 )) || die "the restore does not finish"; sleep 1; done
+  admin_sql -f /docker-entrypoint-initdb.d/migrations/roles.sql >/dev/null || die "the database logins could not be set up"
+  # Through stdin and not logged: a password appears in no list of processes and in no log.
+  printf "SET log_statement = none; SET log_min_duration_statement = -1;\nALTER ROLE ga_app PASSWORD '%s';\nALTER ROLE ga_read PASSWORD '%s';\n" \
+    "$(env_get POSTGRES_APP_PASSWORD)" "$(env_get POSTGRES_READ_PASSWORD)" | admin_sql >/dev/null || die "the database logins could not be set up"
+  ok "database logins ga_app, ga_read, ga_backup"
+}
+
+checksums() {  # once, for a data folder made before: the server must be stopped, which takes seconds here
+  volume_exists postgres_data || return 0
+  local run=(dc run --rm --no-deps -T --entrypoint gosu postgres postgres pg_controldata -D /var/lib/postgresql/data)
+  [[ "$("${run[@]}" 2>/dev/null | awk -F: '/page checksum version/ {gsub(/ /,"",$2); print $2}')" == 0 ]] || return 0
+  dc stop agent-worker api postgres-backup postgres >/dev/null 2>&1
+  dc run --rm --no-deps -T --entrypoint gosu postgres postgres pg_checksums --enable -D /var/lib/postgresql/data >/dev/null \
+    || die "page checksums could not be switched on; nothing was changed in the tables"
+  ok "page checksums on"
 }
 
 backup() { dc exec -T postgres-backup gosu postgres sh /backup-scripts/backup.sh "$@"; }
@@ -234,12 +266,12 @@ migrate() {
   step "Backing up, then applying Postgres migrations"
   backup dump || die "no backup, so no change to the tables"
   local f
-  for f in infra/postgres/migrations/*.sql; do
-    dc exec -T -e PGOPTIONS="-c client_min_messages=warning" postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q \
-      -f "/docker-entrypoint-initdb.d/migrations/$(basename "$f")" >/dev/null \
+  for f in infra/postgres/migrations/[0-9]*.sql; do   # in the owner's name, so the new tables are its own
+    PGOPT="-c role=ga_owner" admin_sql -f "/docker-entrypoint-initdb.d/migrations/$(basename "$f")" >/dev/null \
       || die "migration $(basename "$f") failed"
     ok "$(basename "$f")"
   done
+  roles   # the rights on what the migrations added
 }
 
 load_graph() {

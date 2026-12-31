@@ -11,6 +11,7 @@ import importlib
 import os
 import subprocess
 import sys
+import types
 import uuid
 from pathlib import Path
 
@@ -71,12 +72,24 @@ def market(monkeypatch):
         mod._down.clear()
         monkeypatch.setattr(mod, "fetch_bars", m.bars)
         monkeypatch.setattr(mod, "fetch_open_interest", m.interest)
+        # Every ordinary name is known; the register's own rules are tested in test_assets.py.
+        monkeypatch.setattr(mod, "register", types.SimpleNamespace(problems=lambda names, now, fetch=True: {}, sectors=lambda names: {}))
     return m
+
+
+@pytest.fixture
+def compared(monkeypatch):
+    """For tests of something else: every broker's holdings agreed with the ledger just now.
+    The rule itself is tested in test_comparison.py."""
+    for name in ("trading.comparison", "agent.trading.comparison"):
+        mod = importlib.import_module(name)
+        monkeypatch.setattr(mod, "last", lambda conn, venue, now, _m=mod: {
+            "venue": venue, "now": now, "max_age": _m.MAX_AGE, "known": "ok", "known_at": now, "tried_at": now, "reason": None})
 
 
 TABLES = [
     "fills", "order_approvals", "order_events", "risk_decisions", "orders", "reconciliation_runs",
-    "trading_control_log", "evidence_store", "risk_config", "owner_settings", "agent_config", "positions", "portfolio_state",
+    "trading_control_log", "evidence_store", "evidence_entries", "evidence_checks", "risk_config", "owner_settings", "agent_config", "positions", "portfolio_state",
     "position_marks", "cash_entries", "pending_fills", "backup_runs",
     "connector_settings", "connector_choices", "connector_log", "users",
 ]
@@ -84,16 +97,20 @@ TABLES = [
 
 @pytest.fixture
 def db(database_url, monkeypatch):
-    """Clean trading state: $1M cash, kill switch off, default limits, manual=L3, orchestrator=L1."""
-    monkeypatch.setenv("DATABASE_URL", database_url)
+    """Clean trading state: $1M cash, kill switch off, default limits, manual=L3, orchestrator=L1.
+
+    The platform and this connection have the rights of ga_app, as in production (plan PAR2). A test that
+    needs more, to damage a table or to apply a migration, says so with `db_roles.as_admin`."""
+    monkeypatch.setenv("DATABASE_URL", make_dsn(database_url, options="-c role=ga_app"))
     conn = psycopg2.connect(database_url)
     with conn.cursor() as cur:
-        cur.execute("TRUNCATE " + ", ".join(TABLES) + " RESTART IDENTITY CASCADE")
+        cur.execute("TRUNCATE price_bars, corporate_actions, price_loads, price_issues, price_confirmations, " + ", ".join(TABLES) + " RESTART IDENTITY CASCADE")
         cur.execute("UPDATE trading_controls SET kill_switch = FALSE, kill_switch_reason = NULL")
         cur.execute("INSERT INTO portfolio_state (cash_balance, nav) VALUES (1000000, 1000000)")
         cur.execute("INSERT INTO cash_entries (amount, reason) VALUES (1000000, 'opening')")
         cur.execute("INSERT INTO risk_config (name, limits, changed_by) VALUES ('default', '{}', 'test')")
         cur.execute("INSERT INTO agent_config (agent_name, autonomy_level) VALUES ('manual', 3), ('orchestrator', 1)")
+        cur.execute("SET ROLE ga_app")
     conn.commit()
     yield conn
     conn.rollback()

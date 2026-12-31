@@ -73,17 +73,25 @@ def test_realized_vix_proxy_output():
     assert np.isclose(proxy.iloc[-1], spy, atol=1e-6)
 
 
-def test_get_close_series_falls_back_gracefully(provider, monkeypatch):
-    """Unconfigured provider falls back to yfinance; network errors -> empty frame."""
-    monkeypatch.setenv("ALPACA_MARKET_DATA", "0")
-    # _fetch_yfinance is an instance method — patch it to simulate a blocked network.
-    monkeypatch.setattr(provider, "_fetch_yfinance", lambda symbol, days: pd.DataFrame())
+def test_daily_bars_come_from_the_store(provider, stored_prices):
+    df = provider.get_ohlcv("SPY", days=30)
+    assert {"Open", "High", "Low", "Close", "Volume"} == set(df.columns) and isinstance(df.index, pd.DatetimeIndex)
+    assert (df.index.dayofweek < 5).all(), "no weekend rows for a stock"
+    pd.testing.assert_series_equal(provider.get_close_series("SPY", days=30), df["Close"], check_names=False)
+
+
+def test_without_a_store_there_is_no_price(provider, monkeypatch):
+    from agent.trading import prices
+
+    def down(*a, **k):
+        raise ConnectionError("no database")
+    monkeypatch.setattr(prices, "load", down)
     result = provider.get_ohlcv("SPY", days=30)
     assert isinstance(result, pd.DataFrame) and result.empty
 
 
 @pytest.mark.parametrize("multiindex", [True, False])
-def test_yfinance_fallback_keeps_ohlcv_names(provider, monkeypatch, multiindex):
+def test_yfinance_keeps_ohlcv_names(provider, monkeypatch, multiindex):
     """yfinance >= 0.2.51 returns (field, ticker) columns even for one ticker."""
     import yfinance as yf
 
@@ -92,8 +100,5 @@ def test_yfinance_fallback_keeps_ohlcv_names(provider, monkeypatch, multiindex):
     frame = pd.DataFrame([[10.0, 11.0, 9.0, 9.5, 100.0], [12.0, 13.0, 11.0, 11.5, 200.0]],
                          index=pd.date_range("2026-01-05", periods=2), columns=cols)
     monkeypatch.setattr(yf, "download", lambda *a, **k: frame.copy())
-
-    for df in (provider._fetch_yfinance("SPY", 5),
-               provider._fetch_yfinance_range("SPY", "2026-01-05", "2026-01-07")):
-        assert set(df.columns) == set(fields)
-        assert df["Close"].tolist() == [10.0, 12.0]
+    df = provider._fetch_yfinance_range("SPY", "2026-01-05", "2026-01-20", "1wk")
+    assert set(df.columns) == set(fields) and df["Close"].tolist() == [10.0, 12.0]

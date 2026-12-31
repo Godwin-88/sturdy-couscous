@@ -23,6 +23,9 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 import pandas as pd
 from loguru import logger
 
+from common import events
+
+from . import prices, register
 from ._compat import agent_module
 from .quant import gateway
 
@@ -39,6 +42,7 @@ SECTOR_FUND = {
 }
 
 _bars: Dict[Tuple[str, date], pd.DataFrame] = {}
+_sectors: Dict[str, Optional[str]] = {}
 _down: List[str] = []  # not empty: the last download raised, and what is missing is not known
 _interest: Dict[Tuple[str, date], float] = {}
 
@@ -65,43 +69,12 @@ def sessions_until(expiry: date, now: float) -> int:
 
 
 def fetch_bars(symbols: Mapping[str, str], start: date, end: date) -> Dict[str, pd.DataFrame]:
-    """Adjusted daily bars (Close, Volume in units) by date. Missing symbols are left out."""
-    provider = agent_module("alpaca_data").provider
-    out: Dict[str, pd.DataFrame] = {}
-    stocks = [s for s, c in symbols.items() if c != "crypto"]
-    if stocks and provider.is_enabled():
-        from alpaca.data.enums import Adjustment, DataFeed
-        from alpaca.data.requests import StockBarsRequest
-        from alpaca.data.timeframe import TimeFrame
-
-        # The free feed sees one exchange, a few percent of all volume; the full tape is
-        # free for finished days, so it is asked first.
-        for feed in (DataFeed.SIP, None):
-            try:
-                resp = provider.stock_client.get_stock_bars(StockBarsRequest(
-                    symbol_or_symbols=stocks, timeframe=TimeFrame.Day, adjustment=Adjustment.ALL, feed=feed,
-                    start=datetime.combine(start, datetime.min.time()),
-                    end=datetime.combine(end, datetime.max.time())))
-                for s in stocks:
-                    f = provider._barset_to_frame(resp, s)
-                    if f is not None and not f.empty:
-                        out[s] = f
-                break
-            except Exception as exc:
-                logger.warning(f"adjusted bars ({feed or 'default feed'}) failed: {exc}")
-    for s, c in symbols.items():
-        if s in out:
-            continue
-        if c == "crypto" and provider.is_enabled():
-            f = provider._fetch_alpaca_range(s, start.isoformat(), end.isoformat())
-        else:
-            f = provider._fetch_yfinance_range(s.replace("/", "-"), start.isoformat(),
-                                               (pd.Timestamp(end) + pd.Timedelta(days=1)).date().isoformat())
-            if c == "crypto" and f is not None and not f.empty and "Volume" in f:
-                f = f.assign(Volume=f["Volume"] / f["Close"])  # Yahoo quotes crypto volume in dollars
-        if f is not None and not f.empty:
-            out[s] = f
-    return out
+    """Adjusted daily bars (Close, Volume in units) by date from our own store. Missing symbols are left out."""
+    got = prices.load(symbols, start, end)
+    for s, f in got.items():
+        if f.attrs["missing"]:
+            logger.warning(f"{s}: no price for {len(f.attrs['missing'])} sessions, last {f.attrs['missing'][-1]}")
+    return got
 
 
 def fetch_open_interest(symbol: str) -> Optional[float]:
@@ -122,14 +95,27 @@ def bars(symbols: Mapping[str, str], now: float, fetch: bool = True) -> Dict[str
         _down.append("the last download failed")
         for k in [k for k in _bars if k[1] != end]:
             del _bars[k]
-        for k, f in fetch_bars(want, s.add(end, -(WINDOW + 1)), end).items():
+        with events.span("market_data", symbols=sorted(want), asked=len(want)) as ev:
+            got = fetch_bars(want, s.add(end, -(WINDOW + 1)), end)
+            ev.set(got=len(got), missing=sorted(set(want) - set(got)))
+            if set(want) - set(got):
+                ev.unknown("no price history")
+        for k, f in got.items():
             f = f.copy()
             f.index = [pd.Timestamp(t).date() for t in f.index]
             f = f[[d <= end and s.is_session(d) for d in f.index]]
             if len(f):
-                _bars[(k, end)] = f[~f.index.duplicated(keep="last")].sort_index()
+                attrs = dict(f.attrs)
+                f = f[~f.index.duplicated(keep="last")].sort_index()
+                f.attrs = attrs
+                _bars[(k, end)] = f
         _down.clear()
     return {k: _bars[(k, end)] for k in symbols if (k, end) in _bars}
+
+
+def forget() -> None:
+    """Read the store again at the next question."""
+    _bars.clear()
 
 
 def _judge(f: Optional[pd.DataFrame], end: date) -> Optional[str]:
@@ -139,9 +125,29 @@ def _judge(f: Optional[pd.DataFrame], end: date) -> Optional[str]:
     bad = [d for d, x in f["Close"].items() if not (math.isfinite(x) and x > 0)]
     if bad:
         return f"unusable price on {bad[-1]}"
+    if held := [d for d in f.attrs.get("held", {}) if d <= end]:
+        d = max(held)
+        return f"price of {d} {f.attrs['held'][d]}"
     s = _sessions()
     old = s.number(end) - s.number(f.index[-1])
     return f"last price is {old} sessions old" if old > MAX_STALE else None
+
+
+def problem(now: float) -> Optional[str]:
+    """Why today's decisions would rest on old prices, or None: the market's own daily series."""
+    try:
+        end = last_session(now)
+        f = bars({MARKET: "equity"}, now).get(MARKET)
+        if why := _judge(f, end):
+            return f"{MARKET}: {why}"
+        old = _sessions().number(end) - _sessions().number(f.index[-1])
+        return f"{MARKET}: the last session is missing" if old else None
+    except Exception as exc:
+        return f"prices not available ({type(exc).__name__})"
+
+
+def is_open(now: float) -> bool:
+    return _sessions().place(datetime.fromtimestamp(now, tz=timezone.utc))[1]
 
 
 def histories(names: Mapping[str, str], sectors: Mapping[str, Optional[str]], now: float,
@@ -224,6 +230,10 @@ def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gatew
         sectors[u] = sectors.get(u) or inst.sector
     ctx: Dict[str, Any] = {"rules": RULES, "proxies": {}, "no_history": {}, "volume": {}, "open_interest": {},
                            "sessions_to_expiry": {}}
+    known = register.problems(names, now, fetch)
+    if fetch and names:
+        _sectors.update(register.sectors(names))
+    sectors = {u: s or _sectors.get(u) for u, s in sectors.items()}
     try:
         returns, ctx["proxies"], ctx["no_history"] = histories(names, sectors, now, int(limits.min_history), fetch)
         frames = bars({i.symbol: names[i.symbol] for i in ordered if i.symbol in names}, now, fetch)
@@ -231,6 +241,10 @@ def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gatew
         logger.error(f"gate: price history unavailable: {exc}")
         returns, frames = {}, {}
         ctx["no_history"] = {u: "price history unavailable" for u in names}
+    for u, why in known.items():   # nobody knows it, not in dollars, or its record is old: no new risk
+        returns.pop(u, None)        # with a history the engine would not look at the reason
+        ctx["proxies"].pop(u, None)
+        ctx["no_history"][u] = why
     for i in ordered:
         if i.option:
             ctx["sessions_to_expiry"][i.symbol] = sessions_until(i.option.expiry, now)

@@ -26,14 +26,15 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 export interface AgentStatus {
-  regime:            string;
-  regime_confidence: number;
+  /** null: no cycle finished within the last hour, so nothing is known. */
+  regime:            string | null;
+  regime_confidence: number | null;
   active_strategies: string[];
-  signals_generated: number;
-  orders_approved:   number;
+  signals_generated: number | null;
+  orders_approved:   number | null;
   last_cycle_at:     string | null;
   halted:            boolean;
-  cycle_duration_s:  number;
+  cycle_duration_s:  number | null;
 }
 
 export interface RegimeBenchSpot {
@@ -387,6 +388,30 @@ export const alpacaApi = {
   bars:        (symbol: string) => apiFetch<{ t: string; o: number; h: number; l: number; c: number; v: number }[]>(`/alpaca/bars/${encodeURIComponent(symbol)}`),
 };
 
+/** Alpaca's account when it is connected; otherwise the platform's own book. */
+export const accountApi = {
+  portfolio: async (): Promise<AccountPortfolio> => {
+    const a = await alpacaApi.portfolio() as AccountPortfolio;
+    return a.source === "alpaca" ? a : apiFetch<AccountPortfolio>("/positions/portfolio");
+  },
+  positions: async (): Promise<AlpacaPosition[]> => {
+    const a = await alpacaApi.account();
+    if (a.status !== "unconfigured") return alpacaApi.positions();
+    const rows = await apiFetch<{ ticker: string; direction: string; quantity: number; avg_entry_price: number; current_price: number }[]>("/positions");
+    return rows.map(r => {
+      const sign = r.direction === "buy" ? 1 : -1, option = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(r.ticker) ? 100 : 1;
+      return { symbol: r.ticker, qty: sign * Number(r.quantity), avg_entry_price: Number(r.avg_entry_price), current_price: Number(r.current_price),
+        market_value: sign * Number(r.quantity) * Number(r.current_price) * option, side: sign > 0 ? "buy" : "sell" };
+    });
+  },
+};
+
+export interface AccountPortfolio {
+  source: string;
+  nav: number | null; equity: number | null; cash: number | null; buying_power: number | null; drawdown_pct: number | null;
+  halted: boolean; nav_history: { t: string; equity: number }[]; updated_at: string | null; value_unknown?: boolean;
+}
+
 // ── Options trading (Alpaca) ──────────────────────────────────────────────────
 
 export interface OptionGreeks {
@@ -523,9 +548,9 @@ export interface OptionPnl {
   premium_income_usd: number;
   premium_cost_usd:   number;
   net_premium_usd:    number;
-  unrealized_pnl_usd: number;
+  unrealized_pnl_usd: number | null;   // null: a price is missing
   hedge_sleeve_mv_usd: number;
-  net_option_pnl_usd: number;
+  net_option_pnl_usd: number | null;
 }
 
 // ── Financial Engineer Chat API ───────────────────────────────────────────────
@@ -1749,7 +1774,7 @@ export interface ConnectorField {
   saved: boolean | null; hint: string;
 }
 export interface ConnectorInfo {
-  id: string; name: string; group: "brokers" | "ai" | "data" | "chains"; summary: string; limits: string; signup: string;
+  id: string; name: string; group: "brokers" | "ai" | "data" | "alerts" | "chains"; summary: string; limits: string; signup: string;
   orders: string[]; practice: boolean; service: string;
   state: "ok" | "problem" | "unchecked" | "off"; source: "settings" | "env" | null; note: string; checked_at: string | null;
   fields: ConnectorField[];
@@ -1845,7 +1870,10 @@ export interface AgentAutonomy {
   changed_at: string;
 }
 
+export interface BrokerComparison { venue: string; state: "ok" | "break" | "unknown" | "never"; compared_at: string | null; tried_at: string | null; problem: string | null }
+
 export interface TradingControlsState {
+  brokers?: BrokerComparison[];
   kill_switch: { on: boolean; reason: string | null; changed_by: string | null; changed_at: string | null };
   risk_limits: Record<string, unknown>;
   risk_limit_overrides: Record<string, unknown>;
@@ -1937,12 +1965,72 @@ export interface CalibrationReport {
             bins?: { lo: number; hi: number; n: number; mean_forecast: number; observed: number }[] };
 }
 
+export interface BackupStatus {
+  alarms: string[];
+  runs: Record<string, { kind: string; finished_at: string | null; ok: boolean | null; last_good: string | null }>;
+  copies: string;
+}
+
+export interface HealthPart { id: string; name: string; ok: boolean | null; says: string; age_s: number | null; link: string }
+export interface PlatformPromise {
+  code: string; what: string; target: number; link: string; events: number; failed: number; allowed: number; left: number;
+  last_hour: number; this_session: number; cause: string | null; last_failure: string | null; kept: number | null;
+  level: "urgent" | "ordinary" | null; release_ok: boolean;
+}
+export interface SystemEvent {
+  id: number; at: string; trace_id: string; span_id: string; parent_id: string | null; service: string; name: string; duration_ms: number | null;
+  outcome: "ok" | "refused" | "failed" | "unknown"; reason: string | null; cause: string | null; body: Record<string, unknown>;
+}
+export interface EventCause { name: string; outcome: SystemEvent["outcome"]; cause: string | null; n: number; first: string; last: string }
+interface AlarmMessage { kind: string; at: string; sent: boolean; error: string | null }
+interface AlarmBase { id: number; code: string; urgent: boolean; what: string; done: string | null; link: string; opened_at: string; closed_at: string | null }
+export interface AlarmRow extends AlarmBase { messages: number; last_message: AlarmMessage | null }
+
+export interface Asset {
+  symbol: string; name: string; class: "stock" | "fund" | "crypto"; exchange: string | null; currency: string; multiplier: number; sector: string | null;
+  tradable: boolean | null; shortable: boolean | null; fractionable: boolean | null; calendar: "nyse" | "every_day"; dollar_volume: number | null;
+  first_price: string | null; source: string; updated_at: string; days: number; last: string | null; universes: string[];
+  status: { view: string | null; optimise: string | null; trade: string | null };
+}
+export interface Universe { name: string; filter: Record<string, unknown> | null; agent: boolean; members: string[] }
+
+export const assetsApi = {
+  find: (q: { q?: string; class?: string; sector?: string; universe?: string }) => {
+    const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]);
+    return apiFetch<{ assets: Asset[]; sectors: string[]; total: number; broker_list: boolean }>(`/assets?${p}`);
+  },
+  one: (symbol: string) => apiFetch<Asset>(`/assets/${symbol.split("/").map(encodeURIComponent).join("/")}`),
+  universes: () => apiFetch<Universe[]>("/universes"),
+  create: (name: string, filter?: Record<string, unknown>) => adminFetch<{ name: string }>("/universes", { method: "POST", body: JSON.stringify({ name, filter }) }),
+  setMember: (universe: string, symbol: string, member: boolean) =>
+    adminFetch<{ changed: boolean }>(`/universes/${encodeURIComponent(universe)}/members`, { method: "PUT", body: JSON.stringify({ symbol, member }) }),
+};
+
+export interface PriceIssue { symbol: string; session: string; source: string; kind: "held" | "bad_bar" | "sources_differ"; detail: string; at: string }
+
+export const operateApi = {
+  health: () => apiFetch<{ ready: boolean; parts: HealthPart[]; promises: PlatformPromise[] | null }>("/operate/health"),
+  causes: (hours: number) => apiFetch<EventCause[]>(`/operate/causes?hours=${hours}`),
+  events: (q: { name?: string; outcome?: string; cause?: string; order?: string; hours?: number; limit?: number }) => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "") p.set(k, String(v));
+    return apiFetch<SystemEvent[]>(`/operate/events?${p}`);
+  },
+  prices: () => apiFetch<{ issues: PriceIssue[]; names: { symbol: string; source: string; first: string; last: string; days: number }[] }>("/operate/prices"),
+  confirmPrice: (symbol: string, session: string, reason: string) =>
+    adminFetch<{ confirmed: boolean }>("/operate/prices/confirm", { method: "POST", body: JSON.stringify({ symbol, session, reason }) }),
+  trace: (id: string) => apiFetch<SystemEvent[]>(`/operate/traces/${encodeURIComponent(id)}`),
+  alarms: () => apiFetch<{ alarms: AlarmRow[]; email: boolean; last_well: { session: string; at: string; sent: boolean; error: string | null } | null }>("/operate/alarms"),
+  alarm: (id: string) => apiFetch<AlarmBase & { messages: AlarmMessage[] }>(`/operate/alarms/${encodeURIComponent(id)}`),
+};
+
 export const tradingApi = {
   controls: () => apiFetch<TradingControlsState>("/trading/controls"),
   orders: (state?: string, limit = 200) =>
     apiFetch<TradingOrder[]>(`/trading/orders?limit=${limit}${state ? `&state=${encodeURIComponent(state)}` : ""}`),
   order: (coid: string) => apiFetch<TradingOrderHistory>(`/trading/orders/${encodeURIComponent(coid)}`),
   approvals: () => apiFetch<TradingOrder[]>("/trading/approvals"),
+  backups: () => apiFetch<BackupStatus>("/trading/backups"),
   replay: (decisionId: number) => apiFetch<DecisionReplay>(`/trading/decisions/${decisionId}/replay`),
   setKillSwitch: (on: boolean, reason?: string) =>
     adminFetch<{ on: boolean }>("/trading/kill-switch", { method: "POST", body: JSON.stringify({ on, reason }) }),

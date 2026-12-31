@@ -1,0 +1,435 @@
+{
+ "uid": "safe",
+ "title": "2. Is it safe?",
+ "description": "Every figure is a stored result of the risk engine. Nothing is calculated here.",
+ "tags": [
+  "graphalpha"
+ ],
+ "editable": false,
+ "schemaVersion": 41,
+ "version": 1,
+ "refresh": "1m",
+ "timezone": "browser",
+ "time": {
+  "from": "now-24h",
+  "to": "now"
+ },
+ "templating": {
+  "list": [
+   {
+    "name": "app",
+    "type": "constant",
+    "hide": 2,
+    "query": "http://localhost:5173",
+    "current": {
+     "text": "http://localhost:5173",
+     "value": "http://localhost:5173"
+    }
+   }
+  ]
+ },
+ "links": [
+  {
+   "type": "dashboards",
+   "tags": [
+    "graphalpha"
+   ],
+   "title": "Dashboards",
+   "asDropdown": false
+  }
+ ],
+ "panels": [
+  {
+   "id": 1,
+   "title": "Kill switch",
+   "type": "stat",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 6,
+    "h": 5
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT CASE WHEN kill_switch THEN 'On: ' || COALESCE(kill_switch_reason, 'no reason given') ELSE 'Off' END AS state FROM trading_controls LIMIT 1"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "mappings": [
+      {
+       "type": "special",
+       "options": {
+        "match": "null",
+        "result": {
+         "text": "None yet",
+         "color": "text",
+         "index": 0
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "values": false,
+     "fields": "/.*/"
+    },
+    "colorMode": "none"
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/protect/switch",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "title": "Orders waiting for you",
+   "type": "stat",
+   "gridPos": {
+    "x": 6,
+    "y": 0,
+    "w": 6,
+    "h": 5
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT count(*) AS n FROM order_approvals WHERE status = 'pending'"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "mappings": [
+      {
+       "type": "special",
+       "options": {
+        "match": "null",
+        "result": {
+         "text": "None yet",
+         "color": "text",
+         "index": 0
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "values": false,
+     "fields": "/.*/"
+    },
+    "colorMode": "none"
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/invest/approvals",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "title": "Risk checks passed and refused",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 12,
+    "y": 0,
+    "w": 12,
+    "h": 9
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "time_series",
+     "rawSql": "SELECT date_trunc('hour', created_at) AS time, CASE WHEN approved THEN 'passed' ELSE 'refused' END AS metric, count(*) AS value FROM risk_decisions WHERE $__timeFilter(created_at) GROUP BY 1, 2 ORDER BY 1, 2"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 60,
+      "showPoints": "auto",
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal"
+      },
+      "drawStyle": "bars"
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "passed"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "green"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "refused"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "orange"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/invest/orders",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "title": "Refusals by reason",
+   "type": "table",
+   "gridPos": {
+    "x": 0,
+    "y": 5,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "table",
+     "rawSql": "SELECT count(*) AS \"Times\", split_part(reason, ':', 1) AS \"Check\", max(created_at) AS \"Last\" FROM risk_decisions WHERE NOT approved AND $__timeFilter(created_at) GROUP BY 2 ORDER BY 1 DESC"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/invest/orders",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "title": "Loss forecast (value at risk) against its limit",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 12,
+    "y": 9,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "time_series",
+     "rawSql": "SELECT d.created_at AS time, (c ->> 'value')::float8 AS \"forecast\", (c ->> 'limit')::float8 AS \"limit\" FROM risk_decisions d, jsonb_array_elements(d.decision -> 'checks') c WHERE c ->> 'name' = 'var_budget' AND c ->> 'value' IS NOT NULL AND $__timeFilter(d.created_at) ORDER BY 1"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "auto",
+      "spanNulls": false
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "limit"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "red"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/protect/risk",
+     "targetBlank": true
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "title": "Worst scenario against its limit",
+   "type": "text",
+   "gridPos": {
+    "x": 0,
+    "y": 13,
+    "w": 12,
+    "h": 8
+   },
+   "options": {
+    "mode": "markdown",
+    "content": "**Not built yet.** The limit for the worst scenario is on Preferences; the risk check starts using it with step 7 of the plan."
+   }
+  },
+  {
+   "id": 7,
+   "title": "Loss since the peak against its limit",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 12,
+    "y": 17,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "ledger"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "ledger"
+     },
+     "rawQuery": true,
+     "editorMode": "code",
+     "format": "time_series",
+     "rawSql": "SELECT d.created_at AS time, (c ->> 'value')::float8 AS \"drawdown\", (c ->> 'limit')::float8 AS \"limit\" FROM risk_decisions d, jsonb_array_elements(d.decision -> 'checks') c WHERE c ->> 'name' = 'drawdown_breaker' AND c ->> 'value' IS NOT NULL AND $__timeFilter(d.created_at) ORDER BY 1"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "No data",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "auto",
+      "spanNulls": false
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "limit"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "red"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "links": [
+    {
+     "title": "Open in the app",
+     "url": "${app}/protect/risk",
+     "targetBlank": true
+    }
+   ]
+  }
+ ]
+}

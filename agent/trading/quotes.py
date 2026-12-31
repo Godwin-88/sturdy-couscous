@@ -78,7 +78,7 @@ def close_proxy_quotes(symbols: Iterable[str], now: Optional[float] = None,
     if missing:
         try:
             provider = agent_module("alpaca_data").provider
-            frame = provider.get_close_series_many(missing, days=10)
+            frame = provider.get_close_series_many(missing, days=10, today=True)
             for s in missing:
                 if s in getattr(frame, "columns", []):
                     ser = frame[s].dropna()

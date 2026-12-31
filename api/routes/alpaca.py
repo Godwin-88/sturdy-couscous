@@ -8,6 +8,8 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException
 from loguru import logger
 
+from common.connectors import BrokerUnavailable
+
 try:
     from agent.alpaca_client import alpaca
     _ALPACA_AVAILABLE = True
@@ -27,6 +29,14 @@ def _require_alpaca():
         raise HTTPException(status_code=501, detail="alpaca-py not installed")
 
 
+async def _read(call):
+    """A broker that cannot be read is an error with its reason, never an empty account."""
+    try:
+        return await call
+    except BrokerUnavailable as exc:
+        raise HTTPException(503, str(exc))
+
+
 def _unconfigured():
     return alpaca is None or not alpaca.is_configured()
 
@@ -36,7 +46,7 @@ async def get_account():
     _require_alpaca()
     if _unconfigured():
         return {"status": "unconfigured", "cash": 0, "equity": 0, "buying_power": 0}
-    return await alpaca.get_account()
+    return await _read(alpaca.get_account())
 
 
 @router.get("/crypto/assets")
@@ -53,7 +63,7 @@ async def get_positions():
     _require_alpaca()
     if _unconfigured():
         return []
-    return await alpaca.get_positions()
+    return await _read(alpaca.get_positions())
 
 
 @router.get("/bars/{symbol}")
@@ -70,7 +80,7 @@ async def get_portfolio_history(days: int = 30):
     _require_alpaca()
     if _unconfigured():
         return {"source": "unconfigured"}
-    account = await alpaca.get_account()
+    account = await _read(alpaca.get_account())
     hist = await alpaca.portfolio_history(days=days)
     nav_history = _normalise_nav(hist.get("nav_history", []))
     equity = float(account.get("equity", 0) or 0)

@@ -8,14 +8,17 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 import redis
-import yfinance as yf
 from arch import arch_model
 from common.graph import get_db
 from loguru import logger
 
 _start_time = time.time()
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "agent"))
-from metrics import summary
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(_here, "..", "agent"), os.path.join(_here, "..")]
+try:
+    from .metrics import summary
+except ImportError:  # run as a script
+    from metrics import summary
 try:  # sizing and pre-trade checks are the live ones (Rust engine)
     from .risk_sim import G, BacktestGate, PortfolioState, SECTOR_MAP, size_signal
 except ImportError:
@@ -73,87 +76,31 @@ def _progress(r, pct, msg, window=None):
         r.set("graphalpha:backtest_progress", json.dumps(payload))
         logger.info(f"[{pct:3d}%] {msg}")
 
-def load_prices(start, end):
-    """Load price data with comprehensive error handling. Volumes go to VOLUMES."""
+def load_prices(start, end, as_of=None):
+    """Adjusted closes from the platform's own price store; volumes go to VOLUMES. A name without prices
+    stops the run: an invented series would give an invented result. `as_of` (seconds) reads the prices
+    as they were known then."""
     global VOLUMES
-    VOLUMES = pd.DataFrame()
-    extended = str(pd.Timestamp(start) - pd.DateOffset(years=1))[:10]
-    logger.info(f"Loading prices for {TICKERS} from {extended} to {end}")
-    
+    extended = (pd.Timestamp(start) - pd.DateOffset(years=1)).date()
+    coins_only = all(_prices().kind(t) == "crypto" for t in TICKERS)
+    # With coins alone the benchmark's calendar would remove the weekends; it is joined afterwards.
+    names = list(dict.fromkeys(TICKERS if coins_only else [*TICKERS, BENCHMARK, "^VIX"]))
+    last = (pd.Timestamp(end) - pd.Timedelta(days=1)).date()
+    closes, VOLUMES = _prices().table(names, extended, last, as_of=as_of)
+    if coins_only:
+        extra, _ = _prices().table([n for n in (BENCHMARK, "^VIX") if n not in names], extended, last, as_of=as_of)
+        closes = closes.join(extra.reindex(closes.index, method="ffill"))   # the last known value, never a later one
+    logger.info(f"Loaded {len(closes)} days of {list(closes.columns)}, {closes.index[0]:%Y-%m-%d} to {closes.index[-1]:%Y-%m-%d}")
+    return closes
+
+
+def _prices():
     try:
-        # Separate crypto and equity tickers
-        equity_tickers = [t for t in TICKERS if not (t.upper().endswith("-USD") or t.upper() in {"BTC-USD", "ETH-USD"})]
-        crypto_tickers = [t for t in TICKERS if t.upper().endswith("-USD") or t.upper() in {"BTC-USD", "ETH-USD"}]
-        
-        # Fetch equity data
-        raw = pd.DataFrame()
-        if equity_tickers:
-            tickers_to_fetch = equity_tickers + [BENCHMARK, "^VIX"]
-            tickers_to_fetch = list(set(tickers_to_fetch))  # Remove duplicates
-            logger.info(f"Fetching equity tickers: {tickers_to_fetch}")
-            raw = yf.download(tickers_to_fetch, start=extended, end=end,
-                            auto_adjust=True, progress=False)
-            
-            if raw.empty:
-                logger.error("yfinance returned empty DataFrame for equity tickers")
-                raise ValueError("No equity data available")
-            
-            if isinstance(raw.columns, pd.MultiIndex):
-                if "Volume" in raw.columns.get_level_values(0):
-                    VOLUMES = raw["Volume"].copy()
-                raw = raw["Close"]
-        
-        # Fetch crypto data separately
-        if crypto_tickers:
-            logger.info(f"Fetching crypto tickers: {crypto_tickers}")
-            for ct in crypto_tickers:
-                try:
-                    symbol = ct.upper().replace("-", "").replace("USD", "")
-                    if symbol == "BTC":
-                        symbol = "XBT"
-                    pair = f"{symbol}USD" if symbol != "XBT" else "XBTUSD"
-                    url = f"https://api.exchange.coinbase.com/products/{pair}/candles?granularity=86400"
-                    
-                    import urllib.request
-                    with urllib.request.urlopen(urllib.request.Request(url), timeout=10) as resp:
-                        data = json.loads(resp.read().decode())
-                    
-                    if data:
-                        ts = pd.to_datetime([r[0] for r in data], unit='s', utc=True)
-                        cl = [r[4] for r in data]
-                        crypto_series = pd.Series(cl, index=ts).astype(float)
-                        raw[ct] = crypto_series
-                        VOLUMES[ct] = pd.Series([r[5] for r in data],
-                                                index=ts.tz_convert(None).normalize()).astype(float)
-                        logger.info(f"Loaded {len(crypto_series)} crypto candles for {ct}")
-                except Exception as e:
-                    logger.warning(f"Coinbase fetch failed for {ct}: {e}; using synthetic data")
-                    rng = pd.date_range(start=extended, end=end, freq="B", tz="UTC")
-                    base = 20000 + np.cumsum(np.random.RandomState(42).normal(0, 100, len(rng)))
-                    raw[ct] = pd.Series(base, index=rng).astype(float)
-        
-        # Validate we have data
-        if raw.empty:
-            raise ValueError("No price data available from any source")
-        
-        # Forward fill and drop rows where ALL tickers are NaN
-        raw = raw.ffill().dropna(how="all")
-        
-        # Log data quality
-        logger.info(f"Loaded {len(raw)} rows of price data")
-        logger.info(f"Columns: {list(raw.columns)}")
-        logger.info(f"Date range: {raw.index[0]} to {raw.index[-1]}")
-        
-        # Check for missing tickers
-        missing = [t for t in TICKERS if t not in raw.columns]
-        if missing:
-            logger.warning(f"Missing data for tickers: {missing}")
-        
-        return raw
-        
-    except Exception as e:
-        logger.error(f"Failed to load prices: {e}")
-        raise
+        from agent.trading import prices
+    except ImportError:
+        from trading import prices
+    return prices
+
 
 def adv_upto(ticker, today, window=20):
     """Mean daily volume over the `window` days up to `today`, or None (no volume data)."""
@@ -660,6 +607,7 @@ def main():
     parser.add_argument("--no-graph",     dest="use_graph", action="store_false")
     parser.add_argument("--benchmark",    default="SPY")
     parser.add_argument("--rf-rate",      type=float, default=0.05)
+    parser.add_argument("--data-as-of",   type=float, default=None, help="read prices as they were known at this time (seconds)")
     parser.set_defaults(use_graph=True)
     
     args = parser.parse_args()
@@ -685,7 +633,8 @@ def main():
     _progress(r, 1, f"Loading prices {args.start} → {args.end}")
     
     try:
-        prices = load_prices(args.start, args.end)
+        prices = load_prices(args.start, args.end, args.data_as_of)
+        read_at = args.data_as_of or time.time()
         
         if prices.empty:
             raise ValueError("No price data loaded")
@@ -695,6 +644,7 @@ def main():
         
         end_idx = prices.index.searchsorted(pd.Timestamp(args.end))
         regime = classify_regime(prices, min(end_idx, len(prices) - 1))
+        result["data_as_of"] = read_at   # --data-as-of repeats the run on the same prices
         result["suggestions"] = generate_suggestions(result, regime, r)
         
         _progress(r, 100, "Done")

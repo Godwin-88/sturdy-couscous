@@ -112,7 +112,9 @@ async def snapshot(alpaca: Any = None) -> dict:
     short_mv = 0.0
     pos_rows = []
     for p in positions or []:
-        mv = float(p.get("market_value") or p.get("current_price") or 0.0)
+        if p.get("market_value") is None:
+            raise ValueError(f"no market value for {p.get('symbol')}: net worth not attested")
+        mv = float(p["market_value"])
         upl = float(p.get("unrealized_pl") or 0.0)
         qty = float(p.get("qty") or p.get("quantity") or 0.0)
         if qty == 0.0:
@@ -325,7 +327,9 @@ async def run_fund_attestation(
     tx_hash: str | None = None
 
     try:
-        if nav_anchor and key and web3_factory is not None:
+        if report["status"] == "snapshot_error":  # an account we could not read is not worth 0
+            report["anchor"] = {"mode": "skipped", "reason": "the account could not be read"}
+        elif nav_anchor and key and web3_factory is not None:
             w3 = web3_factory()
             account = w3.eth.account.from_key(key)
             tx_hash = await anchor_nav(

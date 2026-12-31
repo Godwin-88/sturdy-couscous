@@ -4,6 +4,7 @@ after a restore before a clean comparison with the broker."""
 import json
 
 import pytest
+from db_roles import as_admin
 from test_ledger_safety import Desk, one
 
 from trading import backups, controls, reconcile
@@ -12,7 +13,7 @@ from trading import backups, controls, reconcile
 @pytest.fixture(autouse=True)
 def clean(db, monkeypatch):
     monkeypatch.delenv("ALPACA_API_KEY_ID", raising=False)
-    with db.cursor() as cur:
+    with as_admin(db), db.cursor() as cur:
         cur.execute("TRUNCATE backup_runs RESTART IDENTITY")
     db.commit()
 

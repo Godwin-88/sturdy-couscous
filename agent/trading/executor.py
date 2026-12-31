@@ -16,13 +16,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 
+from common import events
 from loguru import logger
 
-from . import assets, controls, gate, market, marks, oms, option_orders, routes
+from . import assets, comparison, controls, gate, market, marks, oms, option_orders, routes
 from .brokers import AlpacaBroker, Broker, BrokerResult, KrakenBroker, SimulatedBroker
-from .db import connect
+from .db import Busy, connect
 from .live import LiveTradingNotAllowed, trading_mode
-from .quant import gateway
+from .quant import engine_build, engine_version, gateway
 
 QuoteFn = Callable[[Mapping[str, str]], Awaitable[Dict[str, "gateway.Quote"]]]
 CONFIRM_SECONDS = 31.0  # the engine wants the second reading at least 30 s after the first
@@ -234,13 +235,37 @@ class Executor:
         book = [*snap.holdings, *snap.open_orders]
         for h in book:
             add(h.instrument.symbol, h.instrument.asset_class)
-        try:
-            quotes = await (self._quote_fn(need) if self._quote_fn is not None else default_quotes(need, broker, chosen) if chosen else default_quotes(need, broker))
-        except Exception as exc:
-            logger.error(f"quotes unavailable: {exc}")
-            quotes = {}
+        with events.span("quotes", symbols=sorted(need), asked=len(need), venue=broker.name, step="order" if intents else "valuation") as ev:
+            try:
+                quotes = await (self._quote_fn(need) if self._quote_fn is not None else default_quotes(need, broker, chosen) if chosen else default_quotes(need, broker))
+            except Exception as exc:
+                logger.error(f"quotes unavailable: {exc}")
+                quotes = {}
+                ev.failed(f"{type(exc).__name__}: {exc}")
+            wanted = {it.symbol for it in intents} or set(need)
+            missing = sorted(s for s in need if s not in quotes)
+            ev.set(got=len(quotes), missing=missing, sources=sorted({q.source for q in quotes.values() if q.source}))
+            if ev.outcome == "ok" and wanted & set(missing):
+                ev.unknown("no quote for " + ", ".join(sorted(wanted & set(missing))))
         market.context([it.proposal() for it in intents], book, self.clock(), limits)
         return quotes
+
+    async def compared(self, broker: Broker) -> Optional[str]:
+        """The real broker's name for the gate, with one fresh comparison if the last good one is too old."""
+        if not comparison.needed(broker):
+            return None
+        with self.connect() as conn:
+            chosen = self.chosen(conn)
+        return await comparison.refresh(self.connect, broker, chosen, self.clock())
+
+    def real_brokers(self, venue: str = "alpaca") -> list:
+        """Each outside account that orders go to now, once."""
+        found = {}
+        for asset_class in ("equity", "option", "crypto"):
+            b = self.broker_for(venue, asset_class)
+            if comparison.needed(b):
+                found.setdefault(b.name, b)
+        return list(found.values())
 
     async def mark_book(self, venue: str = "alpaca") -> Dict[str, Any]:
         """Price every holding now. A jump is read again after half a minute before it counts."""
@@ -301,6 +326,38 @@ class Executor:
         coid = intent.client_order_id or oms.client_order_id(
             intent.cycle_id or f"manual-{int(self.clock() * 1000)}", intent.symbol, 0
         )
+        with events.span("order", client_order_id=coid, symbol=intent.symbol, side=intent.side, quantity=intent.quantity,
+                         asset_class=intent.asset_class, order_type=intent.order_type, agent=intent.agent_name, mode=self.mode) as ev:
+            res = await self._submit(intent, coid)
+            self._tell(ev, res).set(venue=intent.venue)
+        return res
+
+    @staticmethod
+    def _tell(ev: "events.Span", res: ExecutionResult) -> "events.Span":
+        """How the order's step ended, in the event's four words."""
+        ev.set(state=res.state, filled_qty=res.filled_qty)
+        if res.state in ("risk_rejected", "invalid"):
+            return ev.refused(res.reason)
+        if res.state in ("submit_failed", "broker_rejected"):
+            return ev.failed(res.reason)
+        return ev.unknown(res.reason) if res.state == "unknown" else ev
+
+    def _gate(self, conn, intent: OrderIntent, quotes, coid: str, venue: Optional[str]) -> "gateway.RiskDecision":
+        q = quotes.get(intent.symbol)
+        with events.span("gate", client_order_id=coid, symbol=intent.symbol, venue=venue, engine_version=engine_version(),
+                         engine_build=engine_build()) as ev:
+            if q is not None:
+                ev.set(price=q.mid, price_source=q.source,
+                       price_age_s=self.clock() - (q.ts if isinstance(q.ts, (int, float)) else q.ts.timestamp()))
+            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid,
+                                  sectors={intent.symbol: intent.sector} if intent.sector else None,
+                                  now=self.clock(), loaded=True, venue=venue)
+            ev.set(notional=decision.order_notional)
+            if not decision.approved:
+                ev.refused(decision.reason)
+        return decision
+
+    async def _submit(self, intent: OrderIntent, coid: str) -> ExecutionResult:
         problems = intent.problems()
         if problems:
             why = "; ".join(problems)
@@ -336,15 +393,14 @@ class Executor:
         if not created:
             logger.info(f"order {coid} already exists in state {row['state']}: not resubmitted")
             return ExecutionResult(coid, row["state"], False, reason="duplicate client_order_id", order=row)
+        venue = await self.compared(broker)
         quotes = await self.quotes_for([intent], broker)
         # One short transaction: read the book and the orders on their way, decide, accept. The
         # gate's lock is held until it commits, so the next order sees this one.
         with self.connect() as conn:
             autonomy = controls.get_autonomy(conn, intent.agent_name)
             self._price_option(conn, intent, quotes, coid)
-            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid,
-                                  sectors={intent.symbol: intent.sector} if intent.sector else None,
-                                  now=self.clock(), loaded=True)
+            decision = self._gate(conn, intent, quotes, coid, venue)
             base = {"client_order_id": coid, "cycle_id": intent.cycle_id, "agent": intent.agent_name,
                     "symbol": intent.symbol, "side": intent.side, "quantity": float(intent.quantity),
                     "autonomy_level": autonomy.level, "approved": decision.approved, "reason": decision.reason}
@@ -383,23 +439,41 @@ class Executor:
         """Submit an accepted order and record the outcome. The accepted state is committed first,
         so a crash here leaves a visible in-flight order for reconciliation, never a silent one."""
         coid = order["client_order_id"]
-        try:
-            res = await broker.submit(order, reference_price)
-        except LiveTradingNotAllowed as exc:
-            res = BrokerResult("submit_failed", reason=str(exc))
-        except Exception as exc:
-            logger.error(f"broker submit raised for {coid}: {exc}")
-            res = BrokerResult("unknown", reason=f"broker error: {exc}")
-        with self.connect() as conn:
-            if res.state in ("submit_failed", "broker_rejected", "unknown"):
-                row = oms.transition(conn, coid, res.state, {"reason": res.reason, "raw": res.raw},
-                                     reason=res.reason, broker_order_id=res.broker_order_id)
-            else:
-                row = oms.transition(conn, coid, "submitted", {"broker": broker.name},
-                                     broker_order_id=res.broker_order_id)
+        with events.span("broker", client_order_id=coid, symbol=order["symbol"], broker=broker.name) as ev:
+            try:
+                res = await broker.submit(order, reference_price)
+            except LiveTradingNotAllowed as exc:
+                res = BrokerResult("submit_failed", reason=str(exc))
+            except Exception as exc:
+                logger.error(f"broker submit raised for {coid}: {exc}")
+                res = BrokerResult("unknown", reason=f"broker error: {exc}")
+            ev.set(state=res.state)
+            if res.state in ("submit_failed", "broker_rejected"):
+                ev.failed(res.reason)
+            elif res.state == "unknown":
+                ev.unknown(res.reason)
+        for attempt in range(5):  # the broker has answered: a busy moment must not lose the answer
+            try:
+                with self.connect() as conn:
+                    if res.state in ("submit_failed", "broker_rejected", "unknown"):
+                        row = oms.transition(conn, coid, res.state, {"reason": res.reason, "raw": res.raw},
+                                             reason=res.reason, broker_order_id=res.broker_order_id)
+                    else:
+                        row = oms.transition(conn, coid, "submitted", {"broker": broker.name},
+                                             broker_order_id=res.broker_order_id)
+                break
+            except Busy as exc:
+                logger.error(f"{coid}: the broker's answer ({res.state}) is not stored yet: {exc}")
+                if attempt == 4:  # stays `accepted`: counted as on its way, and the next sync asks the broker
+                    raise
+                await asyncio.sleep(0.5)
         # "submitted" is committed first: the fill is booked on its own, and kept if the ledger is busy.
         if row["state"] == "submitted" and res.filled_qty > 0 and res.avg_price:
-            row = oms.book_reported(self.connect, coid, res.filled_qty, res.avg_price, res.fee) or row
+            with events.span("fill", client_order_id=coid, symbol=order["symbol"], broker=broker.name, filled_qty=res.filled_qty) as ev:
+                booked = oms.book_reported(self.connect, coid, res.filled_qty, res.avg_price, res.fee)
+                row = booked or row
+                if booked is None:
+                    ev.failed("the ledger was busy; the fill waits")
         self._follow(row, broker)
         self._record("order_" + row["state"], {"client_order_id": coid, "broker": broker.name,
                                                "broker_order_id": row.get("broker_order_id"),
@@ -411,6 +485,12 @@ class Executor:
 
     async def approve(self, coid: str, approver: str, note: Optional[str] = None) -> ExecutionResult:
         """A person approves a pending order. The gate runs again on current state first."""
+        with events.span("approval", client_order_id=coid) as ev:
+            res = await self._approve(coid, approver, note)
+            self._tell(ev, res)
+        return res
+
+    async def _approve(self, coid: str, approver: str, note: Optional[str]) -> ExecutionResult:
         with self.connect() as conn:
             row = oms.get_order(conn, coid)
             if row is None or row["state"] != "pending_approval":
@@ -420,6 +500,7 @@ class Executor:
                                  float(row["limit_price"]) if row["limit_price"] is not None else None,
                                  row["venue"], row["cycle_id"], coid, (row["payload"] or {}).get("sector"))
         broker = self.broker_for(row["venue"], row["asset_class"])
+        venue = await self.compared(broker)
         quotes = await self.quotes_for([intent], broker)
         with self.connect() as conn:
             row = oms.get_order(conn, coid, for_update=True)
@@ -428,9 +509,7 @@ class Executor:
             if (row["payload"] or {}).get("ladder"):  # an option sent without a price: priced again now
                 intent.order_type, intent.limit_price = "market", None
                 self._price_option(conn, intent, quotes, coid)
-            decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid,
-                                  sectors={intent.symbol: intent.sector} if intent.sector else None, now=self.clock(),
-                                  loaded=True)
+            decision = self._gate(conn, intent, quotes, coid, venue)
             with conn.cursor() as cur:
                 cur.execute(
                     "UPDATE order_approvals SET status = %s, decided_by = %s, decided_at = NOW(), note = %s "

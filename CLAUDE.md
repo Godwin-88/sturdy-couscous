@@ -30,6 +30,7 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/assets.py` | Asset class read from the symbol; what the system cannot handle is refused |
 | `agent/trading/option_orders.py` | Option market orders become limits from the midpoint to the far side, re-priced in steps |
 | `agent/trading/expiry.py` | Short options in their last week, proposals to close, expired options awaiting assignment |
+| `agent/trading/comparison.py` | Reads each real broker; `ok`, `break` or `unknown`; new risk needs a good comparison of the last 15 minutes |
 | `agent/trading/reconcile.py` | Ledger vs broker positions; a break trips the kill switch |
 | `agent/trading/manual.py` | Gated path for `AlpacaClient.place_*` (UI, hedge agent) |
 | `agent/trading/packages.py` | Multi-leg options: one gate decision for the package, one broker order, a row and booked fills per leg |
@@ -43,8 +44,23 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/practice.py` | Practice brokers behind the executor: Tradier sandbox, Binance testnet, Bybit testnet/demo, OKX demo |
 | `common/connectors/` | Every outside service: `registry.py` (list and fields), `store.py` (encrypted values, `env()` lookup), `checks.py`, `llm.py` (the one AI client), `venues.py` (signed practice-broker calls) |
 | `api/routes/settings.py` | `/api/settings/*`: the owner account, connectors, AI choice, order routes; `infra/relay/boot.mjs` hands relays their settings |
+| `infra/postgres/migrations/roles.sql` | The four logins and their rights; run by `start.sh` as administrator, before and after the migrations |
+| `infra/postgres/postgresql.conf` | Every server setting that differs from the default, with its reason |
+| `infra/postgres/migrations/012_ledger_checks.sql` | Known states, quantities and classes; the order state machine as a trigger |
+| `infra/postgres/migrations/013_evidence_entries.sql` | `evidence_entries`, `evidence_checks` |
+| `infra/postgres/migrations/016_assets.sql` | `assets`, `universes`, `universe_members` |
+| `infra/postgres/migrations/015_prices.sql` | `price_bars`, `corporate_actions` (never changed, only closed), `price_loads`, `price_issues`, `price_confirmations` |
+| `infra/postgres/migrations/014_system_events.sql` | Events, daily totals, cycle outcome and error, alarms and messages, `promise_state` |
+| `infra/postgres/migrations/011_comparison_state.sql` | State, venue and reason of each comparison with a broker |
 | `infra/postgres/migrations/009_connectors.sql` | `connector_settings`, `connector_choices`, `connector_log` |
-| `agent/trading/evidence.py` | EvidenceChain store in Postgres (hash-chained decisions) |
+| `agent/trading/evidence.py` | EvidenceChain in Postgres, one row for each entry; checked whole every day and after a restore |
+| `agent/trading/prices.py` | Our own daily prices as traded and as known (`load`, `table`, `closes`, `as_of`), splits and dividends, held prices, `annualise` |
+| `agent/trading/register.py`, `api/routes/assets.py` | The asset register (class, sector, currency, tradable) and universes with dated members; "Agent" is what the agent may open positions in |
+| `common/events.py` | One event for each step (`trace`, `span`); never blocks or changes an order; new body fields go in `FIELDS` |
+| `agent/trading/health.py`, `promises.py`, `alarms.py` | Parts and their age; five promises with failure budgets; alarms, e-mail and the daily "all is well" (watched by the API's process) |
+| `api/routes/operate.py` | `/operate/*`: health, events, causes, traces, alarms |
+| `infra/grafana/` | Three dashboards as files, read with `ga_read`; `tests/trading_core/test_dashboards.py` runs every query |
+| `common/db.py` | The one pool to Postgres: `connect()` (10 s a statement), `reports()` (30 s), limits, `Busy` |
 | `api/routes/trading.py` | `/trading/*`: controls, approvals, orders, reconcile, replay, `positions/adopt` (dry-run first), `positions/settle` (admin key) |
 | `infra/postgres/migrations/002_trading_core.sql` | Trading tables |
 | `infra/postgres/migrations/005_evidence_once.sql` | One scored forecast per source, ticker and session |
@@ -87,6 +103,24 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - A practice account's own coins are the `baseline`; reconciliation compares the ledger with what came after it.
 - Live trading needs both `ALPACA_LIVE=true` and `TRADING_ALLOW_LIVE=true`.
 - Every decision is stored with its full request and must replay identically.
+- The platform logs in as `ga_app`, which can only add rows to the record (`risk_decisions`, `order_events`, `fills`,
+  `cash_entries`, `evidence_entries`, …): correct with a new row. A new table of that kind goes on the list in
+  `infra/postgres/migrations/roles.sql`; tests that tamper use `db_roles.as_admin`.
+- Before a release with a migration: `scripts/rehearse_migrations.sh` (the newest backup, every migration twice).
+- Daily prices are downloaded only in `prices.py`; everyone else reads the store. Missing prices are an error, never an invented series.
+  Finished days only; `today=True` adds the running day for a price now, never for a forecast or a test. Several names are joined by date.
+- No list of tickers or sectors in code: `register.agent_names()`, `register.sectors()`, `register.members(conn, name, on=day)`. The gate refuses new risk
+  in a name that is unknown, not in dollars, not traded by the broker, or whose record is over 3 days old.
+- A cycle ends `ok`, `failed` or `unknown` (old prices) and is always stored. A step that everything rests on goes in `Orchestrator.NEEDED`.
+- An alarm's text has no balance and no position in it. A new rule goes in `alarms.wrong` and in the drill (`test_events_alarms.py`).
+- Nobody opens a connection except `common/db.py`. No broker call, download or long calculation inside `connect()`:
+  the server ends a transaction that waits 15 s. A change of `oms.TRANSITIONS` needs the same change in a migration
+  (`order_transitions()`); `test_ledger_rules.py` compares them.
+- A net worth that cannot be read raises; nothing assumes a starting capital. Without the database no cycle runs.
+- A broker read gives a value or raises `common.connectors.BrokerUnavailable`; never an empty list, zero cash or a zero
+  price. A comparison that could not be made is `unknown`: no break, no kill switch, and no check either.
+- The agent container holds `agent/` as `/app`, so nothing there is importable as `agent.x`: give every such import its
+  plain name as the way out (`tests/test_agent_layout.py`).
 - The gate loads its own market data (`market.context`). New risk is refused without
   usable history, with uncovered calls (owner setting), in the last week of a short
   option, or when the position cannot be sold within a day; an exit is never refused
@@ -127,15 +161,35 @@ demotion is always allowed; the agency step failing means no orders that cycle.
 
 ## Frontend navigation (drill-down)
 
-Every menu is a URL and every level below it is a path segment:
-`/<section>/<subview>/<entity>` (e.g. `/orders/fills/<order_id>`,
-`/controls/approvals/<client_order_id>`, `/options/AAPL/<OCC symbol>`, `/graph/Strategy/<node>`).
-- Sections, their groups and subviews live in `frontend/src/lib/nav.ts`; the sidebar and
-  breadcrumbs are built from it. Add a menu there, not in `App.tsx`.
-- Tab bars use `useSubview(section, allowed, default)`; selections use `useDrillDown(section)`
-  (`go(sub, entity)` pushes history, so Back and the breadcrumbs walk back up).
+Eight menus follow the user's work: Today, Workspace, Invest, Protect, Research, Results, Operate, Settings.
+Every level is a path segment: `/<menu>/<page>/<entity>` (e.g. `/invest/approvals/<client_order_id>`,
+`/protect/limits`, `/research/graph/Strategy/<node>`, `/workspace/<id>/<chart>`).
+- Menus, pages and old addresses live in `frontend/src/lib/nav.ts` (`MENUS`, `PLACES`, `locate`, `sectionUrl`,
+  `redirectFor`); the sidebar, breadcrumbs and links are built from it. Never write a page's path by hand.
+  Old addresses must keep working. A page not built yet is listed as planned with its step.
+- Pages use `useSubview` / `useDrillDown` / `useSpot`; `go(sub, entity)` pushes history, so Back walks up.
+- An open item keeps its list on the left (`Split`, `NarrowList`): list, view, edit from left to right.
 - Pages name an entity crumb with `useCrumbLabel(path, label)` (ticker, node name, title).
 - No view state that the user can navigate to is held only in `useState`.
+- Wrap a panel in `ErrorBoundary`, so one failing panel does not empty the page.
+
+## Workspace (charts)
+
+A workspace holds at most six charts. The page sets symbol, period and source; a linked chart follows it, an
+unlinked one keeps its own, and each line may name its own source and series (`[source:]CODE[@field]`).
+
+| Path | Purpose |
+|------|---------|
+| `common/chart_shapes.py` | Pure shapes: renko, point and figure, profiles, correlation, rotation |
+| `api/chart_feeds.py` | Sources (Yahoo, Kraken, Alpaca, Treasury, FRED, ledger), the line grammar, currencies |
+| `api/routes/charts.py` | `/charts/catalog`, `/charts/data`, `/charts/workspaces` |
+| `frontend/src/components/workspace/` | The page, own SVG charts, edit pane; colours are the `--chart-*` tokens |
+| `infra/postgres/migrations/010_workspaces.sql` | `chart_workspaces` |
+
+- Charts are for looking only: no order, size or limit reads a chart feed.
+- A chart that cannot be drawn answers `unavailable` with the reason; never a stand-in figure.
+- One scale per pane; compared lines share dates; a price starts at 100, a yield keeps its percent in its own pane.
+- Implied volatility comes from the engine (`quant.implied_forward`, `quant.implied_vol`), not from a data vendor.
 
 ## Commands
 

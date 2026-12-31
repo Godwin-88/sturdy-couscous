@@ -8,6 +8,7 @@ Needs the Postgres server programs (initdb), and runs in the image that producti
 """
 
 import gzip
+import json
 import os
 import shutil
 import signal
@@ -39,8 +40,8 @@ class Server:
                     "PGDATABASE": "graphalpha", "PGDATA": str(self.data), "BACKUP_ROOT": str(self.backup),
                     "ARCHIVE_WAIT": "20", "RECOVERY_WAIT": "60"}
 
-    def sh(self, *cmd, ok=True, **kw):
-        r = subprocess.run([str(c) for c in cmd], env=self.env, capture_output=True, text=True, timeout=120, **kw)
+    def sh(self, *cmd, ok=True, env=None, **kw):
+        r = subprocess.run([str(c) for c in cmd], env=env or self.env, capture_output=True, text=True, timeout=120, **kw)
         if ok:
             assert r.returncode == 0, r.stdout + r.stderr
         return r
@@ -72,7 +73,8 @@ class Server:
         return self.sh("psql", "-XAtqc", sql).stdout.strip()
 
     def backup_sh(self, *a, ok=True):
-        return self.sh("sh", SCRIPTS / "backup.sh", *a, ok=ok)
+        """With its own login, as in docker-compose.yml: it reads everything and changes nothing (plan PAR2)."""
+        return self.sh("sh", SCRIPTS / "backup.sh", *a, ok=ok, env={**self.env, "PGUSER": "ga_backup", "ADMIN_USER": "postgres"})
 
     def restore(self, *a, ok=True):
         return self.sh("sh", SCRIPTS / "restore.sh", "run", *a, ok=ok)
@@ -138,6 +140,17 @@ def test_the_weekly_test_passes_on_good_backups_and_finds_bad_ones(server):
     assert server.q(f"SELECT ok, detail->>'error' LIKE '%recovery%' {row}") == "f|t"
     later.with_suffix(".away").rename(later)
     server.backup_sh("test")
+
+    server.decide(5)  # the hole far from the backup: recovery has long begun when it fails
+    server.archived()
+    server.decide(5)
+    server.archived()
+    end = server.q("SELECT pg_walfile_name('%s')" % json.loads((base / "backup_manifest").read_text())["WAL-Ranges"][0]["End-LSN"])
+    far = sorted(p for p in server.backup.glob("*/wal/*.gz") if len(p.name) == 27 and p.name[:24] > end)[-1]
+    far.rename(far.with_suffix(".away"))
+    assert server.backup_sh("test", ok=False).returncode == 1
+    assert server.q(f"SELECT ok, detail->>'error' LIKE '%recovery ended before%' {row}") == "f|t"
+    far.with_suffix(".away").rename(far)
 
     f = base / "base.tar.gz"
     x = bytearray(f.read_bytes())

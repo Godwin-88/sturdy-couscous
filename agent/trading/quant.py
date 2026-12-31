@@ -14,6 +14,7 @@ try:
     from quant_engine import pricing as _pricing
     from quant_engine import alpha  # noqa: F401  (re-exported: forecast combination, skill, calibration)
     from quant_engine.risk import gateway
+    from quant_engine.vol import ImpliedVolError, implied_vol_bs as _implied_vol
 except ImportError as exc:  # pragma: no cover - exercised only when missing
     raise ImportError(
         "GraphAlpha needs the quant_engine library (Rust pricing and risk engine). "
@@ -71,6 +72,31 @@ def american(
     return {"price": price, "delta": delta, "gamma": gamma, "early_exercise_premium": premium}
 
 
+def implied_forward(calls: Mapping[float, float], puts: Mapping[float, float], spot: float, r: float, T: float) -> Optional[float]:
+    """Forward price from put-call parity, F = K + e^(rT)(C - P) (Hull ch. 11, 18): dividends need no guess.
+
+    The median over strikes within 5% of the spot, so one stale quote cannot move it. American quotes
+    near the money carry little early-exercise value; None with fewer than three pairs.
+    """
+    if not _valid(spot, T) or not math.isfinite(r):
+        return None
+    fs = sorted(k + math.exp(r * T) * (calls[k] - puts[k]) for k in calls.keys() & puts.keys() if abs(k / spot - 1) <= 0.05)
+    if len(fs) < 3:
+        return None
+    m = len(fs) // 2
+    return fs[m] if len(fs) % 2 else (fs[m - 1] + fs[m]) / 2
+
+
+def implied_vol(price: float, forward: float, K: float, T: float, r: float, right: str = "C") -> Optional[float]:
+    """Yearly volatility that gives this price on this forward (engine root search); None if no volatility does."""
+    if not _valid(price, forward, K, T) or not math.isfinite(r):
+        return None
+    try:
+        return _implied_vol(price, forward * math.exp(-r * T), K, r, T, "put" if str(right).upper().startswith("P") else "call")
+    except (ImpliedVolError, ValueError, RuntimeError):
+        return None
+
+
 def size_position(score: float, nav: float, price: float, risk_weight: Optional[float] = None, **params):
     """Fractional-Kelly size for a signal score (Rust)."""
     return gateway.size_position(score, nav, price, risk_weight, **params)
@@ -103,9 +129,19 @@ def engine_version() -> str:
     return getattr(quant_engine, "__version__", "unknown")
 
 
+def engine_build() -> str:
+    """The commit the engine of this container was built from (written by the Dockerfile)."""
+    try:
+        with open("/etc/quant_engine_ref") as f:
+            return f.read().strip()[:12]
+    except OSError:
+        return "unknown"
+
+
 __all__ = [
     "american",
     "bsm_greeks",
+    "engine_build",
     "engine_version",
     "gateway",
     "incremental_var",

@@ -4,6 +4,7 @@ import { agentApi, researchApi, signalsApi, Signal, SignalLineage, RejectedSigna
 import { usePolling } from "@/hooks/usePolling";
 import { fmt$, relTime } from "@/lib/utils";
 import { setScreenContext } from "@/lib/screenContext";
+import { sectionUrl } from "@/lib/nav";
 import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
 import { RefreshCw, ChevronDown, ChevronRight, BookOpen, BarChart, Brain, Search, X, AlertCircle, Plus, Download, Radio, Wallet, ExternalLink, Activity, Clock, Zap, TrendingUp, Ban, Shield } from "lucide-react";
 import clsx from "clsx";
@@ -122,7 +123,7 @@ export default function SignalsTable({ onNavigate }: { onNavigate?: (tab: string
     : null;
   const setDetailOrder = (s: Signal | null) => (s ? go(subTab, s.order_id) : go(subTab));
   useCrumbLabel(
-    detailOrder ? `/orders/${subTab}/${encodeURIComponent(detailOrder.order_id)}` : null,
+    detailOrder ? sectionUrl("orders", subTab, detailOrder.order_id) : null,
     detailOrder?.ticker ? `${detailOrder.direction} ${detailOrder.ticker}` : null,
   );
 
@@ -349,7 +350,7 @@ export default function SignalsTable({ onNavigate }: { onNavigate?: (tab: string
                           className="p-1 rounded text-slate-500 hover:text-brand-400 hover:bg-slate-700" title="Risk (chain-aware)">
                           <Shield size={11} />
                         </button>
-                        <button onClick={() => navigate(`/hypothesis/new?series=${encodeURIComponent(s.strategy)}&ticker=${s.ticker}`)}
+                        <button onClick={() => navigate(`/research/experiments/new?series=${encodeURIComponent(s.strategy)}&ticker=${s.ticker}`)}
                           className="p-1 rounded text-slate-500 hover:text-brand-400 hover:bg-slate-700" title="Create hypothesis">
                           <Brain size={11} />
                         </button>
@@ -564,7 +565,7 @@ export default function SignalsTable({ onNavigate }: { onNavigate?: (tab: string
           }}
           onHypothesis={() => {
             setDetailOrder(null);
-            navigate(`/hypothesis/new?series=${encodeURIComponent(detailOrder.strategy)}&ticker=${detailOrder.ticker}`);
+            navigate(`/research/experiments/new?series=${encodeURIComponent(detailOrder.strategy)}&ticker=${detailOrder.ticker}`);
           }}
         />
       )}

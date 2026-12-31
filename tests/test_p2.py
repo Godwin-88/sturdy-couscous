@@ -9,6 +9,8 @@ os.environ.setdefault("AGENT_MAX_DRAWDOWN_HALT", "0.10")
 
 import sys
 import unittest
+
+import pytest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -151,7 +153,7 @@ class RiskSimSectorCapTest(unittest.TestCase):
         prices = {"SPY": pd.Series(np.linspace(100, 110, 60))}
         signal = {"ticker": "SPY", "direction": "buy", "score": 0.9, "cycle_id": "c1"}
         positions = {
-            "p1": {"notional": 4500.0, "sector": "equity_broad", "ticker": "SPY"},
+            "p1": {"notional": 4500.0, "sector": "Broad market", "ticker": "SPY"},
         }
         portfolio = PortfolioState(nav=10000.0, cash=5500.0, positions=positions)
         order = size_signal(signal, portfolio, prices)
@@ -190,6 +192,7 @@ class RiskSimNoPriceTest(unittest.TestCase):
         self.assertEqual(order.rejection_reason, "no_price")
 
 
+@pytest.mark.usefixtures("stored_prices")
 class EventEngineIntegrationTest(unittest.TestCase):
     def test_produces_output_arrays(self):
         from backtest.event_engine import EventEngine
@@ -224,6 +227,7 @@ class EventEngineIntegrationTest(unittest.TestCase):
             self.assertIn("timestamp", e)
 
 
+@pytest.mark.usefixtures("stored_prices")
 class CLISmokeTest(unittest.TestCase):
     def test_single_run(self):
         from backtest.cli import main

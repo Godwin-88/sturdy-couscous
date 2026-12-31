@@ -1,9 +1,9 @@
 import json
 import uuid
 from datetime import datetime, timedelta
+from common.db import reports
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-import psycopg2
 import os
 import redis
 from loguru import logger
@@ -27,7 +27,7 @@ def _crypto_spot(ticker: str) -> float:
     """Best-effort live spot for a crypto pair via the Alpaca provider."""
     try:
         from agent.alpaca_data import provider as _prov
-        df = _prov.get_ohlcv(ticker, days=2)
+        df = _prov.get_ohlcv(ticker, days=2, today=True)
         if df is not None and not getattr(df, "empty", True):
             return float(df["Close"].iloc[-1])
     except Exception:
@@ -35,13 +35,7 @@ def _crypto_spot(ticker: str) -> float:
     return 0.0
 
 
-def _conn():
-    return psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "postgres"),
-        dbname=os.getenv("POSTGRES_DB", "graphalpha"),
-        user=os.getenv("POSTGRES_USER", "graphalpha"),
-        password=os.getenv("POSTGRES_PASSWORD", ""),
-    )
+_conn = reports
 
 
 import re as _re
@@ -111,7 +105,7 @@ def _live_mark(symbol: str):
                 if last:
                     return round(float(last), 2)
         from agent.alpaca_data import provider as _dprov
-        df = _dprov.get_ohlcv(symbol, days=2)
+        df = _dprov.get_ohlcv(symbol, days=2, today=True)
         if df is not None and not getattr(df, "empty", True) and "Close" in df.columns:
             return round(float(df["Close"].iloc[-1]), 2)
     except Exception:

@@ -6,6 +6,8 @@ import sys
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+import os
+
 import pytest
 
 import alpaca_client as ac
@@ -485,11 +487,14 @@ def test_settings_api_records_an_attempt_without_a_key(db, monkeypatch):
     assert c.get("/trading/controls").json()["risk_limits"]["allow_uncovered_calls"] is True
 
 
-def test_every_migration_can_be_applied_again(db):
-    """start.sh applies them all on each start."""
+def test_every_migration_can_be_applied_again(db, database_url):
+    """start.sh applies them all on each start in the owner's name, and the logins before and after."""
+    import subprocess
     from pathlib import Path
 
-    for f in sorted((Path(__file__).resolve().parents[2] / "infra/postgres/migrations").glob("*.sql")):
-        with db.cursor() as cur:
-            cur.execute(f.read_text())
-        db.commit()
+    folder = Path(__file__).resolve().parents[2] / "infra/postgres/migrations"
+    for f in ["roles.sql", *sorted(p.name for p in folder.glob("[0-9]*.sql")), "roles.sql"]:
+        role = "" if f == "roles.sql" else "-c role=ga_owner"
+        r = subprocess.run(["psql", database_url, "-Xqv", "ON_ERROR_STOP=1", "-f", str(folder / f)], capture_output=True, text=True,
+                           env={**os.environ, "PGOPTIONS": f"{role} -c client_min_messages=warning"})
+        assert r.returncode == 0 and not r.stderr, f"{f}: {r.stderr}"

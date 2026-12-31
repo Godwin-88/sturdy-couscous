@@ -6,6 +6,7 @@ import { agentApi, GraphNode, GraphEdge } from "@/lib/api";
 import { LABEL_COLOR } from "@/lib/utils";
 import { RefreshCw, ZoomIn, ZoomOut, Maximize2 } from "lucide-react";
 import clsx from "clsx";
+import { sectionUrl } from "@/lib/nav";
 import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
 
 const NODE_TYPES = ["Concept", "Strategy", "Regime", "Formula", "Ticker", "Category", "QuizQuestion"];
@@ -132,7 +133,7 @@ export default function GraphCanvas() {
     }
   }, [nodeParam, loading, nodeCount]);
   useCrumbLabel(
-    nodeParam ? `/graph/${encodeURIComponent(nodeType)}/${encodeURIComponent(nodeParam)}` : null,
+    nodeParam ? sectionUrl("graph", nodeType, nodeParam) : null,
     selected ? String(selected.name ?? nodeParam) : null,
   );
 

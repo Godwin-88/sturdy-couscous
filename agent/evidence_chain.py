@@ -204,6 +204,16 @@ def _is_evm_signature(sig: str) -> bool:
     )
 
 
+GENESIS = _sha256(b"genesis")
+
+
+def link(prev: str, cycle_id: str, regime: str, leaves: list[str], ts: float) -> dict:
+    """The entry that follows `prev`; its root covers everything but the time."""
+    payload = f"{prev}|{cycle_id}|{regime}|" + "|".join(leaves)
+    return {"cycle_id": cycle_id, "regime": regime, "prev_root": prev, "root": _sha256(payload.encode("utf-8")),
+            "decision_hashes": leaves, "ts": ts}
+
+
 class EvidenceChain:
     """
     Hash-chained decision ledger. Backed by any dict-like store (Redis, in-mem,
@@ -243,17 +253,7 @@ class EvidenceChain:
 
     # ── append a cycle ────────────────────────────────────────────────────
     def append(self, cycle_id: str, regime: str, decisions: list[dict]) -> dict:
-        leaves = [hash_decision(d) for d in decisions]
-        prev = self.root()
-        payload = f"{prev}|{cycle_id}|{regime}|" + "|".join(leaves)
-        entry = {
-            "cycle_id": cycle_id,
-            "regime": regime,
-            "prev_root": prev,
-            "root": _sha256(payload.encode("utf-8")),
-            "decision_hashes": leaves,
-            "ts": time.time(),
-        }
+        entry = link(self.root(), cycle_id, regime, [hash_decision(d) for d in decisions], time.time())
         entries = self._get_entries() + [entry]
         self._put_entries(entries)
         return entry

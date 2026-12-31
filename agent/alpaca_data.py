@@ -12,8 +12,9 @@ Rules:
     use a realized-volatility VIX proxy from SPY (realized_vix_proxy) — a
     deliberate, documented calibration change vs yfinance.
 
-Fallback chain: alpaca-py configured AND ALPACA_MARKET_DATA=1 -> yfinance ->
-empty. Never raises out into the agent loop.
+Daily bars come from our own store (trading/prices.py), which loads Alpaca when it is
+configured AND ALPACA_MARKET_DATA=1, else Yahoo. Only hourly and weekly bars are read from
+the supplier here. Never raises out into the agent loop.
 """
 
 from __future__ import annotations
@@ -129,7 +130,6 @@ class AlpacaDataProvider:
         return "stock", s
 
     @staticmethod
-    @staticmethod
     def _barset_to_frame(resp, symbol):
         """Convert an alpaca-py BarSet response into an OHLCV DataFrame.
 
@@ -156,25 +156,41 @@ class AlpacaDataProvider:
                  "Close": float(b["close"]), "Volume": float(b["volume"])} for b in bars]
         index = [b["timestamp"] for b in bars]
         return _normalize_index(pd.DataFrame(rows, index=index))
-    def get_close_series(self, symbol, days=400):
-        df = self.get_ohlcv(symbol, days)
+
+    def get_close_series(self, symbol, days=400, today=False):
+        df = self.get_ohlcv(symbol, days, today)
         if df.empty:
             return pd.Series(dtype=float)
         return df["Close"].rename(symbol)
 
-    def get_ohlcv(self, symbol, days=400):
-        if self.is_enabled():
-            df = self._fetch_alpaca(symbol, days)
-            if df is not None:
-                return df
-            logger.debug(f"Alpaca empty for {symbol} — yfinance fallback")
-        return self._fetch_yfinance(symbol, days)
+    def get_ohlcv(self, symbol, days=400, today=False):
+        """Adjusted daily bars from our own price store (trading/prices.py), finished days only;
+        `today=True` adds the running day, for a price now. Nothing stored and nothing found: empty."""
+        end = datetime.utcnow().date()
+        return self._daily(symbol, end - timedelta(days=days + 5), None, today)
 
-    def get_close_series_many(self, symbols, days=400):
+    @staticmethod
+    def _daily(symbol, start, end=None, today=False):
+        try:
+            try:
+                from agent.trading import prices
+            except ImportError:  # the agent container has no package named `agent`
+                from trading import prices
+            df = prices.load([symbol], start, end, today=today).get(symbol)
+        except Exception as e:
+            logger.warning(f"price history of {symbol} unavailable: {type(e).__name__}: {str(e)[:200]}")
+            return pd.DataFrame()
+        if df is None or df.empty:
+            return pd.DataFrame()
+        df = df.copy()
+        df.index = pd.DatetimeIndex(df.index)
+        return df
+
+    def get_close_series_many(self, symbols, days=400, today=False):
         frames = {}
         for sym in symbols:
             try:
-                s = self.get_close_series(sym, days)
+                s = self.get_close_series(sym, days, today)
                 if not s.empty:
                     frames[sym] = s
             except Exception as e:
@@ -190,6 +206,8 @@ class AlpacaDataProvider:
         "1d" | "1wk" | "1h" on the Alpaca side; anything else falls back to
         yfinance. In-memory cached like the days-based sibling.
         """
+        if interval == "1d":
+            return self._daily(symbol, pd.Timestamp(start_date).date(), pd.Timestamp(end_date).date())
         key = ("range", symbol.upper(), start_date, end_date, interval)
         now = time.time()
         if key in self._cache and now - self._cache[key][0] < DATA_CACHE_TTL_SECONDS:
@@ -248,44 +266,6 @@ class AlpacaDataProvider:
         if spy.empty:
             return pd.Series(dtype=float)
         return realized_vix_proxy(spy, mult)
-
-    def _fetch_alpaca(self, symbol, days):
-        key = (symbol, days)
-        now = time.time()
-        if key in self._cache and now - self._cache[key][0] < DATA_CACHE_TTL_SECONDS:
-            return self._cache[key][1]
-        kind, sym = self.resolve_symbol(symbol)
-        start = datetime.utcnow() - timedelta(days=days + 5)
-        try:
-            if kind == "crypto":
-                req = CryptoBarsRequest(symbol_or_symbols=sym, timeframe=TimeFrame.Day, start=start)
-                resp = self.crypto_client.get_crypto_bars(req)
-            else:
-                req = StockBarsRequest(symbol_or_symbols=sym, timeframe=TimeFrame.Day, start=start)
-                resp = self.stock_client.get_stock_bars(req)
-            df = self._barset_to_frame(resp, sym)
-            if df is None or df.empty:
-                return None
-            df = df.resample("1D").ffill().dropna(subset=["Close"])
-            self._cache[key] = (now, df)
-            return df
-        except Exception as e:
-            logger.warning(f"Alpaca data fetch failed for {symbol}: {e}")
-            return None
-
-    def _fetch_yfinance(self, symbol, days):
-        try:
-            import yfinance as yf
-            start = (datetime.utcnow() - timedelta(days=days + 5)).strftime("%Y-%m-%d")
-            end = (datetime.utcnow() + timedelta(days=1)).strftime("%Y-%m-%d")
-            df = yf.download(symbol, start=start, end=end, progress=False, auto_adjust=True)
-            if df is None or df.empty or len(df) < 2:
-                return pd.DataFrame()
-            df = _flatten_yf_columns(df)
-            return _normalize_index(df)
-        except Exception as e:
-            logger.debug(f"yfinance fallback failed for {symbol}: {e}")
-            return pd.DataFrame()
 
 
 provider = AlpacaDataProvider()

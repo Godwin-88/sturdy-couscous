@@ -30,7 +30,7 @@ def _r() -> redis.Redis:
 def tape(pair: str, days: int = 90):
     """Price/vol tape for a crypto pair (the chain-equivalent)."""
     try:
-        df = provider.get_ohlcv(pair, days=days)
+        df = provider.get_ohlcv(pair, days=days, today=True)
     except Exception as e:
         logger.warning(f"crypto tape failed {pair}: {e}")
         return {"pair": pair, "rows": 0, "prices": []}
@@ -67,7 +67,7 @@ def _quote_usd_rate(pair: str) -> float:
     if quote == "USD":
         return 1.0
     try:
-        df = provider.get_ohlcv(f"{quote}/USD", days=2)
+        df = provider.get_ohlcv(f"{quote}/USD", days=2, today=True)
         if df is not None and not getattr(df, "empty", True):
             return float(df["Close"].iloc[-1])
     except Exception:
@@ -96,7 +96,7 @@ def preview(req: PreviewRequest):
     _r().setex(key, 600, __import__("json").dumps(proposal))
     spot = 0.0
     try:
-        df = provider.get_ohlcv(req.pair, days=2)
+        df = provider.get_ohlcv(req.pair, days=2, today=True)
         if df is not None and not getattr(df, "empty", True):
             spot = float(df["Close"].iloc[-1])
     except Exception:
@@ -160,12 +160,6 @@ async def confirm(req: ConfirmRequest):
     if result.status == "error":  # gate rejection or broker error: nothing to audit as a fill
         raise HTTPException(status_code=getattr(result, "http_status", 502) or 502,
                             detail=str((result.raw or {}).get("error", "crypto order failed")))
-    import psycopg2
-    conn = psycopg2.connect(host=os.getenv("POSTGRES_HOST", "postgres"),
-                            dbname=os.getenv("POSTGRES_DB", "graphalpha"),
-                            user=os.getenv("POSTGRES_USER", "graphalpha"),
-                            password=os.getenv("POSTGRES_PASSWORD", ""))
-
     raw_id = str(result.order_id or "")
     if raw_id and raw_id != "error":
         try:
@@ -175,7 +169,9 @@ async def confirm(req: ConfirmRequest):
             order_id = str(uuid.uuid4())
     else:
         order_id = str(uuid.uuid4())
-    try:
+    from common.db import connect
+
+    with connect() as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO order_audit
@@ -184,9 +180,6 @@ async def confirm(req: ConfirmRequest):
             """, (order_id, "crypto_signal", req.pair.upper(), req.side,
                   req.qty, float(result.filled_avg_price or 0) or req.limit_price or 0,
                   0.0, "simulated" if result.status == "simulated" else "paper", "alpaca", datetime.utcnow()))
-        conn.commit()
-    finally:
-        conn.close()
     return {
         "order_id": order_id, "status": result.status,
         "mode": "simulated" if result.status == "simulated" else "paper",

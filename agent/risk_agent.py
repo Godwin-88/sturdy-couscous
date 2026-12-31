@@ -4,6 +4,7 @@ Validates signals, sizes positions (half-Kelly on the proven net edge), checks V
 concentration limits, and returns only risk-approved orders.
 """
 
+from common.db import connect
 from common.schema_validator import get_order_schema, validate_order
 
 import os
@@ -11,7 +12,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-import psycopg2
 from alpaca_data import provider
 from loguru import logger
 
@@ -20,19 +20,7 @@ MAX_POSITION_PCT   = float(os.getenv("AGENT_MAX_POSITION_PCT",  "0.20"))
 MAX_SECTOR_PCT     = float(os.getenv("RISK_MAX_SECTOR_PCT",     "0.40"))
 VAR_CONFIDENCE     = float(os.getenv("RISK_VAR_CONFIDENCE",     "0.99"))
 MAX_VAR_PCT        = float(os.getenv("RISK_MAX_VAR_PCT",        "0.05"))
-INITIAL_CAPITAL    = float(os.getenv("INITIAL_CAPITAL_USD", 10000))
 SHADOW_MODE        = os.getenv("SHADOW_MODE", "false").lower() == "true"
-
-SECTOR_MAP = {
-    "SPY": "equity_broad",
-    "QQQ": "equity_tech",
-    "XLF": "equity_financials",
-    "XLE": "equity_energy",
-    "GLD": "commodities",
-    "TLT": "macro_rates",
-    "BTC-USD": "crypto",
-    "ETH-USD": "crypto",
-}
 
 # Correlation-breakdown universe (REF: cross-asset correlations -> 1 in stress).
 CORR_UNIVERSE = ["SPY", "QQQ", "XLF", "XLE", "GLD"]
@@ -71,6 +59,14 @@ def order_contract(order: dict) -> dict:
     return {k: order[k] for k in props if k in order}
 
 
+def _register():
+    try:
+        from agent.trading import register
+    except ImportError:  # the agent container has no package named `agent`
+        from trading import register
+    return register
+
+
 def _marks():
     try:
         from agent.trading import marks
@@ -83,12 +79,6 @@ def _marks():
 
 class RiskAgent:
     def __init__(self):
-        self._db_conn_str = (
-            f"host={os.getenv('POSTGRES_HOST', 'postgres')} "
-            f"dbname={os.getenv('POSTGRES_DB', 'graphalpha')} "
-            f"user={os.getenv('POSTGRES_USER', 'graphalpha')} "
-            f"password={os.getenv('POSTGRES_PASSWORD', '')}"
-        )
         self.last_returns_history: dict = {}
 
     async def run(self, signals: list[dict], cycle_id: str = "") -> list[dict]:
@@ -97,7 +87,8 @@ class RiskAgent:
         nav       = portfolio["nav"]
         positions = portfolio["positions"]
 
-        prices_cache = self._fetch_recent_prices()
+        allowed, sectors = self._names(signals, positions)
+        prices_cache = self._fetch_recent_prices(sorted({*allowed, *sectors, *CORR_UNIVERSE}))
         self.last_returns_history = {
             t: [float(x) for x in ser.pct_change().dropna().tail(250)]
             for t, ser in prices_cache.items()
@@ -116,6 +107,11 @@ class RiskAgent:
         for sig in signals:
             ticker = sig["ticker"]
 
+            if ticker not in allowed and not any(p["ticker"] == ticker for p in positions.values()):
+                logger.info(f"Rejected {ticker}: not in the agent's universe")
+                self._write_shadow(cycle_id, sig, {"action": "reject", "reason": "not_in_universe"}, nav)
+                continue
+
             price = self._get_price(ticker, prices_cache)
             if price <= 0:
                 logger.warning(f"Rejected {ticker}: no valid price")
@@ -133,10 +129,10 @@ class RiskAgent:
                 continue
             target_notional = nav * kelly_fraction
 
-            sector = SECTOR_MAP.get(ticker, "other")
+            sector = sectors.get(ticker) or "unknown"
             sector_exposure = sum(
                 p["notional"] for p in positions.values()
-                if SECTOR_MAP.get(p["ticker"], "other") == sector
+                if (sectors.get(p["ticker"]) or "unknown") == sector
             )
             if sector_exposure + target_notional > nav * sector_cap_pct:
                 logger.warning(f"Rejected {ticker}: sector {sector} concentration limit")
@@ -211,47 +207,33 @@ class RiskAgent:
             return
         try:
             import json
-            import psycopg2.extras
-            conn = psycopg2.connect(self._db_conn_str)
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO shadow_comparison
-                  (cycle_id, ticker, strategy, signal, python_decision)
-                VALUES (%s, %s, %s, %s::jsonb, %s::jsonb)
-                ON CONFLICT (cycle_id, ticker, strategy) DO UPDATE SET
-                  python_decision = EXCLUDED.python_decision,
-                  signal = EXCLUDED.signal
-                """,
-                (
-                    cycle_id,
-                    signal.get("ticker", ""),
-                    signal.get("strategy", ""),
-                    json.dumps(signal),
-                    json.dumps(decision),
-                ),
-            )
-            conn.commit()
-            cur.close()
-            conn.close()
+            with connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO shadow_comparison
+                      (cycle_id, ticker, strategy, signal, python_decision)
+                    VALUES (%s, %s, %s, %s::jsonb, %s::jsonb)
+                    ON CONFLICT (cycle_id, ticker, strategy) DO UPDATE SET
+                      python_decision = EXCLUDED.python_decision,
+                      signal = EXCLUDED.signal
+                    """,
+                    (
+                        cycle_id,
+                        signal.get("ticker", ""),
+                        signal.get("strategy", ""),
+                        json.dumps(signal),
+                        json.dumps(decision),
+                    ),
+                )
         except Exception as exc:
             logger.debug(f"shadow_comparison write skipped: {exc}")
 
     # ── Portfolio state ───────────────────────────────────────────────────────
     async def get_portfolio_state(self) -> dict:
         """Open positions and net worth at the last marks (shorts count negative, options times 100)."""
-        try:
-            marks = _marks()
-            with psycopg2.connect(self._db_conn_str) as conn:
-                return marks.portfolio(conn)
-        except Exception as e:
-            logger.error(f"Portfolio state error: {e}")
-            return {
-                "nav":               INITIAL_CAPITAL,
-                "cash":              INITIAL_CAPITAL,
-                "positions":         {},
-                "unrealised_pnl_usd": 0.0,
-            }
+        # Raises when it cannot be read: an assumed net worth would size real orders.
+        with connect() as conn:
+            return _marks().portfolio(conn)
 
     # ── Confidence and size ───────────────────────────────────────────────────
     def _edge(self, signal: dict, nav: float, price: float, position_cap: float):
@@ -333,9 +315,15 @@ class RiskAgent:
         return max(inc, 0.0)
 
     # ── Price helpers ─────────────────────────────────────────────────────────
-    def _fetch_recent_prices(self) -> dict:
-        tickers = list(SECTOR_MAP.keys())
-        close = provider.get_close_series_many(tickers, days=90)
+    def _names(self, signals: list[dict], positions: dict) -> tuple[set, dict]:
+        """(names the agent may open, sector of every name concerned), from the asset register."""
+        reg = _register()
+        allowed = set(reg.agent_names())
+        held = {p["ticker"] for p in positions.values() if not str(p["ticker"]).startswith("EC:") and len(str(p["ticker"])) <= 12}
+        return allowed, reg.sectors({*allowed, *held, *(s["ticker"] for s in signals)})
+
+    def _fetch_recent_prices(self, tickers: list) -> dict:
+        close = provider.get_close_series_many(tickers, days=90, today=True)
         if close.empty:
             logger.warning("RiskAgent: no price data available")
             return {}

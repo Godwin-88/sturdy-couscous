@@ -55,19 +55,9 @@ def test_provider_flattens_yfinance_multindex(monkeypatch):
     assert not isinstance(df.columns, pd.MultiIndex)
 
 
-def test_fetch_price_series_flattens_via_provider(monkeypatch):
-    """_fetch_price_series delegates to the provider, which flattens."""
-    from agent.alpaca_data import AlpacaDataProvider, provider as _provider
-    class _P:
-        def is_enabled(self):
-            return False  # force yfinance fallback
-    monkeypatch.setattr(AlpacaDataProvider, "is_enabled", _P().is_enabled)
-    monkeypatch.setattr(_provider, "_cache", {})
-    monkeypatch.setattr(analytics_mod, "_redis", lambda: _NullRedis())
-    df = _fetch_price_series("SPY", "2026-08-01", "2026-08-05")
-    assert df is not None and not df.empty
-    assert "Close" in df.columns
-    assert not isinstance(df.columns, pd.MultiIndex)
+def test_fetch_price_series_reads_the_store(stored_prices):
+    df = _fetch_price_series("SPY", "2026-08-03", "2026-08-07")
+    assert len(df) == 5 and "Close" in df.columns and not isinstance(df.columns, pd.MultiIndex)
 
 
 def test_series_catalog_emits_px():

@@ -8,6 +8,8 @@ import alpaca_client as ac
 from trading import controls, manual
 from trading.quant import gateway
 
+pytestmark = pytest.mark.usefixtures("compared")
+
 
 class FakeAlpaca(ac.AlpacaClient):
     def __init__(self):

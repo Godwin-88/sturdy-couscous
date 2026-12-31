@@ -50,6 +50,8 @@ set -o allexport
 source <(grep -v '^\s*#' "$REPO/.env" | grep -v '^\s*$' \
   | grep -vE '^(NEO4J_HOST|NEO4J_PORT|POSTGRES_HOST|POSTGRES_PORT|REDIS_HOST|REDIS_PORT)=')
 set +o allexport
+# The platform's own login, not the administrator (infra/postgres/migrations/roles.sql)
+export POSTGRES_USER=ga_app POSTGRES_PASSWORD="${POSTGRES_APP_PASSWORD:?run ./start.sh once, which creates it}"
 
 # ── 1. Start database containers ─────────────────────────────────────────────
   log "Starting database containers: ${BOLD}$DB_SERVICES${RESET}"

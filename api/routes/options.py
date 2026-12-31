@@ -17,7 +17,7 @@ import os
 import uuid
 from datetime import datetime, timedelta
 
-import psycopg2
+from common.db import reports
 import psycopg2.extras
 from fastapi import APIRouter, HTTPException
 from loguru import logger
@@ -103,13 +103,7 @@ def _auto_fix_intent(legs: list[tuple[str, str, str]]) -> tuple[str, list[tuple[
     return primary_new, rewrites
 
 
-def _conn():
-    return psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "postgres"),
-        dbname=os.getenv("POSTGRES_DB", "graphalpha"),
-        user=os.getenv("POSTGRES_USER", "graphalpha"),
-        password=os.getenv("POSTGRES_PASSWORD", ""),
-    )
+_conn = reports
 
 
 def _require_alpaca():

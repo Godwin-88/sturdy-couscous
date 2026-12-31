@@ -61,8 +61,8 @@ export default function OptionPnlPanel({ underlying = "SPY" }: { underlying?: st
           />
           <Metric
             label="Unrealised P&L"
-            value={`${pnl.unrealized_pnl_usd >= 0 ? "+" : ""}${fmt$(pnl.unrealized_pnl_usd)}`}
-            cls={pnl.unrealized_pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"}
+            value={pnl.unrealized_pnl_usd == null ? "a price is missing" : `${pnl.unrealized_pnl_usd >= 0 ? "+" : ""}${fmt$(pnl.unrealized_pnl_usd)}`}
+            cls={pnl.unrealized_pnl_usd == null ? "text-slate-400" : pnl.unrealized_pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"}
           />
         </div>
 
@@ -78,12 +78,12 @@ export default function OptionPnlPanel({ underlying = "SPY" }: { underlying?: st
         {/* Net option P&L */}
         <div className={clsx(
           "flex items-center justify-between px-3 py-2 rounded-lg border",
-          net >= 0 ? "bg-emerald-950/40 border-emerald-800" : "bg-red-950/40 border-red-800",
+          net == null ? "border-slate-700" : net >= 0 ? "bg-emerald-950/40 border-emerald-800" : "bg-red-950/40 border-red-800",
         )}>
           <span className="text-xs text-slate-300 font-semibold">Net Options P&amp;L</span>
-          <span className={clsx("text-sm font-bold font-mono", net >= 0 ? "text-emerald-400" : "text-red-400")}>
-            {net >= 0 ? "+" : ""}{fmt$(net)}
-            {net >= 0 ? <TrendingUp size={12} className="inline ml-1" /> : <TrendingDown size={12} className="inline ml-1" />}
+          <span className={clsx("text-sm font-bold font-mono", net == null ? "text-slate-400" : net >= 0 ? "text-emerald-400" : "text-red-400")}>
+            {net == null ? "Not known" : `${net >= 0 ? "+" : ""}${fmt$(net)}`}
+            {net == null ? null : net >= 0 ? <TrendingUp size={12} className="inline ml-1" /> : <TrendingDown size={12} className="inline ml-1" />}
           </span>
         </div>
       </div>

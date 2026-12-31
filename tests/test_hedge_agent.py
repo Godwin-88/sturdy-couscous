@@ -188,3 +188,33 @@ def test_option_pnl_income_vs_cost():
 def test_singleton_exists():
     assert hmod.hedge_agent is not None
     assert hmod.hedge_agent.min_shares > 0
+
+
+def test_an_unread_account_is_not_a_flat_book(monkeypatch):
+    from common.connectors import BrokerUnavailable
+
+    class Refused:
+        def is_configured(self):
+            return True
+
+        async def get_positions(self):
+            raise BrokerUnavailable("Alpaca did not give the positions: refused")
+
+    monkeypatch.setattr(hmod, "alpaca", Refused())
+    for call in (HedgeAgent().hedge_state, HedgeAgent().option_pnl):
+        with pytest.raises(BrokerUnavailable):
+            asyncio.run(call())
+
+
+def test_a_missing_option_price_is_not_a_total_loss(monkeypatch):
+    class Unpriced:
+        def is_configured(self):
+            return True
+
+        async def get_positions(self):
+            return [{"symbol": "SPY270115C00500000", "qty": 1, "avg_entry_price": 5.0, "current_price": None, "market_value": None}]
+
+    monkeypatch.setattr(hmod, "alpaca", Unpriced())
+    pnl = asyncio.run(HedgeAgent().option_pnl())
+    assert pnl["unrealized_pnl_usd"] is None and pnl["net_option_pnl_usd"] is None
+    assert pnl["unpriced"] == ["SPY270115C00500000"] and pnl["premium_cost_usd"] == 500

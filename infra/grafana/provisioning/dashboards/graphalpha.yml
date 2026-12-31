@@ -1,0 +1,9 @@
+# The files are the only source: a change made in the browser is not kept.
+apiVersion: 1
+providers:
+  - name: GraphAlpha
+    type: file
+    allowUiUpdates: false
+    disableDeletion: true
+    updateIntervalSeconds: 60
+    options: {path: /var/lib/graphalpha/dashboards}

@@ -1,6 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { LineChart } from "lucide-react";
-import { alpacaApi, AlpacaPosition } from "@/lib/api";
+import { accountApi, AlpacaPosition } from "@/lib/api";
 import { usePolling } from "@/hooks/usePolling";
 import { fmt$, fmtN } from "@/lib/utils";
 import clsx from "clsx";
@@ -82,10 +82,10 @@ function Row({ p, onAnalyze }: { p: AlpacaPosition; onAnalyze: (p: AlpacaPositio
 
 export default function BrokerTable({ onNavigate, maxHeight = "max-h-[320px]" }: { onNavigate?: (tab: string) => void; maxHeight?: string }) {
   const navigate = useNavigate();
-  const { data: positions } = usePolling<AlpacaPosition[]>(() => alpacaApi.positions(), 10_000);
+  const { data: positions } = usePolling<AlpacaPosition[]>(() => accountApi.positions(), 10_000);
 
   const handleAnalyze = (p: AlpacaPosition) => {
-    navigate(`/analytics?series=${encodeURIComponent(seriesIdForPosition(p.symbol))}`);
+    navigate(`/research/market?series=${encodeURIComponent(seriesIdForPosition(p.symbol))}`);
   };
 
   if (!positions || positions.length === 0) {

@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import pytest
+from db_roles import as_admin
 
 from agency import combiner, config, promotion, sessions, store
 from trading import quant
@@ -141,7 +142,8 @@ def test_risk_agent_orders_pass_schema_validation(monkeypatch):
     prices = pd.Series(100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, 90))))  # σ_d ≈ 1%
     monkeypatch.setattr(agent, "_adv", lambda t: 50_000_000.0)
     monkeypatch.setattr(agent, "get_portfolio_state", portfolio)
-    monkeypatch.setattr(agent, "_fetch_recent_prices", lambda: {"SPY": prices})
+    monkeypatch.setattr(agent, "_names", lambda signals, positions: ({"SPY"}, {"SPY": "Broad market"}))
+    monkeypatch.setattr(agent, "_fetch_recent_prices", lambda names: {"SPY": prices})
     monkeypatch.setattr(agent, "_marginal_var", lambda *a, **k: 0.0)
     [e] = ensemble([sig("momentum", "SPY", 0.7)])
     [unproven] = ensemble([sig("momentum", "SPY", 0.7)], evidence={})
@@ -174,7 +176,7 @@ def test_missing_or_broken_evidence_is_no_bet(broken, monkeypatch):
 
 @pytest.fixture
 def agency_db(db):
-    with db.cursor() as cur:
+    with as_admin(db), db.cursor() as cur:
         cur.execute("TRUNCATE signal_outcomes, strategy_status, strategy_promotions RESTART IDENTITY")
     db.commit()
     return db

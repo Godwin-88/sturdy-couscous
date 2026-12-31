@@ -5,7 +5,6 @@ import asyncio
 
 import numpy as np
 import pandas as pd
-import psycopg2
 import pytest
 
 
@@ -28,13 +27,12 @@ def test_risk_agent_sizes_from_the_postgres_nav(db, database_url, monkeypatch):
 
     _open_position(db)
     agent = risk_agent.RiskAgent()
-    agent._db_conn_str = database_url
     _assert_floats(asyncio.run(agent.get_portfolio_state()))
 
     rng = np.random.default_rng(7)
     prices = {t: pd.Series(100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, 90)))) for t in ("SPY", "QQQ")}
     monkeypatch.setattr(agent, "_adv", lambda t: 50_000_000.0)
-    monkeypatch.setattr(agent, "_fetch_recent_prices", lambda: prices)
+    monkeypatch.setattr(agent, "_fetch_recent_prices", lambda names: prices)
     sig = {"ticker": "SPY", "direction": "buy", "strategy": "momentum", "score": 0.7,
            "win_prob": 0.6, "confidence": 0.7, "regime": "Neutral"}
     asyncio.run(agent.run(signals=[sig], cycle_id="c1"))  # raised TypeError
@@ -45,7 +43,5 @@ def test_orchestrator_portfolio_state_is_floats(db, database_url, monkeypatch):
     from orchestrator import Orchestrator
 
     _open_position(db)
-    connect = psycopg2.connect
-    monkeypatch.setattr(psycopg2, "connect", lambda *a, **k: connect(database_url))
     orch = Orchestrator.__new__(Orchestrator)
     _assert_floats(asyncio.run(orch._get_portfolio_state()))

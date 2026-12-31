@@ -2,9 +2,9 @@ import asyncio
 import json
 import logging
 import os
+from common.db import reports
 from fastapi import APIRouter, HTTPException, Query
 import redis
-import psycopg2
 
 logger = logging.getLogger(__name__)
 
@@ -19,13 +19,7 @@ def _redis():
     )
 
 
-def _conn():
-    """The trading ledger's database (DATABASE_URL, else POSTGRES_*), the one the gate reads."""
-    try:
-        from agent.trading.db import dsn
-    except ModuleNotFoundError:
-        from trading.db import dsn
-    return psycopg2.connect(dsn(), connect_timeout=int(os.getenv("POSTGRES_CONNECT_TIMEOUT", "5")))
+_conn = reports
 
 
 @router.get("/status")
@@ -35,14 +29,15 @@ def agent_status():
     if raw:
         return json.loads(raw)
     return {
-        "regime":            "LowVolatility",
-        "regime_confidence": 0.65,
+        # Nothing is known: no cycle finished within the last hour.
+        "regime":            None,
+        "regime_confidence": None,
         "active_strategies": [],
-        "signals_generated": 0,
-        "orders_approved":   0,
+        "signals_generated": None,
+        "orders_approved":   None,
         "last_cycle_at":     None,
         "halted":            False,
-        "cycle_duration_s":  0.0,
+        "cycle_duration_s":  None,
     }
 
 
@@ -133,6 +128,8 @@ def agent_risk():
                     broker_positions = loop.run_until_complete(alpaca.get_positions())
                 finally:
                     loop.close()
+                if unpriced := [p["symbol"] for p in broker_positions if p.get("market_value") is None]:
+                    warnings.append(f"the broker has no price for {', '.join(unpriced)}: exposure is understated")
             except RuntimeError:
                 # Already inside a running loop (e.g. when called from
                 # another async route). Skip the live read; NAV stays the ledger's.
@@ -364,7 +361,7 @@ def regime_bench(regime: str = Query("", description="Override regime; empty = l
     spot_info = {"spot": None, "d1": None, "d5": None, "d1_pct": None, "d5_pct": None}
     try:
         from agent.alpaca_data import provider
-        df = provider.get_ohlcv(underlying, days=10)
+        df = provider.get_ohlcv(underlying, days=10, today=True)
         if df is not None and not df.empty:
             last = float(df["Close"].iloc[-1])
             prev1 = float(df["Close"].iloc[-2]) if len(df) > 1 else last

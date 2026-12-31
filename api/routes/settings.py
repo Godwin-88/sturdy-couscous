@@ -20,7 +20,7 @@ from agent.trading import routes as order_routes
 from agent.trading.assets import classify
 from agent.trading.db import Busy
 from agent.trading.live import live_allowed, trading_mode
-from common.connectors import checks, llm, registry, store, venues
+from common.connectors import BrokerUnavailable, checks, llm, registry, store, venues
 from common.credentials import (
     NoMasterKey, encryption_ready, fingerprint, issue_token, mask_secret, passphrase_hash, relay_key, relay_token,
     verify_passphrase, verify_token,
@@ -330,7 +330,11 @@ async def choose_orders(req: OrderChoice, who: str = Depends(owner)):
         elif cid == "alpaca":
             from agent.alpaca_client import alpaca
 
-            held = [p for p in await alpaca.get_positions() if (classify(p["symbol"])[0] == "crypto") == (kind == "crypto")]
+            try:
+                found = await alpaca.get_positions()
+            except BrokerUnavailable as exc:  # an unread account may hold something
+                raise HTTPException(503, str(exc))
+            held = [p for p in found if (classify(p["symbol"])[0] == "crypto") == (kind == "crypto")]
             with store.connect() as conn:
                 before = order_routes.effective(order_routes.current(conn))[kind]
             if held and before != "alpaca":
