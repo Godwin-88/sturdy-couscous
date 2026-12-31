@@ -22,6 +22,8 @@ export default function Breadcrumbs({ onMenu }: { onMenu: () => void }) {
 
   const crumbs: { label: string; to: string }[] = [];
   if (menuPlaces(menu.id).length > 1) crumbs.push({ label: menu.label, to: `/${menu.id}` });
+  const parent = place.under && menuPlaces(menu.id).find(p => p.path === place.under);
+  if (parent) crumbs.push({ label: parent.label, to: `/${parent.path}` });
   let to = `/${place.path}`;
   crumbs.push({ label: place.label, to });
   rest.forEach((seg, i) => {
@@ -30,7 +32,7 @@ export default function Breadcrumbs({ onMenu }: { onMenu: () => void }) {
     const noun = i > 0 || place.sub || !section?.subviews ? section?.entityNoun : undefined;
     crumbs.push({ label: names.get(to) ?? sub ?? (noun ? `${noun} ${shortId(seg)}` : shortId(seg)), to });
   });
-  const up = rest.length > 0 ? crumbs[crumbs.length - 2].to : null;
+  const up = rest.length > 0 || parent ? crumbs[crumbs.length - 2].to : null;
 
   return (
     <nav aria-label="Breadcrumb" data-testid="breadcrumbs"

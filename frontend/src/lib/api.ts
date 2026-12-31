@@ -1986,20 +1986,27 @@ interface AlarmMessage { kind: string; at: string; sent: boolean; error: string 
 interface AlarmBase { id: number; code: string; urgent: boolean; what: string; done: string | null; link: string; opened_at: string; closed_at: string | null }
 export interface AlarmRow extends AlarmBase { messages: number; last_message: AlarmMessage | null }
 
-export interface Asset {
+export type Figure = "price" | "day" | "month" | "quarter" | "year" | "volatility" | "drawdown" | "beta" | "from_high";
+export interface Asset extends Record<Figure, number | null> {
   symbol: string; name: string; class: "stock" | "fund" | "crypto"; exchange: string | null; currency: string; multiplier: number; sector: string | null;
   tradable: boolean | null; shortable: boolean | null; fractionable: boolean | null; calendar: "nyse" | "every_day"; dollar_volume: number | null;
-  first_price: string | null; source: string; updated_at: string; days: number; last: string | null; universes: string[];
+  first_price: string | null; source: string; updated_at: string; days: number; last: string | null; universes: string[]; venues: string[];
+  stats_day: string | null; stats_days: number | null; trend: number[] | null;
+  signal?: { score: number; win_prob: number | null; at: string; proven: boolean; sources?: number } | null;
   status: { view: string | null; optimise: string | null; trade: string | null };
 }
 export interface Universe { name: string; filter: Record<string, unknown> | null; agent: boolean; members: string[] }
+export interface AssetPage { assets: Asset[]; sectors: string[]; total: number; found: number; kinds: Partial<Record<Asset["class"], number>>; figures_day: string | null; broker_list: boolean }
+export interface LivePrice { price: number; at: string | null; bid: number | null; ask: number | null; source: string }
+export interface TradePlace { venue: string; name: string; venue_symbol: string; quoted_in: string; bid: number | null; ask: number | null; fee: number | null; average: number | null; cost: number | null; problem: string | null; connected: boolean }
+export interface Comparison { symbols: string[]; days: number; first: string; last: string; dates: string[]; growth: Record<string, number[]>; correlation: number[][] }
 
 export const assetsApi = {
-  find: (q: { q?: string; class?: string; sector?: string; universe?: string }) => {
-    const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]);
-    return apiFetch<{ assets: Asset[]; sectors: string[]; total: number; broker_list: boolean }>(`/assets?${p}`);
-  },
+  find: (q: string) => apiFetch<AssetPage>(`/assets?${q}`),
   one: (symbol: string) => apiFetch<Asset>(`/assets/${symbol.split("/").map(encodeURIComponent).join("/")}`),
+  live: (symbols: string[]) => apiFetch<{ prices: Record<string, LivePrice>; problem: string | null }>(`/assets/live?symbols=${encodeURIComponent(symbols.join(","))}`),
+  venues: (symbol: string, amount: number) => apiFetch<{ symbol: string; amount: number; places: TradePlace[] }>(`/assets/venues?symbol=${encodeURIComponent(symbol)}&amount=${amount}`),
+  compare: (symbols: string[], days = 365) => apiFetch<Comparison>(`/assets/compare?symbols=${encodeURIComponent(symbols.join(","))}&days=${days}`),
   universes: () => apiFetch<Universe[]>("/universes"),
   create: (name: string, filter?: Record<string, unknown>) => adminFetch<{ name: string }>("/universes", { method: "POST", body: JSON.stringify({ name, filter }) }),
   setMember: (universe: string, symbol: string, member: boolean) =>

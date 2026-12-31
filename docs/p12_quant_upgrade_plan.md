@@ -1957,6 +1957,13 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **Held prices** (Operate → Prices): the owner can confirm one. *Changed from the plan:* the next session also confirms a jump, except one that looks like a split; otherwise every bad-news day would wait for ever with one source.
 - *Moved to step 6:* the check of range volatility against closes. Nothing uses range volatility yet.
 - **Assets** (`agent/trading/register.py`, Invest → Assets). Without Alpaca, names are added as they are looked up. The agent opens positions only in the universe "Agent", which starts with the five funds it had. *Found:* the gate approved an unknown name if it had a price history. *Open:* members carry dates and any day can be asked for, but the backtest still takes a list of names; it uses the members of each day with step 8 (QMR1).
+- **The Assets page, the front door to everything that can be traded** (`agent/trading/screener.py`, `where.py`, 017). Built around the asset, not the provider.
+  - *All names:* Alpaca's whole list (14,015) with return, volatility, worst fall, beta and volume, measured in 77 seconds a day. A full year only for the 6,105 names that trade over $1 million a day; a figure without enough days stays empty.
+  - *All coins:* 1,248 coins of Kraken, Binance, Bybit, OKX and Coinbase, one row each. A price more than 10% from Alpaca's is another coin with the same letters and is not used. Coins that Alpaca does not trade are for looking at.
+  - *Where to trade:* the cost of a chosen amount from each order book with the fee, in dollars. *Found:* one USDT was worth $0.9987; counting it as a dollar moves the ranking by 0.13%, more than most spreads. The fees of Bybit, OKX and Coinbase could not be confirmed on their own pages, so they are shown as unknown.
+  - *Lists that follow filters,* compare two to six names on the days they share, and weights for a selection by the method of GOR2, beside what it did on later quarters. The optimiser with proof stays in step 9.
+  - Crypto signals and Event contracts are now views of this page; their addresses are unchanged.
+  - *Found:* one exchange that Alpaca's library does not know (TXSE) made it refuse the whole list.
 
 ## 15. Solution architecture
 

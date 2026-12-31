@@ -56,6 +56,10 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/evidence.py` | EvidenceChain in Postgres, one row for each entry; checked whole every day and after a restore |
 | `agent/trading/prices.py` | Our own daily prices as traded and as known (`load`, `table`, `closes`, `as_of`), splits and dividends, held prices, `annualise` |
 | `agent/trading/register.py`, `api/routes/assets.py` | The asset register (class, sector, currency, tradable) and universes with dated members; "Agent" is what the agent may open positions in |
+| `infra/postgres/migrations/017_screener.sql` | `asset_stats`, `asset_venues`, `screener_runs` |
+| `agent/trading/screener.py` | Every name measured once a day (returns, volatility, beta, volume) and the exchanges' pairs; hourly, beside the cycles; live prices for the rows on the screen |
+| `agent/trading/where.py` | What buying a coin costs at each exchange now: order book, fee, in dollars |
+| `frontend/src/components/assets/`, `AssetsPage.tsx` | Invest → Assets: list, filters, one name, compare, portfolio; the state is in the address |
 | `common/events.py` | One event for each step (`trace`, `span`); never blocks or changes an order; new body fields go in `FIELDS` |
 | `agent/trading/health.py`, `promises.py`, `alarms.py` | Parts and their age; five promises with failure budgets; alarms, e-mail and the daily "all is well" (watched by the API's process) |
 | `api/routes/operate.py` | `/operate/*`: health, events, causes, traces, alarms |
@@ -111,6 +115,8 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
   Finished days only; `today=True` adds the running day for a price now, never for a forecast or a test. Several names are joined by date.
 - No list of tickers or sectors in code: `register.agent_names()`, `register.sectors()`, `register.members(conn, name, on=day)`. The gate refuses new risk
   in a name that is unknown, not in dollars, not traded by the broker, or whose record is over 3 days old.
+- `asset_stats` and `where.py` are for choosing only: no order, size, limit or backtest reads them (`prices`, `market.context` do that).
+- An exchange's fee is in `where.FEES` only when its own page states it; otherwise it is None and the page says so.
 - A cycle ends `ok`, `failed` or `unknown` (old prices) and is always stored. A step that everything rests on goes in `Orchestrator.NEEDED`.
 - An alarm's text has no balance and no position in it. A new rule goes in `alarms.wrong` and in the drill (`test_events_alarms.py`).
 - Nobody opens a connection except `common/db.py`. No broker call, download or long calculation inside `connect()`:

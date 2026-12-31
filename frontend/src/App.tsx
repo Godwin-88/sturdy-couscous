@@ -38,7 +38,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import Today from "@/components/Today";
 import PlannedPage from "@/components/PlannedPage";
 import BackupsPage from "@/components/BackupsPage";
-import { AssetsPage } from "@/components/AssetsPage";
+import { AssetsFrame, AssetsPage } from "@/components/AssetsPage";
 import { AlarmsPage, CyclesPage, PricesPage, HealthPage } from "@/components/OperatePages";
 import Workspace from "@/components/workspace/Workspace";
 import { locate, redirectFor, sectionUrl } from "@/lib/nav";
@@ -161,7 +161,7 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "backups":      return <BackupsPage />;
     case "orders":       return <SignalsTab onNavigate={onNavigate} />;
     case "options":      return <OptionsPanel onNavigate={onNavigate} />;
-    case "crypto":       return scroll(<CryptoPanel />);
+    case "crypto":       return <AssetsFrame><CryptoPanel /></AssetsFrame>;
     case "controls":     return <TradingControls />;
     case "risk":         return <div className="h-full overflow-hidden"><RiskWorkspace onNavigate={onNavigate} /></div>;
     case "backtest":     return <div className="h-full overflow-hidden"><BacktestWorkspace /></div>;
@@ -169,7 +169,7 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "hypotheses":   return scroll(<div className="p-3"><HypothesisBoard key={spot.rest[0] === "new" ? "new" : "board"} initialMode={spot.rest[0] === "new" ? "create" : undefined} /></div>);
     case "intelligence": return scroll(<IntelligencePanel />);
     case "graph":        return <GraphTab />;
-    case "dreamdex":     return scroll(<DreamDEXPanel />);
+    case "dreamdex":     return <AssetsFrame><DreamDEXPanel /></AssetsFrame>;
     case "defi":         return scroll(<DefiWorkspace />);
     case "credit":       return scroll(<CreditWorkspace />);
     case "settings":     return scroll(<SettingsPanel />);

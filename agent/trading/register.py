@@ -240,7 +240,11 @@ def sectors(symbols: Iterable[str]) -> Dict[str, Optional[str]]:
     return {asked: got.get(s) or (STARTER[s][2] if s in STARTER else None) for asked, s in names.items()}
 
 
-FILTERS = {"q", "class", "sector", "min_dollar_volume", "tradable", "limit"}
+FIGURES = ("price", "day", "month", "quarter", "year", "volatility", "drawdown", "beta", "from_high")   # measured daily (screener.py)
+RANGES = {f"{side}_{c}": (f"s.{c}", op) for c in FIGURES for side, op in (("min", ">="), ("max", "<="))}
+RANGES |= {"min_dollar_volume": ("a.dollar_volume", ">="), "max_dollar_volume": ("a.dollar_volume", "<=")}
+SORTS = {"symbol": "a.symbol", "name": "a.name", "sector": "a.sector", "dollar_volume": "a.dollar_volume", **{c: f"s.{c}" for c in FIGURES}}
+FILTERS = {"q", "class", "sector", "tradable", "venue", "limit", *RANGES}
 
 
 def _where(f: Mapping[str, Any]) -> tuple:
@@ -253,28 +257,49 @@ def _where(f: Mapping[str, Any]) -> tuple:
         if f.get(k):
             sql.append(f"a.{k} = %s")
             args.append(f[k])
-    if f.get("min_dollar_volume"):
-        sql.append("a.dollar_volume >= %s")
-        args.append(float(f["min_dollar_volume"]))
+    for k, (column, op) in RANGES.items():
+        if f.get(k) is not None:
+            sql.append(f"{column} {op} %s")     # a name without the figure does not pass
+            args.append(float(f[k]))
+    if f.get("venue"):
+        sql.append("EXISTS (SELECT 1 FROM asset_venues v WHERE v.symbol = a.symbol AND v.venue = %s)")
+        args.append(f["venue"])
     if f.get("tradable"):
         sql.append("a.tradable IS NOT FALSE")
     return " AND ".join(sql), args
 
 
-def search(conn, limit: int = 100, universe: Optional[str] = None, symbol: Optional[str] = None, **f: Any) -> List[Dict[str, Any]]:
+def _in(f: Mapping[str, Any], universe: Optional[str], symbol: Optional[str] = None) -> tuple:
     where, args = _where(f)
     if symbol:
         where, args = where + " AND a.symbol = %s", [*args, prices.canonical(symbol)]
     if universe:
         where += " AND EXISTS (SELECT 1 FROM universe_members m JOIN universes u ON u.id = m.universe_id WHERE u.name = %s AND m.symbol = a.symbol AND m.to_date IS NULL)"
         args.append(universe)
+    return where, args
+
+
+def count(conn, universe: Optional[str] = None, **f: Any) -> int:
+    where, args = _in(f, universe)
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT count(*) FROM assets a LEFT JOIN asset_stats s ON s.symbol = a.symbol WHERE {where}", args)
+        return cur.fetchone()[0]
+
+
+def search(conn, limit: int = 100, universe: Optional[str] = None, symbol: Optional[str] = None, sort: str = "dollar_volume", down: bool = True,
+           offset: int = 0, **f: Any) -> List[Dict[str, Any]]:
+    """One page of names with their daily figures. An exact symbol comes first; names without the sorted figure come last."""
+    where, args = _in(f, universe, symbol)
+    order = f"(upper(a.symbol) = upper(%s)) DESC, {SORTS[sort]} {'DESC' if down else 'ASC'} NULLS LAST, a.symbol"
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute(f"""SELECT a.*, COALESCE(p.days, 0) AS days, p.last,
+        cur.execute(f"""SELECT a.*, COALESCE(p.days, 0) AS days, p.last, s.session AS stats_day, s.trend, s.days AS stats_days, {', '.join(f's.{c}' for c in FIGURES)},
+                          ARRAY(SELECT DISTINCT v.venue FROM asset_venues v WHERE v.symbol = a.symbol ORDER BY 1) AS venues,
                           ARRAY(SELECT u.name FROM universe_members m JOIN universes u ON u.id = m.universe_id WHERE m.symbol = a.symbol AND m.to_date IS NULL ORDER BY 1) AS universes
-                        FROM (SELECT a.* FROM assets a WHERE {where} ORDER BY (upper(a.symbol) = upper(%s)) DESC, a.dollar_volume DESC NULLS LAST, a.symbol LIMIT %s) a
+                        FROM (SELECT a.* FROM assets a LEFT JOIN asset_stats s ON s.symbol = a.symbol WHERE {where} ORDER BY {order} LIMIT %s OFFSET %s) a
+                        LEFT JOIN asset_stats s ON s.symbol = a.symbol
                         LEFT JOIN LATERAL (SELECT max(n) AS days, max(last) AS last FROM (SELECT count(*) AS n, max(session) AS last FROM price_bars b
-                                             WHERE b.symbol = a.symbol AND b.replaced_at IS NULL AND b.held IS NULL GROUP BY source) x) p ON TRUE""",
-                    [*args, str(f.get("q") or ""), limit])
+                                             WHERE b.symbol = a.symbol AND b.replaced_at IS NULL AND b.held IS NULL GROUP BY source) x) p ON TRUE ORDER BY {order}""",
+                    [*args, str(f.get("q") or ""), limit, offset, str(f.get("q") or "")])
         return [{**r, "status": status(r)} for r in cur.fetchall()]
 
 
@@ -282,8 +307,9 @@ def status(r: Mapping[str, Any], now: Optional[float] = None) -> Dict[str, Optio
     """What can be done with it: None is yes, a text says why not. The live quote is checked with each order."""
     now = time.time() if now is None else now
     fresh = _judge({**r, "at": r["updated_at"].timestamp()}, None, now)
-    view = None if r["days"] else "no prices loaded yet"
-    return {"view": view, "optimise": view or (None if r["days"] >= OPTIMISE_DAYS else f"{r['days']} days of prices; {OPTIMISE_DAYS} are needed"),
+    held = max(r["days"], r.get("stats_days") or 0)   # measured daily, or already in our own history
+    view = None if held else "no prices loaded yet"
+    return {"view": view, "optimise": view or (None if held >= OPTIMISE_DAYS else f"{held} days of prices; {OPTIMISE_DAYS} are needed"),
             "trade": fresh or view or (None if (r["dollar_volume"] or 0) > 0 else "its trading volume is not known")}
 
 
@@ -344,7 +370,7 @@ def _set(cur, uid: int, s: str, member: bool, who: str, day: date) -> bool:
 def _follow(cur, uid: int, f: Mapping[str, Any], day: date) -> None:
     """Today's members of a saved filter."""
     where, args = _where(f)
-    cur.execute(f"SELECT a.symbol FROM assets a WHERE {where} ORDER BY a.dollar_volume DESC NULLS LAST, a.symbol LIMIT %s", [*args, int(f.get("limit") or 200)])
+    cur.execute(f"SELECT a.symbol FROM assets a LEFT JOIN asset_stats s ON s.symbol = a.symbol WHERE {where} ORDER BY a.dollar_volume DESC NULLS LAST, a.symbol LIMIT %s", [*args, int(f.get("limit") or 200)])
     want = {r[0] for r in cur.fetchall()}
     cur.execute("SELECT symbol FROM universe_members WHERE universe_id = %s AND to_date IS NULL", (uid,))
     have = {r[0] for r in cur.fetchall()}

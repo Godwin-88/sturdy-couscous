@@ -137,6 +137,8 @@ export interface Place {
   section: string;
   /** The subview this place is; without it the place is the whole section. */
   sub?: string;
+  /** Reached from another place, which stays marked in the menu; it has no entry of its own. */
+  under?: string;
   /** Heading inside the menu, for places that belong together. */
   heading?: string;
   /** Not built yet: what it will answer and the step of the plan that brings it. */
@@ -174,8 +176,8 @@ export const PLACES: Place[] = [
   { menu: "invest", path: "invest/holdings", label: "Holdings", section: "holdings" },
   { menu: "invest", path: "invest/orders", label: "Orders", section: "orders" },
   { menu: "invest", path: "invest/options", label: "Options", section: "options" },
-  { menu: "invest", path: "invest/crypto", label: "Crypto", section: "crypto", heading: "More markets" },
-  { menu: "invest", path: "invest/events", label: "Event contracts", section: "dreamdex", heading: "More markets" },
+  { menu: "invest", path: "invest/crypto", label: "Crypto signals", section: "crypto", under: "invest/assets" },
+  { menu: "invest", path: "invest/events", label: "Event contracts", section: "dreamdex", under: "invest/assets" },
   { menu: "invest", path: "invest/defi", label: "DeFi", section: "defi", heading: "More markets" },
   { menu: "invest", path: "invest/credit", label: "Credit", section: "credit", heading: "More markets" },
 
@@ -222,7 +224,7 @@ export function sectionById(id: string): Section | undefined {
   return SECTIONS.find(s => s.id === key);
 }
 
-export const menuPlaces = (menu: string) => PLACES.filter(p => p.menu === menu);
+export const menuPlaces = (menu: string) => PLACES.filter(p => p.menu === menu && !p.under);
 export const menuUrl = (menu: string) => "/" + menuPlaces(menu)[0].path;
 
 const segments = (pathname: string) => pathname.split("/").filter(Boolean).map(s => {
