@@ -25,7 +25,7 @@ from loguru import logger
 
 from common import events
 
-from . import prices
+from . import prices, register
 from ._compat import agent_module
 from .quant import gateway
 
@@ -42,6 +42,7 @@ SECTOR_FUND = {
 }
 
 _bars: Dict[Tuple[str, date], pd.DataFrame] = {}
+_sectors: Dict[str, Optional[str]] = {}
 _down: List[str] = []  # not empty: the last download raised, and what is missing is not known
 _interest: Dict[Tuple[str, date], float] = {}
 
@@ -229,6 +230,10 @@ def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gatew
         sectors[u] = sectors.get(u) or inst.sector
     ctx: Dict[str, Any] = {"rules": RULES, "proxies": {}, "no_history": {}, "volume": {}, "open_interest": {},
                            "sessions_to_expiry": {}}
+    known = register.problems(names, now, fetch)
+    if fetch and names:
+        _sectors.update(register.sectors(names))
+    sectors = {u: s or _sectors.get(u) for u, s in sectors.items()}
     try:
         returns, ctx["proxies"], ctx["no_history"] = histories(names, sectors, now, int(limits.min_history), fetch)
         frames = bars({i.symbol: names[i.symbol] for i in ordered if i.symbol in names}, now, fetch)
@@ -236,6 +241,10 @@ def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gatew
         logger.error(f"gate: price history unavailable: {exc}")
         returns, frames = {}, {}
         ctx["no_history"] = {u: "price history unavailable" for u in names}
+    for u, why in known.items():   # nobody knows it, not in dollars, or its record is old: no new risk
+        returns.pop(u, None)        # with a history the engine would not look at the reason
+        ctx["proxies"].pop(u, None)
+        ctx["no_history"][u] = why
     for i in ordered:
         if i.option:
             ctx["sessions_to_expiry"][i.symbol] = sessions_until(i.option.expiry, now)

@@ -32,6 +32,7 @@ export const SECTIONS: Section[] = [
   { id: "optionpnl", label: "Option income" },
   { id: "cycles", label: "Cycles", entityNoun: "Steps" },
   { id: "prices", label: "Prices", entityNoun: "Price" },
+  { id: "assets", label: "Assets", entityNoun: "Asset" },
   { id: "health", label: "Health", entityNoun: "Cause" },
   { id: "alarms", label: "Alarms", entityNoun: "Alarm" },
   { id: "backups", label: "Backups" },
@@ -168,6 +169,7 @@ export const PLACES: Place[] = [
   { menu: "workspace", path: "workspace", label: "Workspace", section: "workspace" },
 
   { menu: "invest", path: "invest/approvals", label: "Approvals", section: "controls", sub: "approvals" },
+  { menu: "invest", path: "invest/assets", label: "Assets", section: "assets" },
   { menu: "invest", path: "invest/portfolios", label: "Portfolios", section: "risk", sub: "rebalance" },
   { menu: "invest", path: "invest/holdings", label: "Holdings", section: "holdings" },
   { menu: "invest", path: "invest/orders", label: "Orders", section: "orders" },

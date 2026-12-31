@@ -28,11 +28,18 @@ router = APIRouter(prefix="/analytics", tags=["analytics"])
 CACHE_TTL = 300  # 5 minutes for analytics data
 
 # Default watchlist tickers available for analysis
-AVAILABLE_TICKERS = [
-    "SPY", "QQQ", "IWM", "DIA", "XLF", "XLE", "XLK", "XLV",
-    "TLT", "IEF", "HYG", "LQD", "GLD", "SLV", "USO", "UNG",
-    "BTC-USD", "ETH-USD", "^VIX", "^VXN",
-]
+def _available() -> list[str]:
+    """The starter names of the asset register, the members of every universe, and two volatility indexes."""
+    from agent.trading import register
+    names = list(register.STARTER)
+    try:
+        with reports() as conn, conn.cursor() as cur:
+            cur.execute("SELECT DISTINCT symbol FROM universe_members WHERE to_date IS NULL ORDER BY 1")
+            names += [r[0] for r in cur.fetchall()]
+    except Exception:
+        pass   # the starter names still work
+    return list(dict.fromkeys(n.replace("/", "-") for n in [*names, "^VIX", "^VXN"]))
+
 
 # Available system metrics (from Postgres)
 SYSTEM_METRICS = [
@@ -258,7 +265,7 @@ def get_available_series():
 
     # 1. Market data — Alpaca-primary price series (px: prefix). ^VIX/^VXN are
     #    not on the Alpaca IEX feed, so they stay labelled yfinance.
-    for ticker in AVAILABLE_TICKERS:
+    for ticker in _available():
         is_proxy = ticker.startswith("^")
         src = "yfinance" if is_proxy else _market_data_source()
         result.append({

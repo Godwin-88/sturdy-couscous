@@ -30,7 +30,7 @@ function State({ ok }: { ok: boolean | null }) {
 }
 
 /** The list stays on the left while one entry is open on the right; on a phone the open entry takes the page. */
-function Split({ list, open, onClose, title }: { list: ReactNode; open?: ReactNode; onClose: () => void; title?: string }) {
+export function Split({ list, open, onClose, title }: { list: ReactNode; open?: ReactNode; onClose: () => void; title?: string }) {
   return (
     <div className="flex h-full">
       <div className={`h-full flex-1 overflow-y-auto px-4 py-6 ${open ? "hidden lg:block" : ""}`}><div className="mx-auto max-w-4xl">{list}</div></div>
@@ -47,8 +47,8 @@ function Split({ list, open, onClose, title }: { list: ReactNode; open?: ReactNo
   );
 }
 
-const Failed = ({ what, error }: { what: string; error: string }) => <p role="alert" className="p-6 text-sm text-red-400">{what}: {error}</p>;
-const Loading = () => <p className="p-6 text-sm text-slate-300">Loading…</p>;
+export const Failed = ({ what, error }: { what: string; error: string }) => <p role="alert" className="p-6 text-sm text-red-400">{what}: {error}</p>;
+export const Loading = () => <p className="p-6 text-sm text-slate-300">Loading…</p>;
 
 // ── Health ───────────────────────────────────────────────────────────────────
 

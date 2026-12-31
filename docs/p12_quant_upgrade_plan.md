@@ -1,6 +1,6 @@
 # P12: Quantitative Upgrade Plan
 
-**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31). OER1, the new menu and the Workspace are built and tested on the branch `graphalpha-step-4a` ([14.7](#147-menu-and-workspace-as-built), [14.8](#148-oer1-as-built)); next is step 5 (step 4a is complete: [14.11](#1411-oer2-oer4-oer3-gfr1-and-gfr2-as-built), [14.9](#149-par3-pgr3-and-par4-as-built), [14.10](#1410-par2-par5-and-par6-as-built)). Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
+**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31). OER1, the new menu and the Workspace are built and tested on the branch `graphalpha-step-4a` ([14.7](#147-menu-and-workspace-as-built), [14.8](#148-oer1-as-built)); next is the rest of step 5 (prices and assets are built: [14.12](#1412-step-5-as-built-so-far-hmr2-br5-ar2); step 4a is complete: [14.11](#1411-oer2-oer4-oer3-gfr1-and-gfr2-as-built), [14.9](#149-par3-pgr3-and-par4-as-built), [14.10](#1410-par2-par5-and-par6-as-built)). Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
 **Architecture:** 12 domains, 43 epics, 92 features, 144 user stories and 291 acceptance criteria in [section 15](#15-solution-architecture).
 **Reading source:** `Strategic reading timetable.xlsx` (12 weeks from 2026-12-28).
 **Code:** GraphAlpha (`agent/`, `api/`, `backtest/`) and the Rust `quant_engine` (psychic-invention, `src/`).
@@ -1950,6 +1950,13 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **Alarms** (`agent/trading/alarms.py`, Operate → Alarms). *Changed from the plan:* the platform sends them itself, not Grafana. It knows the exchange's holidays, the rules are tested on Postgres in CI, and nothing more has to run. The API's process watches, so a silent agent is noticed; it can also write when the database is down. The e-mail account is entered under Settings → Connections → Alarms.
 - **Three dashboards** (`infra/grafana/`, `./start.sh --with monitoring`), read with `ga_read`. Every query and link is tested. The promises show the same figures as the app. Panels for what is not built say so.
 - *Still open here:* a stopped computer cannot write. The missing daily "all is well" is the sign for that.
+
+### 14.12 Step 5 as built so far: HMR2, BR5, AR2
+
+- **Prices** (`agent/trading/prices.py`): stored as traded, adjusted at each reading, any past moment readable again. Compared with Yahoo's own adjusted returns on 11 names since 2015: at most 6 bp apart on the worst day. *Found:* three places that invented prices when none came (a random walk for Bitcoin, one for any ticker, a straight line from 100 to 120); vector models that lined up tickers by position; two days of mourning missing from the exchange calendar.
+- **Held prices** (Operate → Prices): the owner can confirm one. *Changed from the plan:* the next session also confirms a jump, except one that looks like a split; otherwise every bad-news day would wait for ever with one source.
+- *Moved to step 6:* the check of range volatility against closes. Nothing uses range volatility yet.
+- **Assets** (`agent/trading/register.py`, Invest → Assets). Without Alpaca, names are added as they are looked up. The agent opens positions only in the universe "Agent", which starts with the five funds it had. *Found:* the gate approved an unknown name if it had a price history. *Open:* members carry dates and any day can be asked for, but the backtest still takes a list of names; it uses the members of each day with step 8 (QMR1).
 
 ## 15. Solution architecture
 

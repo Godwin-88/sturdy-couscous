@@ -32,7 +32,7 @@ def test_risk_agent_sizes_from_the_postgres_nav(db, database_url, monkeypatch):
     rng = np.random.default_rng(7)
     prices = {t: pd.Series(100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, 90)))) for t in ("SPY", "QQQ")}
     monkeypatch.setattr(agent, "_adv", lambda t: 50_000_000.0)
-    monkeypatch.setattr(agent, "_fetch_recent_prices", lambda: prices)
+    monkeypatch.setattr(agent, "_fetch_recent_prices", lambda names: prices)
     sig = {"ticker": "SPY", "direction": "buy", "strategy": "momentum", "score": 0.7,
            "win_prob": 0.6, "confidence": 0.7, "regime": "Neutral"}
     asyncio.run(agent.run(signals=[sig], cycle_id="c1"))  # raised TypeError

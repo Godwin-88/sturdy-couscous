@@ -11,6 +11,7 @@ import importlib
 import os
 import subprocess
 import sys
+import types
 import uuid
 from pathlib import Path
 
@@ -71,6 +72,8 @@ def market(monkeypatch):
         mod._down.clear()
         monkeypatch.setattr(mod, "fetch_bars", m.bars)
         monkeypatch.setattr(mod, "fetch_open_interest", m.interest)
+        # Every ordinary name is known; the register's own rules are tested in test_assets.py.
+        monkeypatch.setattr(mod, "register", types.SimpleNamespace(problems=lambda names, now, fetch=True: {}, sectors=lambda names: {}))
     return m
 
 

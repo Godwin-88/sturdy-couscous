@@ -1986,6 +1986,26 @@ interface AlarmMessage { kind: string; at: string; sent: boolean; error: string 
 interface AlarmBase { id: number; code: string; urgent: boolean; what: string; done: string | null; link: string; opened_at: string; closed_at: string | null }
 export interface AlarmRow extends AlarmBase { messages: number; last_message: AlarmMessage | null }
 
+export interface Asset {
+  symbol: string; name: string; class: "stock" | "fund" | "crypto"; exchange: string | null; currency: string; multiplier: number; sector: string | null;
+  tradable: boolean | null; shortable: boolean | null; fractionable: boolean | null; calendar: "nyse" | "every_day"; dollar_volume: number | null;
+  first_price: string | null; source: string; updated_at: string; days: number; last: string | null; universes: string[];
+  status: { view: string | null; optimise: string | null; trade: string | null };
+}
+export interface Universe { name: string; filter: Record<string, unknown> | null; agent: boolean; members: string[] }
+
+export const assetsApi = {
+  find: (q: { q?: string; class?: string; sector?: string; universe?: string }) => {
+    const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]);
+    return apiFetch<{ assets: Asset[]; sectors: string[]; total: number; broker_list: boolean }>(`/assets?${p}`);
+  },
+  one: (symbol: string) => apiFetch<Asset>(`/assets/${symbol.split("/").map(encodeURIComponent).join("/")}`),
+  universes: () => apiFetch<Universe[]>("/universes"),
+  create: (name: string, filter?: Record<string, unknown>) => adminFetch<{ name: string }>("/universes", { method: "POST", body: JSON.stringify({ name, filter }) }),
+  setMember: (universe: string, symbol: string, member: boolean) =>
+    adminFetch<{ changed: boolean }>(`/universes/${encodeURIComponent(universe)}/members`, { method: "PUT", body: JSON.stringify({ symbol, member }) }),
+};
+
 export interface PriceIssue { symbol: string; session: string; source: string; kind: "held" | "bad_bar" | "sources_differ"; detail: string; at: string }
 
 export const operateApi = {

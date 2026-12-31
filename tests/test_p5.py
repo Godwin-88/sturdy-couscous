@@ -113,9 +113,8 @@ class TestSectorCapParity:
     def test_sectored_asset_classes(self):
         """Sector cap applies to equity, not crypto."""
         from backtest.risk_sim import SECTOR_MAP
-        assert SECTOR_MAP["QQQ"] == "equity_tech"
-        assert SECTOR_MAP["SPY"] == "equity_broad"
-        assert SECTOR_MAP["XLF"] == "equity_financials"
+        assert SECTOR_MAP["QQQ"] == SECTOR_MAP["SPY"] == "Broad market"
+        assert SECTOR_MAP["XLF"] == "Financials"
 
     def test_sector_cap_threshold(self):
         """Both implementations use same sector cap threshold."""

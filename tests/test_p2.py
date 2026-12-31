@@ -153,7 +153,7 @@ class RiskSimSectorCapTest(unittest.TestCase):
         prices = {"SPY": pd.Series(np.linspace(100, 110, 60))}
         signal = {"ticker": "SPY", "direction": "buy", "score": 0.9, "cycle_id": "c1"}
         positions = {
-            "p1": {"notional": 4500.0, "sector": "equity_broad", "ticker": "SPY"},
+            "p1": {"notional": 4500.0, "sector": "Broad market", "ticker": "SPY"},
         }
         portfolio = PortfolioState(nav=10000.0, cash=5500.0, positions=positions)
         order = size_signal(signal, portfolio, prices)

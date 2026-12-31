@@ -58,12 +58,16 @@ FALLBACK_VOL      = 0.03
 # record proves an edge (RiskAgent._edge), and would have sized most of these at 0.
 SIZING = "score taken at face value; live trading also requires a proven edge"
 
-SECTOR_MAP: dict[str, str] = {
-    "SPY": "equity_broad",      "QQQ": "equity_tech",
-    "XLF": "equity_financials", "XLE": "equity_energy",
-    "BTC": "crypto",            "ETH": "crypto",
-    "TLT": "macro_rates",       "GLD": "commodities",
-}
+def _starter() -> dict[str, str]:
+    try:
+        from agent.trading.register import STARTER
+    except ImportError:
+        from trading.register import STARTER
+    out = {s.replace("/", "-"): sector for s, (_, _, sector) in STARTER.items()}
+    return out | {"BTC": "Crypto", "ETH": "Crypto"}
+
+
+SECTOR_MAP: dict[str, str] = _starter()   # from the asset register
 
 
 def is_crypto(ticker: str) -> bool:

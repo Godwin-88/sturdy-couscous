@@ -43,6 +43,7 @@ from kg_signal_generator import KGSignalGenerator
 from common import events
 from common.db import connect
 from hedge_agent import HedgeAgent
+from trading import register
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
@@ -81,11 +82,6 @@ logger.info(
     f"Market data source: {provider.source_name()} "
     f"(Alpaca enabled={provider.is_enabled()})"
 )
-
-# Tickers that KGSignalGenerator evaluates formulas against
-KG_SIGNAL_TICKERS = os.getenv(
-    "KG_SIGNAL_TICKERS", "SPY,QQQ,XLF,XLE,GLD"
-).split(",")
 
 
 class Orchestrator:
@@ -210,9 +206,10 @@ class Orchestrator:
             # ── Step 2c: KG Formula signals ────────────────────────────────────
             kg_signals: list[dict] = []
             try:
-                with events.span("graph_signals", symbols=KG_SIGNAL_TICKERS) as ev:
+                names = register.agent_names()   # the owner's universe "Agent" in the asset register
+                with events.span("graph_signals", symbols=names) as ev:
                     kg_signals = await self.kg_signals.run(
-                        regime=regime, tickers=KG_SIGNAL_TICKERS
+                        regime=regime, tickers=names
                     )
                     ev.set(signals=len(kg_signals))
                 audit["steps"].append({"agent": "KGSignalGenerator", "status": "ok",
@@ -844,6 +841,10 @@ class Orchestrator:
                 cur.execute("SELECT tidy_system_events()")
         except Exception as exc:
             logger.warning(f"old events not tidied: {exc}")
+        try:
+            await asyncio.to_thread(register.refresh_all)
+        except Exception as exc:
+            logger.warning(f"asset register not refreshed: {exc}")
 
     async def main_loop(self):
         logger.info(f"Orchestrator starting | mode={TRADING_MODE} | "

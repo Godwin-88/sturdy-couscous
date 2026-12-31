@@ -19,16 +19,15 @@ class UniverseEntry:
     sector: str
 
 
-_GICS_SECTORS: Dict[str, str] = {
-    "SPY": "Diversified ETF",
-    "QQQ": "Technology",
-    "XLF": "Financials",
-    "XLE": "Energy",
-    "GLD": "Commodities",
-    "TLT": "Rates / Treasuries",
-    "BTC-USD": "",
-    "ETH-USD": "",
-}
+def _starter() -> Dict[str, str]:
+    try:
+        from agent.trading.register import STARTER
+    except ImportError:
+        from trading.register import STARTER
+    return {s.replace("/", "-"): sector for s, (_, _, sector) in STARTER.items()}
+
+
+_GICS_SECTORS: Dict[str, str] = _starter()   # the asset register's own list; there is no second one
 
 _CRYPTO_VENUE = "alpaca"
 _EQUITY_VENUE = "alpaca"
