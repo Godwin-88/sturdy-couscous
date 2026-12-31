@@ -151,6 +151,8 @@ async def work(
                 return "stopped"
             remember(k + 1)
             res = await send(attempt_id(coid, k), prices[k], left)
+            if getattr(res, "status", None) == "error" and res.raw.get("unclear"):
+                raise ConnectionError(res.raw.get("error"))  # it may be there: the sync asks by its id
             if getattr(res, "status", None) == "error":
                 with connect() as conn:
                     close(conn, f"broker refused the new price: {res.raw.get('error')}")

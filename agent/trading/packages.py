@@ -163,7 +163,7 @@ async def place(ex, client, *, agent_name: str, pkg: str, symbol: str, side: str
         if res is None or res.status == "error":
             if res is not None:
                 err = str(res.raw.get("error", "broker error"))
-                state = "unknown" if "client_order_id" in err and "unique" in err.lower() else "submit_failed"
+                state = "unknown" if res.raw.get("unclear") or "client_order_id" in err and "unique" in err.lower() else "submit_failed"
             for r in leg_rows(conn, pkg):
                 if r["state"] == "accepted":
                     oms.transition(conn, r["client_order_id"], state, {"reason": err}, reason=err)

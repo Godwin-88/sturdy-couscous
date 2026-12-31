@@ -15,6 +15,7 @@ from loguru import logger
 
 from . import comparison, controls, expiry
 from .db import dict_cursor, jsonb
+from .oms import ON_THE_WAY
 from .quant import gateway
 
 
@@ -67,11 +68,41 @@ def unknown(conn, venue: str, reason: str, now: Optional[float] = None, awaiting
             "halted": False, "awaiting_assignment": list(awaiting)}
 
 
+FILLING = "are still being filled"
+FILLING_SECONDS = 300.0   # one cycle; after that the same difference stops trading
+
+
+def _being_filled(conn, venue: str, breaks, tolerance: float, now: Optional[float]) -> bool:
+    """Every difference is a fill that the broker has and the ledger does not have yet: it lies between zero and
+    what the open orders in that symbol can still fill. Seen on the first paper sale, which tripped the switch."""
+    low: Dict[str, float] = {}
+    high: Dict[str, float] = {}
+    with conn.cursor() as cur:
+        cur.execute("SELECT symbol, side, (quantity - filled_qty)::float8 FROM orders WHERE venue = %s AND state = ANY(%s)",
+                    (venue, list(ON_THE_WAY)))
+        for symbol, side, left in cur.fetchall():
+            k = norm_symbol(symbol)
+            if side == "buy":
+                high[k] = high.get(k, 0.0) + left
+            else:
+                low[k] = low.get(k, 0.0) - left
+        for b in breaks:
+            k, gap = norm_symbol(b["symbol"]), float(b["broker_qty"]) - float(b["ledger_qty"])
+            if not low.get(k, 0.0) - tolerance <= gap <= high.get(k, 0.0) + tolerance:
+                return False
+        cur.execute("""SELECT EXTRACT(EPOCH FROM MIN(created_at))::float8 FROM reconciliation_runs WHERE venue = %s AND state = 'unknown'
+                       AND reason LIKE %s AND id > COALESCE((SELECT MAX(id) FROM reconciliation_runs WHERE venue = %s AND state <> 'unknown'), 0)""",
+                    (venue, f"%{FILLING}", venue))
+        since = cur.fetchone()[0]
+    return since is None or 0 <= (now if now is not None else time.time()) - since < FILLING_SECONDS
+
+
 def run(conn, broker_raw: Iterable[Mapping[str, Any]], venue: str = "alpaca",
         abs_tolerance: float = 1e-6, rel_tolerance: float = 1e-4, now: Optional[float] = None,
         while_ordering: bool = False) -> Dict[str, Any]:
     """Compare and record. `while_ordering`: called just before an order, when a fill may be known on
-    one side only; a difference in such a symbol is then unknown, and the next cycle decides."""
+    one side only; a difference in such a symbol is then unknown, and the next cycle decides. In a cycle only
+    differences that open orders explain by their size are unknown, and for `FILLING_SECONDS` at most."""
     ledger, broker, awaiting = expiry.split_awaiting(conn, ledger_positions(conn, venue),
                                                      broker_positions(broker_raw), time.time())
     result = gateway.reconcile(ledger, broker, abs_tolerance, rel_tolerance)
@@ -80,7 +111,10 @@ def run(conn, broker_raw: Iterable[Mapping[str, Any]], venue: str = "alpaca",
     if while_ordering and not result["ok"]:
         busy = {norm_symbol(s) for s in comparison.moving(conn, venue)} & {norm_symbol(b["symbol"]) for b in result["breaks"]}
         if busy:
-            return unknown(conn, venue, f"orders in {', '.join(sorted(busy))} are still being filled", now, awaiting)
+            return unknown(conn, venue, f"orders in {', '.join(sorted(busy))} {FILLING}", now, awaiting)
+    elif not result["ok"] and _being_filled(conn, venue, result["breaks"], abs_tolerance, now):
+        names = ", ".join(sorted(b["symbol"] for b in result["breaks"]))
+        return unknown(conn, venue, f"orders in {names} {FILLING}", now, awaiting)
     halted = False
     if not result["ok"] and halt_on_break():
         summary = ", ".join(f"{b['symbol']} {b['kind']} ({b['ledger_qty']:g} vs {b['broker_qty']:g})"
