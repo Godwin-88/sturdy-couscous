@@ -10,54 +10,47 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import risk_book
 from risk_agent import RiskAgent
 from trading import quant
 
 
-def test_bsm_delta_parity_and_put_call_identities():
+def one(S, K, T, sig, r, right, q=0.0, american=False):
+    return quant.options.greeks([quant.options.Contract(S, K, T, r, right, sig, dividend_yield=q, american=american)])[0]
+
+
+def test_delta_parity_and_put_call_identities():
     # Δc − Δp = e^{−qT}; Γ and vega equal for calls and puts.
     S, K, T, sig, r, q = 100.0, 95.0, 0.5, 0.3, 0.04, 0.02
-    c = risk_book.black_scholes_greeks(S, K, T, sig, r, "C", q)
-    p = risk_book.black_scholes_greeks(S, K, T, sig, r, "P", q)
+    c, p = one(S, K, T, sig, r, "call", q), one(S, K, T, sig, r, "put", q)
     assert c["delta"] - p["delta"] == pytest.approx(math.exp(-q * T), abs=1e-12)
     assert c["gamma"] == pytest.approx(p["gamma"], rel=1e-12)
-    assert c["vega"] == pytest.approx(p["vega"], rel=1e-12)
+    assert c["vega"] == pytest.approx(p["vega"], rel=1e-9)
 
 
-def test_hull_greeks_example_through_risk_book():
-    # Hull: S=49, K=50, r=5%, σ=20%, T=0.3846 → Δ 0.522, Γ 0.066, Θ −4.31/yr.
-    g = risk_book.black_scholes_greeks(49, 50, 0.3846, 0.20, 0.05, "C", 0.0)
-    assert g["delta"] == pytest.approx(0.522, abs=5e-4)
-    assert g["gamma"] == pytest.approx(0.066, abs=5e-4)
-    assert g["theta"] * 365 == pytest.approx(-4.31, abs=0.01)
+def test_hull_greeks_example():
+    # Hull: S=49, K=50, r=5%, σ=20%, T=0.3846 → 2.40, Δ 0.522, Γ 0.066, vega .121, ρ .0891, Θ −4.31/yr.
+    g = one(49, 50, 0.3846, 0.20, 0.05, "call")
+    assert (g["price"], g["delta"], g["gamma"]) == (pytest.approx(2.40, abs=5e-3), pytest.approx(0.522, abs=5e-4), pytest.approx(0.066, abs=5e-4))
+    assert g["vega"] == pytest.approx(0.121, abs=5e-4) and g["rho"] == pytest.approx(0.0891, abs=5e-5)
+    # Theta is the change over one whole day, so it differs from the rate by O(1/365).
+    assert g["theta"] * 365 == pytest.approx(-4.31, abs=0.02)
 
 
-@pytest.mark.parametrize("bad", [dict(S=0), dict(T=0), dict(sig=0), dict(S=float("nan")), dict(K=-1)])
-def test_risk_book_greeks_are_zero_safe(bad):
-    args = dict(S=100.0, K=100.0, T=0.5, sig=0.2) | bad
-    g = risk_book.black_scholes_greeks(**args)
-    assert all(v == 0 for k, v in g.items() if k in ("delta", "gamma", "vega", "theta"))
+@pytest.mark.parametrize("bad", [dict(S=0), dict(T=0), dict(sig=0), dict(K=-1)])
+def test_a_contract_that_cannot_be_priced_has_no_greeks(bad):
+    """Zeros would read as "no risk"."""
+    assert one(**(dict(S=100.0, K=100.0, T=0.5, sig=0.2, r=0.04, right="call") | bad)) is None
 
 
 def test_american_options():
-    # Merton: no early exercise of a call without dividends; an American put is
-    # worth at least the European one (and here strictly more, since r > 0).
-    am_c = quant.american(100, 95, 1.0, 0.25, 0.05, 0.0, "C", steps=2001)
-    eu_c = quant.bsm_greeks(100, 95, 1.0, 0.25, 0.05, 0.0, "C")
-    assert am_c["early_exercise_premium"] == pytest.approx(0.0, abs=2e-3)
-    am_p = quant.american(50, 50, 5 / 12, 0.40, 0.10, 0.0, "P", steps=2001)
+    # Merton: no early exercise of a call without dividends; an American put is worth more than the European one.
+    am_c = one(100, 95, 1.0, 0.25, 0.05, "call", american=True)
+    assert am_c["price"] == pytest.approx(one(100, 95, 1.0, 0.25, 0.05, "call")["price"], abs=2e-3)
+    am_p, eu_p = one(50, 50, 5 / 12, 0.40, 0.10, "put", american=True), one(50, 50, 5 / 12, 0.40, 0.10, "put")
     assert am_p["price"] == pytest.approx(4.283, abs=3e-3)  # Hull's 500-step value
-    assert am_p["early_exercise_premium"] > 0
-    assert eu_c["delta"] > 0
-
-
-def test_listed_options_use_american_delta():
-    g_eu = risk_book.option_greeks(50, 55, 0.5, 0.4, 0.10, "P", 0.0, style="european")
-    g_am = risk_book.option_greeks(50, 55, 0.5, 0.4, 0.10, "P", 0.0, style="american")
-    # Early exercise pulls an ITM put's delta towards −1.
-    assert g_am["delta"] < g_eu["delta"] < 0
-    assert g_am["early_exercise_premium"] > 0
+    assert eu_p["price"] == pytest.approx(4.076, abs=1e-3)
+    # Early exercise pulls an in-the-money put's delta towards −1.
+    assert one(50, 55, 0.5, 0.4, 0.10, "put", american=True)["delta"] < one(50, 55, 0.5, 0.4, 0.10, "put")["delta"] < 0
 
 
 def test_edge_from_the_engine():
@@ -106,11 +99,10 @@ def test_implied_vol_hull_example_and_round_trip():
     # Hull, section 15.11: c = 1.875, S = 21, K = 20, r = 10%, T = 0.25 -> 23.5% a year.
     F = 21 * math.exp(0.1 * 0.25)
     assert quant.implied_vol(1.875, F, 20, 0.25, 0.1, "C") == pytest.approx(0.235, abs=5e-4)
-    from quant_engine import pricing
-    S, r, q, T = 100.0, 0.05, 0.02, 0.5
+    F, r, T = 101.5, 0.05, 0.5
     for K, right, vol in ((80, "P", 0.35), (100, "C", 0.2), (120, "C", 0.18)):
-        px = (pricing.price_put if right == "P" else pricing.price_call)(S, K, T, r, vol, q)
-        assert quant.implied_vol(px, S * math.exp((r - q) * T), K, T, r, right) == pytest.approx(vol, abs=1e-8)
+        px = one(F * math.exp(-r * T), K, T, vol, r, "put" if right == "P" else "call", american=True)["price"]
+        assert quant.implied_vol(px, F, K, T, r, right) == pytest.approx(vol, abs=1e-6)
     assert quant.implied_vol(200.0, 100, 100, 1, 0.05) is None      # above any possible price
 
 

@@ -27,7 +27,8 @@ export interface Section {
 export const SECTIONS: Section[] = [
   { id: "dashboard", label: "Today" },
   { id: "workspace", label: "Workspace", entityNoun: "Chart" },
-  { id: "holdings", label: "Holdings" },
+  { id: "holdings", label: "Holdings", entityNoun: "Holding" },
+  { id: "agentwork", label: "Agent steps" },
   { id: "account", label: "Account" },
   { id: "optionpnl", label: "Option income" },
   { id: "cycles", label: "Cycles", entityNoun: "Steps" },
@@ -40,10 +41,11 @@ export const SECTIONS: Section[] = [
   {
     id: "orders", label: "Orders", entityNoun: "Order",
     subviews: [
-      { id: "all", label: "All orders" },
-      { id: "suggested", label: "Suggested" },
-      { id: "rejected", label: "Rejected" },
-      { id: "fills", label: "Fills" },
+      { id: "all", label: "All" },
+      { id: "open", label: "Open" },
+      { id: "fills", label: "Filled" },
+      { id: "rejected", label: "Refused" },
+      { id: "suggested", label: "Signals" },
     ],
   },
   { id: "options", label: "Options", entityNoun: "Contract" },
@@ -61,17 +63,7 @@ export const SECTIONS: Section[] = [
       { id: "agents", label: "Agent autonomy" },
     ],
   },
-  {
-    id: "risk", label: "Risk",
-    subviews: [
-      { id: "overview", label: "Overview" },
-      { id: "options", label: "Options" },
-      { id: "stress", label: "Stress" },
-      { id: "rebalance", label: "Rebalance" },
-      { id: "agents", label: "Agents" },
-      { id: "parity", label: "Parity" },
-    ],
-  },
+  { id: "risk", label: "Risk", entityNoun: "Holding" },
   {
     id: "backtest", label: "Backtest",
     subviews: [
@@ -137,6 +129,8 @@ export interface Place {
   section: string;
   /** The subview this place is; without it the place is the whole section. */
   sub?: string;
+  /** Reached from another place, which stays marked in the menu; it has no entry of its own. */
+  under?: string;
   /** Heading inside the menu, for places that belong together. */
   heading?: string;
   /** Not built yet: what it will answer and the step of the plan that brings it. */
@@ -170,19 +164,18 @@ export const PLACES: Place[] = [
 
   { menu: "invest", path: "invest/approvals", label: "Approvals", section: "controls", sub: "approvals" },
   { menu: "invest", path: "invest/assets", label: "Assets", section: "assets" },
-  { menu: "invest", path: "invest/portfolios", label: "Portfolios", section: "risk", sub: "rebalance" },
+  planned("invest", "portfolios", "Portfolios", { step: "9", answers: "Which mix of the assets you choose earns the most for the risk you allow, after costs?", meanwhile: { label: "Compare assets now", to: "/invest/assets" } }),
   { menu: "invest", path: "invest/holdings", label: "Holdings", section: "holdings" },
   { menu: "invest", path: "invest/orders", label: "Orders", section: "orders" },
   { menu: "invest", path: "invest/options", label: "Options", section: "options" },
-  { menu: "invest", path: "invest/crypto", label: "Crypto", section: "crypto", heading: "More markets" },
-  { menu: "invest", path: "invest/events", label: "Event contracts", section: "dreamdex", heading: "More markets" },
+  { menu: "invest", path: "invest/crypto", label: "Crypto signals", section: "crypto", under: "invest/assets" },
+  { menu: "invest", path: "invest/events", label: "Event contracts", section: "dreamdex", under: "invest/assets" },
   { menu: "invest", path: "invest/defi", label: "DeFi", section: "defi", heading: "More markets" },
   { menu: "invest", path: "invest/credit", label: "Credit", section: "credit", heading: "More markets" },
 
   { menu: "protect", path: "protect/risk", label: "Risk", section: "risk" },
   { menu: "protect", path: "protect/limits", label: "Limits", section: "controls", sub: "limits" },
-  { menu: "protect", path: "protect/scenarios", label: "Scenarios", section: "risk", sub: "stress" },
-  { menu: "protect", path: "protect/exposure", label: "Large moves and expiry", section: "controls", sub: "extremes" },
+  { menu: "protect", path: "protect/scenarios", label: "Large moves and expiry", section: "controls", sub: "extremes" },
   { menu: "protect", path: "protect/checks", label: "Order checks", section: "controls", sub: "orders" },
   { menu: "protect", path: "protect/switch", label: "Trading switch", section: "controls", sub: "overview" },
   planned("protect", "overrides", "Overrides", { step: "13", answers: "When you overrule the platform, was that better or worse than leaving it alone?" }),
@@ -204,8 +197,7 @@ export const PLACES: Place[] = [
   { menu: "operate", path: "operate/cycles", label: "Cycles", section: "cycles" },
   { menu: "operate", path: "operate/prices", label: "Prices", section: "prices" },
   { menu: "operate", path: "operate/backups", label: "Backups", section: "backups" },
-  { menu: "operate", path: "operate/agents", label: "Agent performance", section: "risk", sub: "agents" },
-  { menu: "operate", path: "operate/engine", label: "Engine check", section: "risk", sub: "parity" },
+  { menu: "operate", path: "operate/agents", label: "Agent steps", section: "agentwork" },
   planned("operate", "cases", "Cases", { step: "7", answers: "Which problems are still open, and who closes them?" }),
 
   { menu: "settings", path: "settings/connections", label: "Connections", section: "settings" },
@@ -222,7 +214,7 @@ export function sectionById(id: string): Section | undefined {
   return SECTIONS.find(s => s.id === key);
 }
 
-export const menuPlaces = (menu: string) => PLACES.filter(p => p.menu === menu);
+export const menuPlaces = (menu: string) => PLACES.filter(p => p.menu === menu && !p.under);
 export const menuUrl = (menu: string) => "/" + menuPlaces(menu)[0].path;
 
 const segments = (pathname: string) => pathname.split("/").filter(Boolean).map(s => {
@@ -265,10 +257,15 @@ export function sectionUrl(id: string, ...levels: (string | null | undefined)[])
 const OLD = new Set(["dashboard", "orders", "signals", "options", "crypto", "controls", "risk", "backtest", "analytics", "hypothesis",
   "hypotheses", "intelligence", "graph", "kg", "dreamdex", "defi", "credit", "settings"]);
 
+/** Pages that went into another one. */
+const MOVED: Record<string, string> = { "protect/exposure": "/protect/scenarios", "operate/engine": "/operate/health", "risk/options": "/protect/risk", "risk/overview": "/protect/risk",
+  "risk/stress": "/protect/scenarios", "risk/rebalance": "/invest/portfolios", "risk/agents": "/operate/agents", "risk/parity": "/operate/health" };
+
 /** Where an address without a place leads: a menu to its first place, an old address to its new one. */
 export function redirectFor(pathname: string): string | undefined {
   const [first, ...rest] = segments(pathname);
   if (!first) return "/today";
+  if (MOVED[`${first}/${rest[0]}`]) return MOVED[`${first}/${rest[0]}`];
   if (rest.length === 0 && MENUS.some(m => m.id === first)) return menuUrl(first);
   return OLD.has(first) ? sectionUrl(first, ...rest) : undefined;
 }

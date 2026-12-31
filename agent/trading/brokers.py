@@ -8,10 +8,9 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Protocol
 
 from ._compat import agent_module
+from . import costs, market
 from .live import require_live_allowed
 
-PAPER_FEE_PCT = float(os.getenv("PAPER_FEE_PCT", "0.0026"))
-PAPER_SLIP_PCT = float(os.getenv("PAPER_SLIP_PCT", "0.0005"))
 
 
 @dataclass
@@ -36,7 +35,10 @@ class Broker(Protocol):
 
 
 class SimulatedBroker:
-    """Fills immediately at the gate's reference price plus slippage and a fee."""
+    """Fills at once at the gate's reference price, with the costs every other part charges (`costs`).
+
+    An option's reference is already the far side of its quote, so it pays only the fee. Shares and crypto are
+    priced at the last close here, so they pay half a spread and the impact of their size too."""
 
     name = "simulated"
     real = False
@@ -45,11 +47,16 @@ class SimulatedBroker:
         if not reference_price or reference_price <= 0:
             return BrokerResult("submit_failed", reason="no reference price for a simulated fill")
         qty = float(order["quantity"])
-        sign = 1 if order["side"] == "buy" else -1
-        px = reference_price * (1 + sign * PAPER_SLIP_PCT)
-        mult = 100.0 if order["asset_class"] == "option" else 1.0
-        return BrokerResult("filled", broker_order_id=f"sim-{order['client_order_id']}", filled_qty=qty,
-                            avg_price=px, fee=px * qty * mult * PAPER_FEE_PCT)
+        if order["asset_class"] == "option":
+            px, fee = reference_price, costs.OPTION_FEE * qty
+        elif order["asset_class"] == "event":
+            px, fee = reference_price, 0.0
+        else:
+            vol, adv = market.trading(order["symbol"])
+            c = costs.trade(order["symbol"], reference_price, qty, order["side"], asset_class=order["asset_class"], vol=vol, adv=adv)
+            px = costs.fill(reference_price, order["side"], c)
+            fee = px * qty * c.fees
+        return BrokerResult("filled", broker_order_id=f"sim-{order['client_order_id']}", filled_qty=qty, avg_price=px, fee=fee)
 
 
 _ALPACA_STATES = {

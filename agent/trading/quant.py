@@ -11,65 +11,18 @@ import math
 from typing import Mapping, Optional, Sequence
 
 try:
-    from quant_engine import pricing as _pricing
     from quant_engine import alpha  # noqa: F401  (re-exported: forecast combination, skill, calibration)
+    from quant_engine import options  # noqa: F401  (one contract: Greeks, implied volatility, quote tests, costs)
     from quant_engine.risk import gateway
-    from quant_engine.vol import ImpliedVolError, implied_vol_bs as _implied_vol
 except ImportError as exc:  # pragma: no cover - exercised only when missing
     raise ImportError(
         "GraphAlpha needs the quant_engine library (Rust pricing and risk engine). "
         "Build it from Godwin-88/psychic-invention at QUANT_ENGINE_REF (see CLAUDE.md): maturin build --release, then pip install the wheel"
     ) from exc
 
-ZERO_GREEKS = {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0, "rho": 0.0}
-
 
 def _valid(*xs: float) -> bool:
     return all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in xs)
-
-
-def bsm_greeks(
-    S: float,
-    K: float,
-    T: float,
-    sigma: float,
-    r: float,
-    q: float = 0.0,
-    right: str = "C",
-) -> dict:
-    """Black-Scholes-Merton Greeks with dividend yield `q`.
-
-    Units: delta per $1, gamma per $1², theta per calendar day, vega per vol
-    point, rho per 1% rate move. Invalid inputs give zeros, never an error.
-    """
-    if not _valid(S, K, T, sigma) or not math.isfinite(r) or not math.isfinite(q):
-        return dict(ZERO_GREEKS)
-    fn = _pricing.calculate_bs_put_greeks if str(right).upper().startswith("P") else _pricing.calculate_bs_call_greeks
-    try:
-        g = fn(float(S), float(K), float(T), float(r), float(sigma), float(q))
-    except (ValueError, RuntimeError):
-        return dict(ZERO_GREEKS)
-    return {"delta": g.delta, "gamma": g.gamma, "theta": g.theta, "vega": g.vega, "rho": g.rho}
-
-
-def american(
-    S: float, K: float, T: float, sigma: float, r: float, q: float = 0.0, right: str = "P", steps: int = 501
-) -> dict:
-    """American option price, delta, gamma and early-exercise premium (Rust binomial lattice).
-
-    Invalid inputs give zeros, never an error.
-    """
-    out = {"price": 0.0, "delta": 0.0, "gamma": 0.0, "early_exercise_premium": 0.0}
-    if not _valid(S, K, T, sigma) or not math.isfinite(r) or not math.isfinite(q):
-        return out
-    is_call = not str(right).upper().startswith("P")
-    try:
-        price, delta, gamma, premium = _pricing.price_american(
-            float(S), float(K), float(T), float(r), float(sigma), float(q), is_call, steps
-        )
-    except (ValueError, RuntimeError):
-        return out
-    return {"price": price, "delta": delta, "gamma": gamma, "early_exercise_premium": premium}
 
 
 def implied_forward(calls: Mapping[float, float], puts: Mapping[float, float], spot: float, r: float, T: float) -> Optional[float]:
@@ -88,12 +41,14 @@ def implied_forward(calls: Mapping[float, float], puts: Mapping[float, float], s
 
 
 def implied_vol(price: float, forward: float, K: float, T: float, r: float, right: str = "C") -> Optional[float]:
-    """Yearly volatility that gives this price on this forward (engine root search); None if no volatility does."""
+    """Yearly volatility that gives an American option this price on this forward; None if none does.
+
+    The forward carries the dividends: the tree starts at F·e^(−rT)."""
     if not _valid(price, forward, K, T) or not math.isfinite(r):
         return None
     try:
-        return _implied_vol(price, forward * math.exp(-r * T), K, r, T, "put" if str(right).upper().startswith("P") else "call")
-    except (ImpliedVolError, ValueError, RuntimeError):
+        return options.implied_vol(options.Contract(forward * math.exp(-r * T), K, T, r, "put" if str(right).upper().startswith("P") else "call"), price)
+    except ValueError:
         return None
 
 
@@ -139,12 +94,13 @@ def engine_build() -> str:
 
 
 __all__ = [
-    "american",
-    "bsm_greeks",
     "engine_build",
     "engine_version",
     "gateway",
+    "implied_forward",
+    "implied_vol",
     "incremental_var",
+    "options",
     "portfolio_var",
     "size_position",
 ]

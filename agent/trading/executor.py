@@ -19,7 +19,7 @@ from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 from common import events
 from loguru import logger
 
-from . import assets, comparison, controls, gate, market, marks, oms, option_orders, routes
+from . import assets, comparison, controls, gate, market, marks, oms, option_orders, pricing_context, routes
 from .brokers import AlpacaBroker, Broker, BrokerResult, KrakenBroker, SimulatedBroker
 from .db import Busy, connect
 from .live import LiveTradingNotAllowed, trading_mode
@@ -248,7 +248,7 @@ class Executor:
             if ev.outcome == "ok" and wanted & set(missing):
                 ev.unknown("no quote for " + ", ".join(sorted(wanted & set(missing))))
         market.context([it.proposal() for it in intents], book, self.clock(), limits)
-        return quotes
+        return pricing_context.price(quotes, self.clock(), [it.symbol for it in intents])
 
     async def compared(self, broker: Broker) -> Optional[str]:
         """The real broker's name for the gate, with one fresh comparison if the last good one is too old."""

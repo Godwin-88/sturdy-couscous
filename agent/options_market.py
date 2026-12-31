@@ -39,6 +39,8 @@ except ImportError:  # pragma: no cover - api container mounts agent/ as a packa
     from agent.option_utils import build_contract_symbol, parse_contract_symbol  # type: ignore  # noqa: E402
 
 CONTRACT_CACHE_TTL = float(os.getenv("ALPACA_DATA_CACHE_TTL", 240))
+QUOTE_CACHE_TTL = 20.0        # seconds: quotes are asked again, the list of contracts is not
+PAGE = 10_000                 # Alpaca's largest page of contracts
 
 
 class OptionsDataProvider:
@@ -79,7 +81,7 @@ class OptionsDataProvider:
 
     def _cache_get(self, key):
         hit = self._cache.get(key)
-        if hit and time.time() - hit[0] < CONTRACT_CACHE_TTL:
+        if hit and time.time() - hit[0] < (QUOTE_CACHE_TTL if key[0] in ("chain", "snapshot") else CONTRACT_CACHE_TTL):
             return hit[1]
         return None
 
@@ -112,11 +114,16 @@ class OptionsDataProvider:
             type=t,
             strike_price_gte=str(strike_gte) if strike_gte is not None else None,
             strike_price_lte=str(strike_lte) if strike_lte is not None else None,
-            limit=limit,
+            limit=min(limit, PAGE),
         )
         try:
-            resp = self.trading_client.get_option_contracts(req)
-            rows = [c.model_dump() for c in resp.option_contracts] if hasattr(resp, "option_contracts") else []
+            rows: list[dict] = []
+            while True:
+                resp = self.trading_client.get_option_contracts(req)
+                rows += [c.model_dump() for c in getattr(resp, "option_contracts", None) or []]
+                req.page_token = getattr(resp, "next_page_token", None)
+                if not req.page_token or len(rows) >= limit:
+                    break
             self._cache_set(k, rows)
             return rows
         except Exception as e:
@@ -125,7 +132,7 @@ class OptionsDataProvider:
 
     def get_expirations(self, underlying: str) -> list[str]:
         """Distinct available option expirations for an underlying (ISO dates, sorted)."""
-        contracts = self.get_contracts(underlying, limit=2000)
+        contracts = self.get_contracts(underlying, limit=3 * PAGE)
         return sorted({str(c.get("expiration_date")) for c in contracts if c.get("expiration_date")})
 
     def get_strikes(self, underlying, expiration=None, contract_type=None):
@@ -134,76 +141,97 @@ class OptionsDataProvider:
         return sorted({float(c["strike_price"]) for c in contracts
                        if c.get("strike_price") is not None})
 
-    # ── Snapshots (quotes + greeks) ────────────────────────────────────────────
+    # ── Quotes, priced by our own engine ───────────────────────────────────────
     def get_snapshot(self, contract_symbol: str) -> dict:
-        k = ("snapshot", str(contract_symbol).upper())
+        """One contract: bid, ask, last, and volatility and Greeks from our engine, or `problem` with the reason."""
+        sym = str(contract_symbol).upper()
+        k = ("snapshot", sym)
         cached = self._cache_get(k)
         if cached is not None:
             return cached
         if not self.is_configured() or self.data_client is None:
             return {}
         try:
-            resp = self.data_client.get_option_snapshot(
-                OptionSnapshotRequest(symbol_or_symbols=[contract_symbol.upper()])
-            )
-            raw = resp.get(contract_symbol.upper(), {}) if isinstance(resp, dict) else {}
+            resp = self.data_client.get_option_snapshot(OptionSnapshotRequest(symbol_or_symbols=[sym]))
+            raw = resp.get(sym) if isinstance(resp, dict) else resp
             out = self._snapshot_to_dict(raw) if raw else {}
+            if out:
+                row = {"symbol": sym, **out}
+                self._price([row])
+                out = {x: v for x, v in row.items() if x != "symbol"}
             self._cache_set(k, out)
             return out
         except Exception as e:
-            logger.warning(f"get_option_snapshot failed for {contract_symbol}: {e}")
+            logger.warning(f"get_option_snapshot failed for {sym}: {e}")
             return {}
+
+    def raw_chain(self, underlying: str, expiration: str | None = None, strike_gte: float | None = None,
+                  strike_lte: float | None = None, with_snapshots: bool = True, snapshot_batch: int = 100) -> list[dict]:
+        """Contracts merged with their live quotes, calls and puts, as the supplier sent them.
+
+        Quotes are fetched in batches, never one call per contract."""
+        contracts = self.get_contracts(underlying, expiration=expiration, strike_gte=strike_gte, strike_lte=strike_lte, limit=1000)
+        rows = [self._contract_brief(c) for c in contracts]
+        if not with_snapshots or not contracts or not self.is_configured() or self.data_client is None:
+            return rows
+        snaps: dict = {}
+        symbols = [c.get("symbol") for c in contracts if c.get("symbol")]
+        for i in range(0, len(symbols), snapshot_batch):
+            resp = self.data_client.get_option_snapshot(OptionSnapshotRequest(symbol_or_symbols=symbols[i:i + snapshot_batch]))
+            if isinstance(resp, dict):
+                snaps.update(resp)
+        for brief in rows:
+            snap = self._snapshot_to_dict(snaps[brief["symbol"]]) if brief.get("symbol") in snaps else None
+            if not snap:
+                continue
+            brief.update({k: v for k, v in snap.items() if v is not None or k not in brief})
+            if snap.get("ask") and snap.get("bid") and snap["ask"] > snap["bid"]:
+                brief["spread_pct"] = (snap["ask"] - snap["bid"]) / ((snap["ask"] + snap["bid"]) / 2)
+        return rows
 
     def get_chain(self, underlying: str, expiration: str | None = None,
                   contract_type: str | None = None,
                   strike_gte: float | None = None, strike_lte: float | None = None,
-                  with_snapshots: bool = True,
-                  snapshot_batch: int = 100) -> list[dict]:
-        """Merge contract master with live snapshots into a browsable chain.
+                  with_snapshots: bool = True) -> list[dict]:
+        """The chain with volatility and Greeks from our engine, every quote tested against the others.
 
-        Snapshots are fetched in **batches** (one API call per `snapshot_batch`
-        contracts) — never one call per contract — so a full 1000-contract chain
-        resolves in ~10 requests instead of minutes (fixes UI timeouts).
-        """
-        contracts = self.get_contracts(underlying, expiration=expiration,
-                                       contract_type=contract_type,
-                                       strike_gte=strike_gte, strike_lte=strike_lte,
-                                       limit=1000)
-        rows = [self._contract_brief(c) for c in contracts]
+        Calls and puts are always read together, because they test each other; `contract_type` only chooses
+        what is returned."""
+        k = ("chain", underlying.upper(), expiration, strike_gte, strike_lte, with_snapshots)
+        rows = self._cache_get(k)
+        if rows is None:
+            try:
+                rows = self.raw_chain(underlying, expiration, strike_gte, strike_lte, with_snapshots)
+            except Exception as e:
+                logger.warning(f"chain quotes failed for {underlying}: {e}")
+                return []
+            if with_snapshots:
+                self._price(rows)
+            self._cache_set(k, rows)
+        want = {"c": "call", "p": "put"}.get(str(contract_type or "")[:1].lower())
+        return [dict(r) for r in rows if want is None or str(getattr(r["contract_type"], "value", r["contract_type"])) == want]
 
-        if not with_snapshots or not contracts or not self.is_configured() or self.data_client is None:
-            return rows
-
-        snaps = {}
-        symbols = [c.get("symbol") for c in contracts if c.get("symbol")]
+    @staticmethod
+    def _price(rows: list[dict]) -> None:
+        """Our volatility, Greeks and verdict on each quote, in place."""
         try:
-            for i in range(0, len(symbols), snapshot_batch):
-                chunk = symbols[i:i + snapshot_batch]
-                resp = self.data_client.get_option_snapshot(
-                    OptionSnapshotRequest(symbol_or_symbols=chunk)
-                )
-                if isinstance(resp, dict):
-                    snaps.update(resp)
-        except Exception as e:
-            logger.warning(f"batch chain snapshots failed for {underlying}: {e}")
-
-        for brief in rows:
-            sym = brief.get("symbol")
-            if not sym or sym not in snaps:
-                continue
-            snap = self._snapshot_to_dict(snaps[sym])
-            if not snap:
-                continue
-            brief.update({
-                "bid": snap.get("bid"), "ask": snap.get("ask"),
-                "last": snap.get("last"), "volume": snap.get("volume"),
-                "open_interest": snap.get("open_interest"),
-                "implied_volatility": snap.get("implied_volatility"),
-                "greeks": snap.get("greeks"),
-            })
-            if snap.get("ask") and snap.get("bid") and snap["ask"] > snap["bid"]:
-                brief["spread_pct"] = (snap["ask"] - snap["bid"]) / ((snap["ask"] + snap["bid"]) / 2)
-        return rows
+            from trading import pricing_context as pc, quotes
+        except ImportError:  # the API loads this file as a package
+            from agent.trading import pricing_context as pc, quotes
+        now, by_name = time.time(), {}
+        for r in rows:
+            o = pc.parse(r.get("symbol"))
+            if o is not None:
+                by_name.setdefault(o.underlying, []).append(r)
+        stocks = quotes.alpaca_quotes({u: "equity" for u in by_name})
+        for und, group in by_name.items():
+            s = stocks.get(und)
+            found = pc.check(und, s.bid if s else 0.0, s.ask if s else 0.0,
+                             [pc.Row(r["symbol"], r.get("bid") or 0.0, r.get("ask") or 0.0) for r in group], now)
+            for r in group:
+                f = found.get(r["symbol"]) or {}
+                r.update(implied_volatility=f.get("iv"), iv_bid=f.get("iv_bid"), iv_ask=f.get("iv_ask"), greeks=f.get("greeks"),
+                         problem=f.get("problem"), pricing=f.get("pricing"), spot=f.get("spot"))
 
     @staticmethod
     def _contract_brief(c: dict) -> dict:
@@ -231,22 +259,13 @@ class OptionsDataProvider:
             vol = getattr(getattr(raw, "latest_trade", None), "size", None)
             iv = getattr(raw, "implied_volatility", None)
             oi = getattr(raw, "open_interest", None)
-            g = getattr(raw, "greeks", None)
-            greeks = None
-            if g is not None:
-                greeks = {
-                    "delta": getattr(g, "delta", None),
-                    "gamma": getattr(g, "gamma", None),
-                    "theta": getattr(g, "theta", None),
-                    "vega": getattr(g, "vega", None),
-                    "rho": getattr(g, "rho", None),
-                }
+            ts = getattr(q, "timestamp", None)
             return {
                 "bid": bid, "ask": ask, "last": float(last) if last is not None else None,
                 "volume": float(vol) if vol is not None else None,
                 "open_interest": float(oi) if oi is not None else None,
-                "implied_volatility": float(iv) if iv is not None else None,
-                "greeks": greeks,
+                "quoted_at": ts.isoformat() if hasattr(ts, "isoformat") else None,
+                "supplier_iv": float(iv) if iv is not None else None,      # shown beside ours, never used
             }
         except Exception as e:
             logger.debug(f"snapshot parse failed: {e}")

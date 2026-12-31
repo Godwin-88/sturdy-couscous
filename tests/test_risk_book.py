@@ -1,7 +1,7 @@
 """Hermetic tests for the broker-true risk aggregation (risk_book)."""
 import sys
 sys.path.insert(0, "agent")
-from risk_book import build_risk_metrics, black_scholes_greeks
+from risk_book import build_risk_metrics
 
 
 def _pos(symbol, qty, price, mval=None, side="buy"):
@@ -41,20 +41,15 @@ def test_crypto_leg():
     assert r["concentration"][0]["ticker"] == "BTCUSD"
 
 
-def test_bs_greeks_delta_bounds():
-    # Deep ITM call delta near 1, OTM near 0; put mirrors negative.
-    call_itm = black_scholes_greeks(100, 50, 30 / 365, 0.3)["delta"]
-    call_otm = black_scholes_greeks(100, 150, 30 / 365, 0.3)["delta"]
-    put_otm = black_scholes_greeks(100, 50, 30 / 365, 0.3, right="P")["delta"]
-    put_itm = black_scholes_greeks(100, 150, 30 / 365, 0.3, right="P")["delta"]
-    assert 0.90 < call_itm <= 1.0
-    assert 0.0 < call_otm < 0.30
-    assert -0.20 < put_otm < 0.0
-    assert -1.0 < put_itm < -0.90
+def test_an_option_without_a_volatility_has_no_greeks_and_says_why(monkeypatch):
+    """There is no default volatility: the reason is shown instead of an invented delta."""
+    from agent import options_market
+    monkeypatch.setattr(options_market.options_provider, "get_snapshot",
+                        lambda s: {"implied_volatility": None, "greeks": None, "problem": "no bid"})
+    leg = build_risk_metrics([_pos("AAPL260904C00330000", 1, 1.29, 129.0)], 1000, {"AAPL": 300.0})["option_book"][0]
+    assert (leg["iv"], leg["greeks"], leg["problem"]) == (None, None, "no bid")
 
 
 def test_zero_safe():
     r = build_risk_metrics([], 0)
     assert r["gross_exposure"] == 0 and r["n_positions"] == 0
-    g = black_scholes_greeks(0, 0, 0, 0)
-    assert all(v == 0.0 for v in g.values())

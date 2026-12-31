@@ -41,6 +41,10 @@ except ImportError as exc:  # pragma: no cover - environment problem, not a code
     raise ImportError(
         "backtests size through the Rust quant_engine; build it at QUANT_ENGINE_REF (see CLAUDE.md)"
     ) from exc
+try:  # what a trade costs: the platform's one schedule
+    from agent.trading import costs
+except ImportError:  # the agent container has no package named `agent`
+    from trading import costs
 
 # ── Thresholds: .env only (match agent/risk_agent.py) ────────────────────────
 KELLY_FRACTION    = float(os.getenv("AGENT_KELLY_FRACTION",      "0.5"))
@@ -113,7 +117,8 @@ def net_kelly(signal: Mapping[str, Any], nav: float, price: float, prices: Mappi
     sized, cost = G.size_with_costs(
         score, nav, price, daily_vol=vol, horizon_days=float(os.getenv("SIGNAL_HORIZON_DAYS", "5")),
         position_scale=MAX_POSITION_PCT, adv=signal.get("adv"), risk_weight=signal.get("risk_weight"),
-        kelly_multiplier=KELLY_FRACTION, opens_short=signal.get("direction") == "sell")
+        kelly_multiplier=KELLY_FRACTION, opens_short=signal.get("direction") == "sell",
+        cost_params=costs.SCHEDULE[costs.kind(signal.get("ticker"), signal.get("asset_class"))])
     return sized.kelly_fraction, cost
 
 

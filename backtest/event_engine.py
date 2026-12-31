@@ -15,6 +15,11 @@ from .schemas import validate_signal
 from .strategies import get_strategy
 from .universe import get_universe, lookup
 
+try:  # what a trade costs: the platform's one schedule
+    from agent.trading import costs
+except ImportError:  # the agent container has no package named `agent`
+    from trading import costs
+
 
 @dataclass
 class Signal:
@@ -74,8 +79,8 @@ class EventEngine:
         self.use_graph = use_graph
         self.disable_news_overlay = disable_news_overlay
         self.disable_macro_overlay = disable_macro_overlay
-        self.fee_pct = fee_pct if fee_pct is not None else cfg.equity_fee_pct
-        self.slip_pct = slip_pct if slip_pct is not None else cfg.equity_slip_pct
+        self.fee_pct = fee_pct        # None: the platform's own cost schedule
+        self.slip_pct = slip_pct
         self.capital = capital
         self.signals: list[Signal] = []
         self.trades: list[Fill] = []
@@ -430,16 +435,15 @@ class EventEngine:
                                           "timestamp": dt.isoformat()})
             return
 
-        fee, slip = 0.0, 0.0
-        try:
-            from .fees import fee_slippage_for
-            fee, slip = fee_slippage_for(sig.ticker, sig.asset_class, sig.venue)
-        except Exception:
-            pass
-        fee_amt = quantity * price * fee
-        slip_amt = quantity * price * slip
+        cost = costs.trade(sig.ticker, price, quantity, "buy" if sig.direction == "buy" else "sell", asset_class=sig.asset_class,
+                           vol=costs.inputs(self.price_cache.get(sig.ticker))[0],
+                           fee_bps=None if self.fee_pct is None else self.fee_pct * 1e4,
+                           half_spread_bps=None if self.slip_pct is None else self.slip_pct * 1e4)
+        fee_amt = quantity * price * cost.fees
+        slip_amt = quantity * price * (cost.half_spread + cost.impact)
 
         if sig.direction == "buy":
+            self.nav -= fee_amt + slip_amt
             self._open_position(
                 ticker=sig.ticker,
                 direction="buy",

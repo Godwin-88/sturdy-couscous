@@ -17,8 +17,8 @@ class BacktestRequest(BaseModel):
     initial_capital: float = 10000.0
     use_graph:       bool  = True
     rebal_freq:      int   = 5
-    fee_pct:         float = 0.0010
-    slip_pct:        float = 0.0005
+    fee_pct:         float | None = None      # None: what the platform itself charges (agent/trading/costs.py)
+    slip_pct:        float | None = None
     run_both:        bool  = False
     tickers:         str   = "SPY,QQQ,TLT,GLD,BTC-USD"
     trade_threshold: float = 0.05
@@ -55,8 +55,8 @@ def _run_engine(req: BacktestRequest, use_graph: bool, r) -> dict | None:
              "--end",          req.end_date,
              "--capital",      str(req.initial_capital),
              "--rebal-freq",   str(req.rebal_freq),
-             "--fee-pct",      str(req.fee_pct),
-             "--slip-pct",     str(req.slip_pct),
+             *([] if req.fee_pct is None else ["--fee-pct", str(req.fee_pct)]),
+             *([] if req.slip_pct is None else ["--slip-pct", str(req.slip_pct)]),
              "--tickers",      req.tickers,
              "--trade-threshold", str(req.trade_threshold),
              "--benchmark", req.benchmark,

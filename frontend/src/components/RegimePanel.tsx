@@ -3,7 +3,9 @@ import { Activity, TrendingUp, CheckCircle, XCircle, Lightbulb, ChevronDown, Che
 import { agentApi, optionsApi, AgentStatus, RegimeBenchResult, OptionSuggestion, AlpacaAsset } from "@/lib/api";
 import { usePolling } from "@/hooks/usePolling";
 import { REGIME_META, fmtPct } from "@/lib/utils";
-import { setScreenContext, queueOrderDraft } from "@/lib/screenContext";
+import { useNavigate } from "react-router-dom";
+import { fromAgent, positionUrl } from "@/components/options/query";
+import { setScreenContext } from "@/lib/screenContext";
 import clsx from "clsx";
 
 // Catalogue mirrors agent/regime_agent.py:194-237. "auto" = use live regime.
@@ -24,6 +26,7 @@ const LENS_CHOICES: { value: "average" | "defensive"; label: string }[] = [
 ];
 
 export default function RegimePanel({ onNavigate }: { onNavigate?: (tab: string) => void } = {}) {
+  const navigate = useNavigate();
   // Live agent regime
   const { data, error, loading } = usePolling<AgentStatus>(agentApi.status, 15_000);
 
@@ -283,12 +286,8 @@ export default function RegimePanel({ onNavigate }: { onNavigate?: (tab: string)
         setLens={setLens}
         onOpenOptions={() => {
           const top = bench?.top_suggestion;
-          if (top) {
-            const und = bench?.underlying || (top.legs?.[0] ? top.legs[0].symbol.replace(/[^A-Z]+$/, "") : "SPY");
-            queueOrderDraft("options", top, und);          // survives store overwrite on mount
-            setScreenContext("options", { screen: "options", underlying: und });
-          }
-          onNavigate?.("options");
+          if (top?.legs?.length) navigate(positionUrl(fromAgent(top.legs)));
+          else onNavigate?.("options");
         }}
       />
 

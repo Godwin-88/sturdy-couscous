@@ -223,3 +223,17 @@ def test_there_is_one_list():
     root = Path(__file__).resolve().parents[2]
     for p in ("agent/risk_agent.py", "agent/orchestrator.py", "backtest/universe.py", "backtest/risk_sim.py", "api/routes/analytics.py"):
         assert not re.search(r"KG_SIGNAL_TICKERS|^(SECTOR_MAP|_GICS_SECTORS|AVAILABLE_TICKERS)[^\n]*[\[{]$", (root / p).read_text(), re.M), p
+
+
+def test_an_exchange_the_library_does_not_know_does_not_lose_the_list(monkeypatch):
+    """2026-12-31: 28 names on the new Texas exchange (TXSE) made alpaca-py refuse all 14,529."""
+    from types import SimpleNamespace as N
+
+    def row(symbol, exchange="NYSE", cls="us_equity", **kw):
+        return {"class": cls, "exchange": exchange, "symbol": symbol, "name": f"{symbol} Inc", "tradable": True, "shortable": False, "fractionable": True, **kw}
+    rows = [row("AAPL"), row("NEWT", "TXSE"), row("OLDQ", "OTC", tradable=False), row("BTC/USD", "CRYPTO", "crypto"), row("X", cls="us_option"), {"class": "us_equity"}]
+    api = N(get=lambda path, q: rows if (path, q) == ("/assets", {"status": "active"}) else None)
+    monkeypatch.setattr(register, "agent_module", lambda name: N(alpaca=N(is_configured=lambda: True, client=api)))
+    got = {r["symbol"]: r for r in register._broker_list()}
+    assert set(got) == {"AAPL", "NEWT", "OLDQ", "BTC/USD"}
+    assert got["NEWT"]["exchange"] == "TXSE" and got["NEWT"]["tradable"] and not got["OLDQ"]["tradable"] and got["BTC/USD"]["class"] == "crypto"

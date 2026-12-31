@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, CircleHelp, X, XCircle } from "lucide-react";
 import AgentLog from "@/components/AgentLog";
-import { AdminKeyBox } from "@/components/TradingControls";
+import { AdminKeyBox } from "@/components/AdminKeyBox";
 import { operateApi, type AlarmRow, type HealthPart, type PlatformPromise, type PriceIssue, type SystemEvent } from "@/lib/api";
 import { usePolling } from "@/hooks/usePolling";
 import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";

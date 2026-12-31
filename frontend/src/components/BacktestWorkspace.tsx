@@ -30,8 +30,8 @@ export default function BacktestWorkspace() {
   const [capital,    setCapital]    = useState("10000");
   const [mode,       setMode]       = useState<RunMode>("both");
   const [rebalFreq,  setRebalFreq]  = useState("5");
-  const [feePct,     setFeePct]     = useState("0.001");
-  const [slipPct,    setSlipPct]    = useState("0.0005");
+  const [feePct,     setFeePct]     = useState("");
+  const [slipPct,    setSlipPct]    = useState("");
   const [running,    setRunning]    = useState(false);
   const [progress,   setProgress]   = useState<{ pct: number; msg: string } | null>(null);
   const [grounded,   setGrounded]   = useState<BacktestResult | null>(null);
@@ -95,8 +95,8 @@ export default function BacktestWorkspace() {
         use_graph: mode !== "ungrounded",
         run_both:  mode === "both",
         rebal_freq: Number(rebalFreq),
-        fee_pct:   Number(feePct),
-        slip_pct:  Number(slipPct),
+        fee_pct:   feePct.trim() === "" ? null : Number(feePct),
+        slip_pct:  slipPct.trim() === "" ? null : Number(slipPct),
         tickers: selectedTickers.join(","),
         trade_threshold: 0.05,
       });
@@ -264,8 +264,8 @@ export default function BacktestWorkspace() {
               {showParams && (
                 <div className="grid grid-cols-3 gap-2 p-3 bg-slate-800/50 rounded-lg border border-slate-700">
                   <LabeledInput label="Rebal Freq (days)" type="number" value={rebalFreq} onChange={setRebalFreq} />
-                  <LabeledInput label="Fee % (e.g. 0.001)" type="number" value={feePct}   onChange={setFeePct} />
-                  <LabeledInput label="Slip % (e.g. 0.0005)" type="number" value={slipPct} onChange={setSlipPct} />
+                  <LabeledInput label="Fee share, empty: the platform’s own" type="number" value={feePct}   onChange={setFeePct} />
+                  <LabeledInput label="Slippage share, empty: the platform’s own" type="number" value={slipPct} onChange={setSlipPct} />
                 </div>
               )}
 

@@ -16,6 +16,7 @@
     background-color: rgb(var(--slate-950));
     color: rgb(var(--slate-100));
     font-variant-numeric: lining-nums tabular-nums;
+    font-feature-settings: "lnum";   /* also where a class sets only tabular digits */
   }
   ::-webkit-scrollbar {
     width: 6px;

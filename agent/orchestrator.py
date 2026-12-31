@@ -43,7 +43,7 @@ from kg_signal_generator import KGSignalGenerator
 from common import events
 from common.db import connect
 from hedge_agent import HedgeAgent
-from trading import register
+from trading import costs as trading_costs, register, screener
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
@@ -101,6 +101,8 @@ class Orchestrator:
         self.halted          = False
         self._tick           = 0
         self._tidied         = float("-inf")
+        self._screened       = float("-inf")
+        self._screening      = None
         self._last_news: dict = {}   # NewsAgent runs every NEWS_EVERY ticks; reuse between runs
 
     async def _get_portfolio_state(self) -> dict:
@@ -607,9 +609,9 @@ class Orchestrator:
                 market[tk] = (vol, adv)
             vol, adv = market[tk]
             agency_config = store.config
-            c = combiner._quant().gateway.transaction_cost(
-                px, agency_config.COST_REF_NOTIONAL / px, side="buy" if score > 0 else "sell",
-                adv=adv, daily_vol=vol, holding_days=agency_config.HORIZON_DAYS, opens_short=score < 0)
+            c = trading_costs.trade(
+                tk, px, agency_config.COST_REF_NOTIONAL / px, "buy" if score > 0 else "sell",
+                adv=adv, vol=vol, holding_days=agency_config.HORIZON_DAYS, opens_short=score < 0)
             return c.round_trip
 
         news = (self._last_news or {}).get("ticker_sentiment") or {}
@@ -830,6 +832,7 @@ class Orchestrator:
                 except Exception as exc:
                     logger.warning(f"open orders not checked between the cycles: {type(exc).__name__}")
             await self._tidy()
+            self._screen()
 
     async def _tidy(self) -> None:
         """Once a day: events older than 90 days become daily totals."""
@@ -841,10 +844,19 @@ class Orchestrator:
                 cur.execute("SELECT tidy_system_events()")
         except Exception as exc:
             logger.warning(f"old events not tidied: {exc}")
-        try:
-            await asyncio.to_thread(register.refresh_all)
-        except Exception as exc:
-            logger.warning(f"asset register not refreshed: {exc}")
+
+    def _screen(self) -> None:
+        """Every hour, beside the cycles: what is due of the asset list and its daily figures."""
+        if time.monotonic() - self._screened < 3600 or (self._screening and not self._screening.done()):
+            return
+        self._screened = time.monotonic()
+
+        async def work():
+            try:
+                await asyncio.to_thread(screener.refresh)
+            except Exception as exc:
+                logger.warning(f"asset list not refreshed: {exc}")
+        self._screening = asyncio.create_task(work())
 
     async def main_loop(self):
         logger.info(f"Orchestrator starting | mode={TRADING_MODE} | "

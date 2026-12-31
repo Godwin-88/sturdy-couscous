@@ -74,6 +74,12 @@ def market(monkeypatch):
         monkeypatch.setattr(mod, "fetch_open_interest", m.interest)
         # Every ordinary name is known; the register's own rules are tested in test_assets.py.
         monkeypatch.setattr(mod, "register", types.SimpleNamespace(problems=lambda names, now, fetch=True: {}, sectors=lambda names: {}))
+    # Options: a flat 4% curve and no dividends. The curve and the dividend record have their own tests.
+    for name in ("trading.pricing_context", "agent.trading.pricing_context"):
+        mod = importlib.import_module(name)
+        monkeypatch.setattr(mod, "curve", lambda now=None: (None, [(0.08, 4.0), (30.0, 4.0)]))
+        monkeypatch.setattr(mod, "dividends", lambda symbols, until, now: {s: [] for s in symbols})
+        monkeypatch.setattr(mod, "neighbours", lambda o: [])
     return m
 
 

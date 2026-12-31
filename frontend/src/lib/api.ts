@@ -342,7 +342,7 @@ export interface SuggestedSignal {
 
 export const signalsApi = {
   placeOrder: (req: { ticker: string; direction: string; quantity: number; order_type?: string; limit_price?: number | null; venue?: string; signal_id?: string | null; preview?: boolean; proposal_token?: string | null }) =>
-    apiFetch<{ order_id: string; status: string; mode: string; venue: string; ticker: string; direction: string; quantity: number; fill_price: number; fee_usd: number; signal_id?: string | null; created_at: string; proposal_token?: string | null; risk_preview?: { ref_price: number; estimated_notional_usd?: number; estimated_fee_usd?: number; max_loss_est_usd?: number; note?: string; notional?: number; fee_usd?: number } | null }>("/signals/place", { method: "POST", body: JSON.stringify(req) }),
+    apiFetch<{ order_id: string; status: string; mode: string; venue: string; ticker: string; direction: string; quantity: number; filled_qty: number; fill_price: number | null; fee_usd: number | null; client_order_id: string | null; signal_id?: string | null; created_at: string; proposal_token?: string | null; risk_preview?: { ref_price: number; market_price: number | null; price_at: number | null; estimated_notional_usd?: number; estimated_fee_usd?: number; max_loss_est_usd?: number; note?: string; notional?: number; fee_usd?: number } | null }>("/signals/place", { method: "POST", body: JSON.stringify(req) }),
   suggested: (limit = 100, ticker?: string) =>
     apiFetch<SuggestedSignal[]>(`/signals/suggested?${new URLSearchParams({ ...(ticker ? { ticker } : {}), limit: String(limit) }).toString()}`),
   exportSignals: (format = "json", startDate?: string, endDate?: string) => {
@@ -437,6 +437,22 @@ export interface OptionContractRow {
   implied_volatility?: number | null;
   greeks?:             OptionGreeks | null;
   spread_pct?:         number | null;
+  /** volatility at the bid and at the ask */
+  iv_bid?:             number | null;
+  iv_ask?:             number | null;
+  /** why this quote cannot be used, or null */
+  problem?:            string | null;
+  spot?:               number | null;
+}
+
+type FourGreeks = Record<"delta" | "gamma" | "theta" | "vega", number>;
+/** A set of contracts, weighed by the engine; money after the cost of getting in. */
+export interface OptionPosition {
+  underlying: string; spot: number; first_expiry: string;
+  legs: { symbol: string; expiry: string; strike: number; right: "call" | "put"; quantity: number; bid: number; ask: number; iv: number; round_trip: number; points: number }[];
+  cash_now: number; value: number; round_trip: number; greeks: FourGreeks & { rho: number };
+  max_profit: number | null; max_loss: number | null; stress_loss: number | null; break_evens: number[]; note: string | null; warnings: string[];
+  chart: { spots: number[]; lines: { days: number; profit: number[] }[]; greeks: Record<keyof FourGreeks, (number | null)[]> };
 }
 
 export interface AlpacaAsset {
@@ -515,11 +531,12 @@ export interface OptionSuggestion {
   notes:           string[];
   budget_pct:      number;
   liquidity_ok:    boolean;
+  round_trip?:     number;
 }
 
 export interface OptionSuggestionRejected {
   strategy: string; signal_method: string; max_loss: number | null;
-  max_loss_pct_nav: number | null; reason: string;
+  max_loss_pct_nav: number | null; reason: string; expiration?: string;
 }
 
 export interface OptionSuggestionsResult {
@@ -676,7 +693,7 @@ export interface HedgeState {
   regime:           string;
   confidence:       number;
   greeks:           { delta: number; gamma: number; theta: number; vega: number };
-  positions:        { symbol: string; cls: string; qty: number; delta: number; gamma: number; theta: number; vega: number; iv?: number }[];
+  positions:        { symbol: string; underlying: string; cls: string; qty: number; delta: number | null; gamma: number | null; theta: number | null; vega: number | null; iv?: number; problem?: string | null }[];
   spot:             number | null;
   hedge_shares:     number;
   band_shares:      number;
@@ -716,6 +733,7 @@ export const optionsApi = {
     if (opts?.strategy) p.set("strategy", opts.strategy);
     return apiFetch<OptionSuggestionsResult>(`/options/suggestions?${p.toString()}`);
   },
+  position:    (legs: { symbol: string; quantity: number }[]) => apiFetch<OptionPosition>("/options/position", { method: "POST", body: JSON.stringify({ legs }) }),
   place:       (req: OptionPlaceRequest) =>
     apiFetch<OptionPlaceResult>("/options/place", { method: "POST", body: JSON.stringify(req) }),
   hedge:       {
@@ -781,7 +799,7 @@ export const agentApi = {
   runBacktest: (params: {
     start_date: string; end_date: string; initial_capital: number;
     use_graph: boolean; run_both: boolean;
-    rebal_freq: number; fee_pct: number; slip_pct: number;
+    rebal_freq: number; fee_pct: number | null; slip_pct: number | null;
     tickers?: string; trade_threshold?: number;
     benchmark?: string; rf_rate?: number; // NEW
   }) => apiFetch<{ status: string; run_id?: string }>("/backtest/run", { method: "POST", body: JSON.stringify(params) }),
@@ -962,24 +980,11 @@ export interface StrategyForecast {
   regime_transition_probs: Record<string, number>;
 }
 
-export interface StressTestResult {
-  nav_impact_pct: number;
-  drawdown_impact_pct: number;
-  positions_breaching_cap: string[];
-  halt_triggered: boolean;
-}
-
 export interface GraphRecommendation {
   type: string;
   priority: string;
   reason: string;
   suggestion: string;
-}
-
-export interface PortfolioRebalance {
-  current: Record<string, number>;
-  optimal: Record<string, number>;
-  trades_suggested: { ticker: string; action: string; target_weight: number; notional_usd: number }[];
 }
 
 export interface GraphEditResult {
@@ -1014,17 +1019,6 @@ export interface SignalExport {
   fill_price: number;
   fill_timestamp: string;
   slippage_bps: number;
-}
-
-export interface ParityStatus {
-  total_cycles: number;
-  discrepancies: number;
-  last_discrepancy: string | null;
-  tolerance: number;
-  cpp_version: string;
-  python_version: string;
-  status: string;
-  latest_discrepancies: unknown[];
 }
 
 export interface RegimeForecast {
@@ -1119,15 +1113,12 @@ export const researchApi = {
   regimeForecast:      (days = 90) => apiFetch<RegimeForecast>(`/agent/regime-forecast?days=${days}`),
   graphSensitivity:    (source: string, target: string, relType: string, weightDelta = 0.1) =>
     apiFetch<unknown>("/graph/sensitivity", { method: "POST", body: JSON.stringify({ source, target, rel_type: relType, weight_delta: weightDelta }) }),
-  stressTest:          (scenarios: { ticker: string; shock_pct: number }[]) =>
-    apiFetch<StressTestResult>("/risk/stress-test", { method: "POST", body: JSON.stringify({ scenarios }) }),
 
   // Prescriptive
   graphRecommendations: () => apiFetch<GraphRecommendation[]>("/graph/recommendations"),
   coverageGaps:        () => apiFetch<{ regime_gaps: unknown[]; asset_class_gaps: unknown[] }>("/graph/coverage-gaps"),
   strategyOptimize:    (name: string, params: Record<string, unknown>) =>
     apiFetch<unknown>(`/strategies/${encodeURIComponent(name)}/optimize`, { method: "POST", body: JSON.stringify({ params }) }),
-  portfolioRebalance:  () => apiFetch<PortfolioRebalance>("/portfolio/rebalance"),
   venuesOptimize:      () => apiFetch<{ venue_stats: unknown[]; recommendation: string }>("/venues/optimize"),
   graphEdit:           (operation: string, source?: string, target?: string, relType?: string, properties?: Record<string, unknown>) =>
     adminFetch<GraphEditResult>("/graph/edit", { method: "POST", body: JSON.stringify({ operation, source, target, rel_type: relType, properties: properties ?? {} }) }),
@@ -1169,7 +1160,6 @@ export const researchApi = {
   backtestByRegime:    (runId: string) => apiFetch<{ run_id: string; regime_breakdown: unknown[] }>(`/backtest/${runId}/by-regime`),
   backtestSaveTemplate:(name: string, params: Record<string, unknown>) =>
     apiFetch<{ id: number; name: string; status: string }>("/backtest/templates", { method: "POST", body: JSON.stringify({ name, params }) }),
-  parityStatus:        () => apiFetch<ParityStatus>("/parity/status"),
   reconciliationStatus:() => apiFetch<{ venues: string[]; positions_by_venue: Record<string, unknown[]>; total_open_positions: number; status: string }>("/reconciliation/status"),
   venuesStatus:        () => apiFetch<VenueStatus>("/venues/status"),
 };
@@ -1927,10 +1917,23 @@ export interface PositionExtremes {
   options: { symbol: string; underlying: string; expiry: string; sessions: number; strike: number; right: string; contracts: number; strike_in_sd: number | null }[];
 }
 
+/** Our own books, every holding and how much of each limit is used. null: not known. */
+export interface BookPosition {
+  symbol: string; underlying: string; kind: "equity" | "option" | "crypto" | "event"; name: string | null; sector: string | null; quantity: number; entry: number; price: number;
+  marked_at: string | null; opened_at: string | null; value: number; share: number | null; gain: number; moves_like: number | null;
+  greeks: { delta: number; gamma: number; theta: number; vega: number } | null; why: string | null; sessions: number | null;
+}
+export interface Book {
+  worth: number | null; cash: number; at: string; positions: BookPosition[]; limits: { id: "drawdown" | "day" | "var" | "gross"; used: number | null; limit: number }[];
+  largest_name: number; names: Record<string, number>; gross: number; net: number; var: number | null; var_method: string | null; confidence: number; extremes: PositionExtremes["underlyings"]; unknown: string[]; stopped: string | null;
+}
+
 export interface ExpiryReport {
   alerts: { symbol: string; underlying: string; sessions: number; contracts: number; spot: number | null; strike: number; day_loss_share: number | null }[];
   proposals: { underlying: string; expiry: string; reason: string; legs: { symbol: string; side: string; quantity: number }[] }[];
   awaiting: { symbol: string; underlying: string; possible_shares: number }[];
+  /** Short calls whose holder gains by taking the shares before a dividend. */
+  assignments: { symbol: string; underlying: string; contracts: number; unknown?: string; ex_date?: string; dividend?: number; announced?: boolean; owed?: number }[];
 }
 
 export interface HedgeLine {
@@ -1986,20 +1989,27 @@ interface AlarmMessage { kind: string; at: string; sent: boolean; error: string 
 interface AlarmBase { id: number; code: string; urgent: boolean; what: string; done: string | null; link: string; opened_at: string; closed_at: string | null }
 export interface AlarmRow extends AlarmBase { messages: number; last_message: AlarmMessage | null }
 
-export interface Asset {
+export type Figure = "price" | "day" | "month" | "quarter" | "year" | "volatility" | "drawdown" | "beta" | "from_high";
+export interface Asset extends Record<Figure, number | null> {
   symbol: string; name: string; class: "stock" | "fund" | "crypto"; exchange: string | null; currency: string; multiplier: number; sector: string | null;
   tradable: boolean | null; shortable: boolean | null; fractionable: boolean | null; calendar: "nyse" | "every_day"; dollar_volume: number | null;
-  first_price: string | null; source: string; updated_at: string; days: number; last: string | null; universes: string[];
+  first_price: string | null; source: string; updated_at: string; days: number; last: string | null; universes: string[]; venues: string[];
+  stats_day: string | null; stats_days: number | null; trend: number[] | null;
+  signal?: { score: number; win_prob: number | null; at: string; proven: boolean; sources?: number } | null;
   status: { view: string | null; optimise: string | null; trade: string | null };
 }
 export interface Universe { name: string; filter: Record<string, unknown> | null; agent: boolean; members: string[] }
+export interface AssetPage { assets: Asset[]; sectors: string[]; total: number; found: number; kinds: Partial<Record<Asset["class"], number>>; figures_day: string | null; broker_list: boolean }
+export interface LivePrice { price: number; at: string | null; bid: number | null; ask: number | null; source: string }
+export interface TradePlace { venue: string; name: string; venue_symbol: string; quoted_in: string; bid: number | null; ask: number | null; fee: number | null; average: number | null; cost: number | null; problem: string | null; connected: boolean }
+export interface Comparison { symbols: string[]; days: number; first: string; last: string; dates: string[]; growth: Record<string, number[]>; correlation: number[][] }
 
 export const assetsApi = {
-  find: (q: { q?: string; class?: string; sector?: string; universe?: string }) => {
-    const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]);
-    return apiFetch<{ assets: Asset[]; sectors: string[]; total: number; broker_list: boolean }>(`/assets?${p}`);
-  },
+  find: (q: string) => apiFetch<AssetPage>(`/assets?${q}`),
   one: (symbol: string) => apiFetch<Asset>(`/assets/${symbol.split("/").map(encodeURIComponent).join("/")}`),
+  live: (symbols: string[]) => apiFetch<{ prices: Record<string, LivePrice>; problem: string | null }>(`/assets/live?symbols=${encodeURIComponent(symbols.join(","))}`),
+  venues: (symbol: string, amount: number) => apiFetch<{ symbol: string; amount: number; places: TradePlace[] }>(`/assets/venues?symbol=${encodeURIComponent(symbol)}&amount=${amount}`),
+  compare: (symbols: string[], days = 365) => apiFetch<Comparison>(`/assets/compare?symbols=${encodeURIComponent(symbols.join(","))}&days=${days}`),
   universes: () => apiFetch<Universe[]>("/universes"),
   create: (name: string, filter?: Record<string, unknown>) => adminFetch<{ name: string }>("/universes", { method: "POST", body: JSON.stringify({ name, filter }) }),
   setMember: (universe: string, symbol: string, member: boolean) =>
@@ -2043,6 +2053,7 @@ export const tradingApi = {
   settings: () => apiFetch<OwnerSetting[]>("/trading/settings"),
   setSetting: (name: string, value: unknown, reason: string) =>
     adminFetch<{ name: string }>(`/trading/settings/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify({ value, reason }) }),
+  book: () => apiFetch<Book>("/trading/book"),
   extremes: () => apiFetch<PositionExtremes>("/trading/positions/extremes"),
   expiry: () => apiFetch<ExpiryReport>("/trading/expiry"),
   setAutonomy: (agent: string, level: number, max_auto_notional: number | null, enabled = true) =>

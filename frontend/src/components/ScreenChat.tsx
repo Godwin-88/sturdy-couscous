@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
-import { X, Brain, Send, Loader2, BookOpen, FileText, ChevronDown, Trash2, CheckCircle2, XCircle, ClipboardList, ShieldAlert, ExternalLink, Bot, ShieldCheck } from "lucide-react";
-import { chatApi, optionsApi, type ChatMessage, type ChatContext, type OrderDraft, type FeStep, type FeNews, type ChatSource } from "@/lib/api";
+import { X, Brain, Send, Loader2, BookOpen, FileText, ChevronDown, Trash2, CheckCircle2, XCircle, ShieldAlert, ExternalLink, Bot, ShieldCheck } from "lucide-react";
+import { fromAgent, positionUrl } from "@/components/options/query";
+import { chatApi, type ChatMessage, type ChatContext, type OrderDraft, type FeStep, type FeNews, type ChatSource } from "@/lib/api";
 import Markdown from "@/components/Markdown";
 import TraceGraph, { type TraceNode, type TraceEdge } from "@/components/TraceGraph";
 import { getScreenContext, screenContextLabel, setScreenContext } from "@/lib/screenContext";
@@ -92,7 +93,6 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
   const [showSources, setShowSources] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
-  const [proposals, setProposals] = useState<Record<number, { token?: string; risk?: string; done?: string; err?: string; busy?: boolean }>>({});
   const [showAgentActivity, setShowAgentActivity] = useState(false);
   const { messages: wsMessages } = useWebSocket<AgentEvent>(`${WS_BASE}/ws/events`);
   const invocations = useMemo(
@@ -133,75 +133,8 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
     }
   };
 
-  const makePlaceRequest = (d: OrderDraft) => {
-    const legs = (d.legs ?? []).slice(0, 4).filter((l) => l.symbol);
-    const primary = legs[0];
-    if (!primary?.symbol) return null;
-    const toIntent = (side?: string) =>
-      side === "sell" ? "sell_to_open" as const : "buy_to_open" as const;
-    return {
-      contract_symbol: primary.symbol!,
-      qty: primary.contracts ?? 1,
-      side: primary.side === "sell" ? "sell" as const : "buy" as const,
-      position_intent: toIntent(primary.side),
-      order_type: "limit" as const,
-      limit_price: null as number | null,
-      order_class: (legs.length > 1 ? "vertical" : "simple") as "vertical" | "simple",
-      label: d.strategy ?? "financial_engineer",
-      legs: legs.slice(1).map((l) => ({
-        symbol: l.symbol!,
-        side: (l.side === "sell" ? "sell" : "buy") as "buy" | "sell",
-        qty: l.contracts ?? 1,
-        position_intent: toIntent(l.side),
-      })),
-    };
-  };
-
-  const reviewInOptions = (d: OrderDraft) => {
-    const ct = d.contract_type === "put" || d.contract_type === "call" ? d.contract_type : undefined;
-    setScreenContext("options", {
-      underlying: d.underlying,
-      expiration: d.expiration ?? undefined,
-      contract_type: ct,
-      prefillDraft: d,
-    });
-    navigate("/invest/options");
-  };
-
-  const runProposal = async (msgIndex: number, d: OrderDraft) => {
-    const req = makePlaceRequest(d);
-    if (!req) { updateProposal(msgIndex, { err: "No contract leg available for this draft." }); return; }
-    setProposals((p) => ({ ...p, [msgIndex]: { ...(p[msgIndex] ?? {}), busy: true } }));
-    try {
-      const preview = await optionsApi.place({ ...req, preview: true });
-      const pv = preview as unknown as Record<string, unknown>;
-      const risk = "risk_preview" in pv
-        ? JSON.stringify(pv.risk_preview as Record<string, unknown>, null, 0)
-        : "";
-      updateProposal(msgIndex, { token: pv.proposal_token as string, risk });
-    } catch (e) {
-      updateProposal(msgIndex, { err: e instanceof Error ? e.message : String(e) });
-    }
-  };
-
-  const executeProposal = async (msgIndex: number, d: OrderDraft, token: string) => {
-    const req = makePlaceRequest(d);
-    if (!req) { updateProposal(msgIndex, { err: "No contract leg available" }); return; }
-    setProposals((p) => ({ ...p, [msgIndex]: { ...(p[msgIndex] ?? {}), busy: true } }));
-    try {
-      const res = await optionsApi.place({ ...req, proposal_token: token });
-      updateProposal(msgIndex, {
-        done: `Order ${res.status} · ${res.contract_symbol} · qty ${res.quantity} · ${res.alpaca_order_id ? `alpaca:${res.alpaca_order_id}` : `id:${res.order_id}`}`,
-        token: undefined,
-      });
-    } catch (e) {
-      updateProposal(msgIndex, { err: e instanceof Error ? e.message : String(e) });
-    }
-  };
-
-  const updateProposal = (msgIndex: number, patch: Record<string, string | undefined>) => {
-    setProposals((p) => ({ ...p, [msgIndex]: { ...(p[msgIndex] ?? {}), ...patch, busy: false } }));
-  };
+  // One place weighs and orders options: the workspace. The chat only fills it in.
+  const reviewInOptions = (d: OrderDraft) => navigate(positionUrl(fromAgent(d.legs ?? [])));
 
   const loadContext = useCallback(async (screenId: string) => {
     try {
@@ -448,7 +381,6 @@ args: ${JSON.stringify(st.args)}`,
                 )}
 
                 {m.role === "assistant" && m.order_drafts && m.order_drafts.length > 0 && m.order_drafts.map((d, di) => {
-                  const p = proposals[di] ?? {};
                   return (
                     <div key={di} className="text-left mt-2 rounded-lg border border-brand-800/70 bg-slate-900 overflow-hidden">
                       <div className="flex items-center gap-1.5 px-2 py-1.5 bg-brand-950/40 border-b border-brand-800/60">
@@ -481,32 +413,13 @@ args: ${JSON.stringify(st.args)}`,
                           {d.max_losspct_nav != null && <span>maxL%NAV <b className="text-red-300">{d.max_losspct_nav.toFixed(2)}%</b></span>}
                           {d.score != null && <span>score <b className="text-slate-100">{d.score}</b></span>}
                         </div>
-                        {p.risk && <div className="text-[9px] text-slate-500">{p.risk}</div>}
-                        {p.done && <div className="text-[10px] text-emerald-300">{p.done}</div>}
-                        {p.err && <div className="text-[10px] text-brand-300">{p.err}</div>}
                       </div>
                       <div className="flex gap-1.5 px-2 pb-2">
                         <button
                           onClick={() => reviewInOptions(d)}
                           className="flex items-center gap-1 px-2 py-1 rounded bg-slate-800 border border-slate-600 text-[10px] text-slate-200 hover:bg-slate-700">
-                          <ExternalLink size={10} /> Open in ticket
+                          <ExternalLink size={10} /> Review in Options
                         </button>
-                        {!p.token && !p.done && (
-                          <button
-                            onClick={() => runProposal(di, d)}
-                            disabled={p.busy}
-                            className="flex items-center gap-1 px-2 py-1 rounded bg-brand-600/30 border border-brand-500/40 text-[10px] text-brand-200 hover:bg-brand-600/50 disabled:opacity-50">
-                            {p.busy ? <Loader2 size={10} className="animate-spin" /> : <ClipboardList size={10} />} Propose
-                          </button>
-                        )}
-                        {p.token && (
-                          <button
-                            onClick={() => executeProposal(di, d, p.token!)}
-                            disabled={p.busy}
-                            className="flex items-center gap-1 px-2 py-1 rounded bg-red-600/30 border border-red-500/40 text-[10px] text-red-200 hover:bg-red-600/50 disabled:opacity-50">
-                            <ShieldAlert size={10} /> Execute on paper
-                          </button>
-                        )}
                       </div>
                     </div>
                   );

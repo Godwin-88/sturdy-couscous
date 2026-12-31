@@ -32,12 +32,6 @@ class BacktestConfig:
     score_clip: float = 1.0
     trade_threshold: float = float(os.getenv("BT_TRADE_THRESHOLD", "0.15"))
 
-    # Fees / slippage (env-overridable)
-    crypto_fee_pct: float = float(os.getenv("BACKTEST_CRYPTO_FEE_PCT", "0.0026"))
-    crypto_slip_pct: float = float(os.getenv("BACKTEST_CRYPTO_SLIP_PCT", "0.0010"))
-    equity_fee_pct: float = float(os.getenv("BACKTEST_EQUITY_FEE_PCT", "0.0010"))
-    equity_slip_pct: float = float(os.getenv("BACKTEST_EQUITY_SLIP_PCT", "0.0005"))
-
     # Price data
     interval: Literal["1d", "1h"] = "1d"
 

@@ -29,7 +29,7 @@ from . import prices, register
 from ._compat import agent_module
 from .quant import gateway
 
-RULES = 3  # version of the gate's rules, stored in every request
+RULES = 4  # version of the gate's rules, stored in every request
 WINDOW = 500
 MAX_STALE = 3
 VOLUME_DAYS = 20
@@ -197,6 +197,17 @@ def daily_vol(symbol: str, now: float, asset_class: str = "equity") -> Optional[
         return None
     sd = float(f["Close"].pct_change().dropna().iloc[-60:].std())
     return sd if math.isfinite(sd) and sd > 0 else None
+
+
+def trading(symbol: str) -> Tuple[Optional[float], Optional[float]]:
+    """(daily volatility, mean daily volume) from the bars already loaded; None where they are not."""
+    from . import costs
+
+    ends = [k[1] for k in _bars if k[0] == symbol]
+    if not ends:
+        return None, None
+    f = _bars[(symbol, max(ends))]
+    return costs.inputs(f["Close"], f["Volume"] if "Volume" in f else None)
 
 
 def _open_interest(symbol: str, now: float, fetch: bool = True) -> Optional[float]:

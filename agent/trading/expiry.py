@@ -20,13 +20,14 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from loguru import logger
 
-from . import gate, market
-from .quant import bsm_greeks
+from . import gate, market, pricing_context
+from .quant import options
 
 WEEK = 5
 PROPOSE_FROM = time(15, 0)
 EXPIRY_DAY_BAND = 0.02
 AWAIT_SESSIONS = 2
+ASSIGN_DAYS = 7
 
 
 def day_loss_ratio(spot: float, strike: float, right: str, price: float, daily_vol: float, sessions: int,
@@ -34,8 +35,28 @@ def day_loss_ratio(spot: float, strike: float, right: str, price: float, daily_v
     """Loss of a hedged short option on a one-standard-deviation day / premium left."""
     if not (price > 0 and spot > 0 and daily_vol > 0 and sessions > 0):
         return None
-    g = bsm_greeks(spot, strike, sessions / 252, daily_vol * 252**0.5, rate, 0.0, right)["gamma"]
-    return 0.5 * g * (spot * daily_vol) ** 2 / price
+    g = options.greeks([options.Contract(spot, strike, sessions / 252, rate, right, daily_vol * 252**0.5)])[0]
+    return 0.5 * g["gamma"] * (spot * daily_vol) ** 2 / price if g else None
+
+
+def assignments(conn, now: float, quotes: Mapping[str, Any], held) -> List[dict]:
+    """Short calls whose holder gains by exercising before a dividend in the next ASSIGN_DAYS days (plan HR6).
+    The seller then owes the shares and pays the dividend."""
+    out = []
+    for h in held:
+        i, o = h.instrument, h.instrument.option
+        s = quotes.get(o.underlying)
+        if h.quantity >= 0 or o.right != "call" or s is None or s.mid <= 0:
+            continue
+        try:
+            d = pricing_context.assignment(i.symbol, s.mid, now)
+        except Exception as exc:
+            out.append({"symbol": i.symbol, "underlying": o.underlying, "contracts": h.quantity, "unknown": str(exc) or type(exc).__name__})
+            continue
+        if d and (d.ex_date - market.today(now)).days <= ASSIGN_DAYS:
+            out.append({"symbol": i.symbol, "underlying": o.underlying, "contracts": h.quantity, "ex_date": d.ex_date.isoformat(),
+                        "dividend": d.cash, "announced": d.announced, "owed": d.cash * 100 * abs(h.quantity), "spot": s.mid, "strike": o.strike})
+    return out
 
 
 def possible_shares(option, quantity: float) -> float:
@@ -58,17 +79,19 @@ def report(conn, now: Optional[float] = None, quotes: Optional[Mapping[str, Any]
     held = [h for h in gate.snapshot(conn, now).holdings if h.instrument.option and h.quantity]
     due = [(h, market.sessions_until(h.instrument.option.expiry, now)) for h in held]
     today = market.today(now)
-    out: Dict[str, List[dict]] = {"alerts": [], "proposals": [], "awaiting": []}
+    out: Dict[str, List[dict]] = {"alerts": [], "proposals": [], "awaiting": [], "assignments": []}
     for h, _ in due:
         o = h.instrument.option
         if o.expiry < today:
             out["awaiting"].append({"symbol": h.instrument.symbol, "underlying": o.underlying,
                                     "possible_shares": possible_shares(o, h.quantity)})
     near = [(h, n) for h, n in due if h.quantity < 0 and h.instrument.option.expiry >= today and n <= WEEK]
-    if not near:
+    calls = [h for h, _ in due if h.quantity < 0 and h.instrument.option.right == "call" and h.instrument.option.expiry > today]
+    if not near and not calls:
         return out
     if quotes is None:
-        quotes = quotes_for([h.instrument for h, _ in near])
+        quotes = quotes_for([h.instrument for h in [*(h for h, _ in near), *calls]])
+    out["assignments"] = assignments(conn, now, quotes, calls)
     limits = gate.controls.load_limits(conn)
     clock = datetime.fromtimestamp(now, tz=timezone.utc).astimezone(market._sessions().NEW_YORK).time()
     for h, n in near:

@@ -142,39 +142,8 @@ class HedgeAgent:
             try:
                 snap = options_provider.get_snapshot(symbol)
                 g = (snap or {}).get("greeks") or {}
-                greeks_source = "snapshot"
-                # Near-expiry / stale-quote contracts sometimes return None
-                # greeks from the broker — fill with local Black-Scholes so the
-                # portfolio hedge state is real (not zeroed) for the book.
-                def _zeroed(gg: dict) -> bool:
-                    return all(
-                        gg.get(k) is None or float(gg.get(k) or 0) == 0.0
-                        for k in ("delta", "gamma", "theta", "vega")
-                    )
-                if not g or _zeroed(g):
-                    try:
-                        try:
-                            from agent.option_utils import parse_contract_symbol
-                        except ImportError:  # the agent container has no package named `agent`
-                            from option_utils import parse_contract_symbol  # type: ignore
-                        root, expiry, right, strike = parse_contract_symbol(symbol)
-                        spot = await self.spot(root)
-                        if spot and spot > 0 and strike and strike > 0:
-                            dte = max(0, (expiry - datetime.utcnow().date()).days) if hasattr(expiry, "strftime") else 0
-                            T = dte / 365.0 if dte else 1.0 / 365.0
-                            try:
-                                from agent.risk_book import black_scholes_greeks
-                            except ImportError:  # the agent container has no package named `agent`
-                                from risk_book import black_scholes_greeks  # type: ignore
-                            iv = (snap or {}).get("implied_volatility") or 0.40
-                            bs = black_scholes_greeks(spot, float(strike), T, float(iv), right=str(right or "C"))
-                            if not g:
-                                g = bs
-                            else:
-                                g = {**bs, **{k: g.get(k) for k in bs if g.get(k) is not None}}
-                            greeks_source = "bs_local"
-                    except Exception as e:
-                        logger.debug(f"hedge_agent: BS fill failed for {symbol}: {e}")
+                if g.get("delta") is None:     # the hedge is unknown: no hedge order in this name
+                    raise LookupError((snap or {}).get("problem") or "no quote")
                 contracts = abs(qty)
                 unit = g.get("delta")
                 d = float(g.get("delta") or 0.0) * MULT * contracts
@@ -190,12 +159,11 @@ class HedgeAgent:
                                "unit_delta": float(unit) if unit is not None else None,
                                "delta": round(d, 2), "gamma": round(gm, 4),
                                "theta": round(th, 2), "vega": round(v, 2),
-                               "iv": g.get("implied_volatility"),
-                               "greeks_source": greeks_source})
+                               "iv": snap.get("implied_volatility"), "problem": snap.get("problem")})
             except Exception as e:
                 logger.warning(f"hedge_agent: snapshot failed for {symbol}: {e}")
                 detail.append({"symbol": symbol, "cls": "option", "qty": qty, "underlying": _root(symbol),
-                               "unit_delta": None, "delta": None, "gamma": None, "theta": None, "vega": None})
+                               "unit_delta": None, "delta": None, "gamma": None, "theta": None, "vega": None, "problem": str(e)})
         for k in agg:
             agg[k] = round(agg[k], 4)
         return {"greeks": agg, "positions": detail}

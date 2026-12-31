@@ -43,6 +43,16 @@ def _quant():
     return quant
 
 
+def _costs():
+    try:
+        from agent.trading import costs
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        from trading import costs
+    return costs
+
+
 def _agency_config():
     try:
         from agent.agency import config
@@ -251,9 +261,9 @@ class RiskAgent:
         cost = None
         if vol and nav > 0 and price > 0:
             short = signal.get("direction") == "sell"
-            cost = q.gateway.transaction_cost(
-                price, nav * position_cap / price, side="sell" if short else "buy",
-                adv=self._adv(signal.get("ticker")), daily_vol=vol, holding_days=horizon,
+            cost = _costs().trade(
+                signal.get("ticker"), price, nav * position_cap / price, "sell" if short else "buy",
+                adv=self._adv(signal.get("ticker")), vol=vol, holding_days=horizon,
                 opens_short=signal.get("opens_short", short))
         rw = signal.get("risk_weight")
         edge = q.alpha.edge(ev.get("n", 0.0), ev.get("z_bar", 0.0), vol * horizon ** 0.5 if vol else None,

@@ -181,13 +181,16 @@ export default function Workspace() {
   const full = !!w && !!cat && w.panels.length >= cat.max_panels;
   const add = (p: Panel) => { if (w && !full) { store.update(w.id, x => ({ ...x, panels: [...x.panels, p] })); setPicking(false); } };
 
-  // Another page asked for a chart: /workspace?add=AAPL
+  // Another page asked for a chart: /workspace?add=AAPL, or AAPL,MSFT
   const asked = params.get("add");
   const [askedFull, setAskedFull] = useState<string | null>(null);
   useEffect(() => {
     if (!asked || !w || !cat) return;
     if (full) setAskedFull(asked);
-    else add(newPanel(cat.types.find(t => t.id === "candles")!, w.context, [asked.toUpperCase()]));
+    else {
+      const names = asked.toUpperCase().split(",").map(s => s.trim().replace("/", "-")).filter(Boolean).slice(0, 6);   // several names: one chart that compares them
+      add(newPanel(cat.types.find(t => t.id === (names.length > 1 ? "compare" : "candles"))!, w.context, names));
+    }
     setParams({}, { replace: true });
   }, [asked, w?.id, !!cat]);   // eslint-disable-line react-hooks/exhaustive-deps
 

@@ -9,7 +9,7 @@ import json
 import math
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -17,7 +17,7 @@ from loguru import logger
 from pydantic import BaseModel, Field, field_validator
 
 import chart_feeds as feeds
-from agent.trading import quant
+from agent.trading import pricing_context, quant
 from agent.trading.db import connect
 from chart_feeds import DAYS, EVERY, FINE, RANGES, SPOKEN, NoData, Yahoo, cached, iso, many, when
 from common import chart_shapes as cs
@@ -140,9 +140,12 @@ def option_chain(symbol: str, expiries: int) -> Dict[str, Any]:
     got = cached(f"o:{symbol}:{expiries}", 300, load)
     last = Yahoo.bars(symbol, "5D", "15m")[0][-1]
     spot, out = last["c"], []
-    rate = feeds.treasury()[-1]["y"]["3M"] / 100
     for (day, dte), chain in got:
         years = (datetime.fromisoformat(day + "T21:00:00+00:00") - when(last["t"])).total_seconds() / (365 * 86400)
+        try:
+            rate = pricing_context.rate(date.fromisoformat(day), time.time())
+        except LookupError:
+            raise NoData("The Treasury's interest rates are not known, so no volatility can be worked out.")
         mids = []
         for frame in (chain.calls, chain.puts):
             side = {}

@@ -10,10 +10,13 @@ Endpoints:
   GET  /options/strikes?underlying=SPY&expiration=...&contract_type=call
   GET  /options/chain?underlying=SPY&expiration=...&contract_type=...
   GET  /options/snapshot?contract=SPY...
+  POST /options/position  (cost, profit and loss of a set of contracts; orders nothing)
   POST /options/place     (manual option order; human-in-the-loop)
 """
 import json
+import math
 import os
+import time
 import uuid
 from datetime import datetime, timedelta
 
@@ -21,7 +24,14 @@ from common.db import reports
 import psycopg2.extras
 from fastapi import APIRouter, HTTPException
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+try:
+    from agent.trading import option_view, pricing_context
+except ModuleNotFoundError as e:
+    if e.name not in ("agent", "agent.trading"):
+        raise
+    from trading import option_view, pricing_context
 
 try:
     from agent.option_utils import parse_contract_symbol
@@ -149,6 +159,29 @@ def get_chain(underlying: str, expiration: str | None = None,
     return {"underlying": underlying.upper(), "rows": rows}
 
 
+class Leg(BaseModel):
+    symbol: str = Field(max_length=32)
+    quantity: int = Field(ge=-1000, le=1000)     # below 0: sold
+
+
+class Position(BaseModel):
+    legs: list[Leg] = Field(min_length=1, max_length=4)
+
+
+@router.post("/position")
+def weigh_position(req: Position):
+    """What a set of contracts costs now, can win and can lose, with its profit by price and day. Orders nothing."""
+    _require_alpaca()
+    legs = [{"symbol": l.symbol.upper(), "quantity": l.quantity} for l in req.legs]
+    rows: dict[str, dict] = {}
+    try:
+        for root, expiry in {(o.underlying, o.expiry.isoformat()) for l in legs if (o := pricing_context.parse(l["symbol"]))}:
+            rows.update({r["symbol"]: r for r in options_provider.get_chain(root, expiry)})
+        return option_view.position(legs, rows, time.time())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
 @router.get("/snapshot")
 def get_snapshot(contract: str):
     _require_alpaca()
@@ -168,8 +201,8 @@ def get_suggestions(underlying: str, expiration: str | None = None,
 
     `lens` selects the ranking lens: "average" (lambda=2.25, max-loss cap 10% NAV)
     or "defensive" (lambda=3.5, max-loss cap 5% NAV) — a loss-averse ranking that
-    never surfaces a trade that breaches your loss budget. `nav` is account equity
-    (defaults to INITIAL_CAPITAL_USD). Suggestions are ranked by the loss-aversion
+    never surfaces a trade that breaches your loss budget. `nav` defaults to the net
+    worth of the book. Suggestions are ranked by the loss-aversion
     score and every card cites its graph trail (DERIVED_FROM concepts).
     `strategy` (optional) narrows the response to a single strategy name; the
     dashboard's regime card uses this to filter SPY suggestions per click.
@@ -250,6 +283,17 @@ async def post_hedge_rebalance(underlying: str = "SPY", confirm: bool = False):
     except Exception as e:
         logger.warning(f"hedge rebalance failed: {e}")
         raise HTTPException(status_code=502, detail=f"hedge rebalance failed: {e}")
+def _sets(qty: int, legs: list[dict] | None) -> tuple[int, list[dict] | None]:
+    """(number of sets, legs with their smallest ratio): two spreads may come as 2 × (1, 1) or as legs of 2."""
+    if not legs:
+        return qty, legs
+    n = [int(l.get("qty", 1)) for l in legs]
+    if min(n) < 1:
+        raise HTTPException(400, "each leg needs at least one contract")
+    g = math.gcd(*n)
+    return (g if g > 1 else qty), [{**l, "qty": x // g} for l, x in zip(legs, n)]
+
+
 async def _worst_case(symbol: str, req, mids: dict[str, float]) -> dict:
     """Largest loss of the order at expiry from its payoff. An unlimited loss is said to be
     so and shown at a doubled price; a price that is missing gives no figure."""
@@ -266,7 +310,7 @@ async def _worst_case(symbol: str, req, mids: dict[str, float]) -> dict:
         roots.add(root)
         expiries.add(str(expiry)[:10])
         built.append({"strike": strike, "contract_type": "call" if str(right).upper().startswith("C") else "put",
-                      "side": str(l.get("side", "buy")).lower(), "contracts": int(l.get("qty") or req.qty),
+                      "side": str(l.get("side", "buy")).lower(), "contracts": int(l["qty"]) * (req.qty if req.legs else 1),
                       "mid": mids[sym]})
     if len(roots) != 1 or len(expiries) != 1:
         return {"note": "legs with different expiries or underlyings: worst case unknown"}
@@ -286,11 +330,8 @@ async def _worst_case(symbol: str, req, mids: dict[str, float]) -> dict:
 async def place_option_order(req: "PlaceOptionOrderRequest"):
     """Place a manual option order on the Alpaca paper account and record an audit row.
 
-    For 1:1-ratio multi-leg orders (verticals, even-ratio spreads), if the
-    caller supplies ``qty > 1`` and any leg has ``qty > 1`` with a non-
-    relatively-prime ratio, Alpaca rejects it. To make sizing user-friendly,
-    we expand a single MLEG with N legs each at qty=k into k identical
-    MLEG orders of qty=1, then aggregate the audit rows.
+    A spread is one package, whatever its size: `qty` sets, each leg with its ratio, one
+    risk decision and one order at the broker.
 
     Position-intent auto-correction: Alpaca rejects a request when its inferred
     intent (computed from existing positions on the contract) does not match
@@ -300,6 +341,7 @@ async def place_option_order(req: "PlaceOptionOrderRequest"):
     """
     _require_alpaca()
     symbol = req.contract_symbol.upper()
+    req.qty, req.legs = _sets(req.qty, req.legs)
 
     # ── Human-in-the-loop gate + two-phase commit ──────────────────────────
     # HITL_REQUIRED=1 (hardened): direct placements without a proposal token
@@ -350,7 +392,7 @@ async def place_option_order(req: "PlaceOptionOrderRequest"):
             if req.legs:
                 for l in req.legs:
                     mid = mids.get(str(l.get("symbol", "")).upper(), 0.0)
-                    notional = mid * 100 * int(l.get("qty") or req.qty)
+                    notional = mid * 100 * int(l["qty"]) * req.qty
                     if str(l.get("side", "buy")).lower() == "buy":
                         net -= notional
                     else:
@@ -379,6 +421,7 @@ async def place_option_order(req: "PlaceOptionOrderRequest"):
             "proposal_token": token,
             "order": proposal,
             "risk_preview": risk,
+            "mode": os.getenv("TRADING_MODE", "paper"),
             "note": "Preview only — echo proposal_token back to confirm (one-time use, 10 min TTL).",
             "expires_at": proposal["expires_at"],
         }
@@ -448,110 +491,41 @@ async def place_option_order(req: "PlaceOptionOrderRequest"):
     # Apply any per-leg rewrites
     legs = req.legs or []
     if intent_rewrites:
-        rewrites_by_symbol = {sym: new_intent for sym, new_intent in intent_rewrites[1:]}
+        rewrites_by_symbol = dict(intent_rewrites)
         legs = [{**l, "position_intent": rewrites_by_symbol.get(
                     l.get("symbol", "").upper(),
                     l.get("position_intent", "buy_to_open"))}
                 for l in legs]
 
-    # Alpaca rejects single-leg ("simple") market orders outside market
-    # hours, even on the paper account. Multi-leg baskets (MLEG) are
-    # accepted any time. To make the UI's "place order" button work
-    # 24/7, auto-wrap any simple market order as a 1-leg MLEG before
-    # forwarding. Limit orders are unaffected.
-    auto_wrapped = False
-    if req.order_class == "simple" and req.order_type == "market":
-        req.order_class = "mleg"
-        if not legs:
-            legs = [{"symbol": symbol, "side": req.side, "qty": req.qty,
-                     "position_intent": req_position_intent}]
-            auto_wrapped = True
-    intent_rewrites_list = intent_rewrites if intent_rewrites else []
-
-    # Determine if expansion is needed: 1:1 ratio, but caller wants qty>1.
-    needs_expansion = (
-        req.order_class in ("vertical", "mleg")
-        and req.legs
-        and len(req.legs) >= 2
-        and all(int(l.get("qty", 1) or 1) == int(req.legs[0].get("qty", 1) or 1) for l in req.legs)
-        and int(req.legs[0].get("qty", 1) or 1) > 1
+    result = await alpaca.place_option_order(
+        contract_symbol=symbol,
+        qty=req.qty,
+        side=req.side,
+        position_intent=req_position_intent,
+        order_type=req.order_type,
+        limit_price=req.limit_price,
+        order_class=req.order_class,
+        legs=legs or None,
     )
-
-    if needs_expansion:
-        spread_count = int(req.legs[0].get("qty", 1) or 1)
-        first_result = None
-        first_raw = None
-        for i in range(spread_count):
-            res = await alpaca.place_option_order(
-                contract_symbol=symbol,
-                qty=1,
-                side=req.side,
-                position_intent=req_position_intent,
-                order_type=req.order_type,
-                limit_price=req.limit_price,
-                order_class="mleg",  # Alpaca normalises vertical -> mleg
-                legs=[{**l, "qty": 1, "position_intent": l.get("position_intent", req_position_intent)} for l in legs],
-            )
-            if res.status == "error":
-                raise HTTPException(
-                    status_code=getattr(res, "http_status", 502) or 502,
-                    detail=f"fill {i+1}/{spread_count} failed: {res.raw.get('error', 'option order failed')}",
-                )
-            first_result = res
-            first_raw = {
-                "spread_index": i + 1,
-                "spread_count": spread_count,
-                "alpaca_order_id": str(res.order_id),
-                "status": res.status,
-                "filled_avg_price": res.filled_avg_price,
-            }
-        # Synthesize a single response so the caller (and audit) get a
-        # coherent "N spreads placed" record.
-        result = first_result
-        result_raw = {
-            "contract_symbol": symbol,
-            "underlying_symbol": root,
-            "legs": legs,
-            "expiration_date": str(expiry),
-            "contract_type": "call" if right == "C" else "put",
-            "strike_price": strike,
-            "position_intent": req_position_intent,
-            "intent_rewrites": intent_rewrites,
-            "spread_count": spread_count,
-            "spreads": [first_raw],  # last fill, plus all logged to audit
-            "status": result.status,
-            "filled_avg_price": result.filled_avg_price,
-        }
-    else:
-        result = await alpaca.place_option_order(
-            contract_symbol=symbol,
-            qty=req.qty,
-            side=req.side,
-            position_intent=req_position_intent,
-            order_type=req.order_type,
-            limit_price=req.limit_price,
-            order_class=req.order_class,
-            legs=legs or None,
-        )
-        if result.status == "error":
-            code = getattr(result, "http_status", 502) or 502
-            if not isinstance(code, int) or code < 400 or code > 599:
-                code = 502
-            raise HTTPException(status_code=code, detail=str(result.raw.get("error", "option order failed")))
-        result_raw = {
-            "contract_symbol": symbol,
-            "underlying_symbol": root,
-            "legs": legs or [{"symbol": symbol, "side": req.side,
-                              "position_intent": req_position_intent, "qty": req.qty}],
-            "expiration_date": str(expiry),
-            "contract_type": "call" if right == "C" else "put",
-            "strike_price": strike,
-            "position_intent": req_position_intent,
-            "intent_rewrites": intent_rewrites,
-            "alpaca_order_id": str(result.order_id) if result.order_id else "",
-            "status": result.status,
-            "filled_avg_price": result.filled_avg_price,
-        }
+    if result.status == "error":
+        code = getattr(result, "http_status", 502) or 502
+        if not isinstance(code, int) or code < 400 or code > 599:
+            code = 502
+        raise HTTPException(status_code=code, detail=str(result.raw.get("error", "option order failed")))
+    result_raw = {
+        "contract_symbol": symbol,
+        "underlying_symbol": root,
+        "legs": legs or [{"symbol": symbol, "side": req.side,
+                          "position_intent": req_position_intent, "qty": req.qty}],
+        "expiration_date": str(expiry),
+        "contract_type": "call" if right == "C" else "put",
+        "strike_price": strike,
+        "position_intent": req_position_intent,
+        "intent_rewrites": intent_rewrites,
+        "alpaca_order_id": str(result.order_id) if result.order_id else "",
+        "status": result.status,
+        "filled_avg_price": result.filled_avg_price,
+    }
 
     now = datetime.utcnow()
     order_id = str(uuid.uuid4())

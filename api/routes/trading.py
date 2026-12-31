@@ -132,6 +132,17 @@ def put_setting(name: str, req: SettingReq, x_admin_key: Optional[str] = Header(
     return {"name": name, "value": req.value, "changed_by": who}
 
 
+@router.get("/book")
+def book():
+    """Every holding, what it moves like, and how much of each loss limit is used, from our own books."""
+    from agent.trading import book_view
+
+    try:
+        return book_view.view()
+    except LookupError as exc:
+        raise HTTPException(503, str(exc))
+
+
 @router.get("/positions/extremes")
 def position_extremes():
     """Per underlying: shares held after a very large rise or fall, the loss at expiry at

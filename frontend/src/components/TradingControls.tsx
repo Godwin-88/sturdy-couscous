@@ -13,6 +13,8 @@ import {
   tradingAdminKey, tradingApi,
   type AgentAutonomy, type CalibrationReport, type ExpiryReport, type OwnerSetting, type PositionExtremes, type DecisionReplay, type PromotionDecision, type StrategySummary, type TradingControlsState, type TradingOrder, type TradingOrderHistory,
 } from "@/lib/api";
+import { AdminKeyBox } from "@/components/AdminKeyBox";
+import { Orders } from "@/components/orders/OrdersPage";
 import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
 import { sectionUrl } from "@/lib/nav";
 
@@ -45,11 +47,10 @@ export default function TradingControls() {
   return (
     <div className="h-full flex flex-col" data-testid="trading-controls">
       <div className="flex-1 min-h-0">
-        {sub === "approvals" && <Split open={!!entity}
-          list={<OrderList load={tradingApi.approvals} empty="No orders are waiting for approval." onOpen={open} openId={entity} />}
-          detail={entity && <OrderDetail key={entity} coid={entity} base="approvals" />} />}
-        {sub === "orders" && <Split open={!!entity} list={<OrderAudit onOpen={open} openId={entity} />}
-          detail={entity && <OrderDetail key={entity} coid={entity} base="orders" />} />}
+        {sub === "approvals" && <Orders key="approvals" id={entity} open={id => go("approvals", id)} base={["controls", "approvals"]} load={tradingApi.approvals} none="No order waits for you."
+          bar={<h1 className="mb-3 text-xl font-semibold text-slate-100">Approvals</h1>} />}
+        {sub === "orders" && <Orders key="orders" id={entity} open={id => go("orders", id)} base={["controls", "orders"]} load={() => tradingApi.orders(undefined, 300)} none="No order was checked yet."
+          bar={<><h1 className="text-xl font-semibold text-slate-100">Order checks</h1><p className="mb-3 mt-1 text-sm text-slate-300">What the risk check said about every order, with its figures. Each decision can be worked out again at any time.</p></>} />}
         {sub === "strategies" && <Split open={!!entity} list={<Strategies onOpen={open} openId={entity} />}
           detail={entity && <StrategyDetail key={entity} name={entity} />} />}
         {sub === "agents" && <Split open={!!entity} list={<Agents onOpen={open} openId={entity} />}
@@ -95,28 +96,6 @@ function NarrowList({ rows, openId, onOpen }: { rows: { id: string; title: strin
 
 // ── Shared bits ──────────────────────────────────────────────────────────────
 
-export function AdminKeyBox() {
-  const [key, setKey] = useState(tradingAdminKey.get());
-  const [editing, setEditing] = useState(false);
-  return (
-    <div className="ml-auto flex items-center gap-2 text-[11px] font-mono">
-      <KeyRound size={12} className={key ? "text-emerald-400" : "text-slate-500"} />
-      {editing ? (
-        <>
-          <input type="password" autoFocus value={key} onChange={e => setKey(e.target.value)} placeholder="admin key"
-            aria-label="Admin key"
-            className="w-40 px-2 py-1 rounded bg-slate-800 border border-slate-700 text-slate-200" />
-          <button className="px-2 py-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800"
-            onClick={() => { tradingAdminKey.set(key); setEditing(false); }}>Save</button>
-        </>
-      ) : (
-        <button className="text-slate-400 hover:text-slate-200" onClick={() => setEditing(true)}>
-          {key ? "admin key set (this session)" : "set admin key to make changes"}
-        </button>
-      )}
-    </div>
-  );
-}
 
 function Card({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
   return (
@@ -229,194 +208,11 @@ function Overview({ onOpen }: { onOpen: (sub: Sub) => void }) {
 // ── Order lists ──────────────────────────────────────────────────────────────
 
 // The OMS states (agent/trading/oms.py TRANSITIONS / TERMINAL).
-const STATES = ["", "proposed", "advisory", "pending_approval", "accepted", "submitted", "partially_filled", "filled",
-  "unknown", "risk_rejected", "declined", "expired", "cancelled", "broker_rejected", "submit_failed"];
 
-function OrderAudit({ onOpen, openId }: { onOpen: (coid: string) => void; openId?: string }) {
-  const [state, setState] = useState("");
-  return (
-    <div className="space-y-3">
-      <label className="flex items-center gap-2 text-xs font-mono text-slate-400">
-        State
-        <select value={state} onChange={e => setState(e.target.value)}
-          className="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-slate-200">
-          {STATES.map(s => <option key={s} value={s}>{s || "all"}</option>)}
-        </select>
-      </label>
-      <OrderList key={state} load={() => tradingApi.orders(state || undefined)} empty="No orders." onOpen={onOpen} openId={openId} />
-    </div>
-  );
-}
 
-function OrderList({ load, empty, onOpen, openId }: { load: () => Promise<TradingOrder[]>; empty: string; onOpen: (coid: string) => void; openId?: string }) {
-  const { data, error, loading } = useLoad<TradingOrder[]>(load, []);
-  if (loading) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
-  if (error) return <ErrorLine error={error} />;
-  if (!data?.length) return <div className="text-xs text-slate-500 font-mono">{empty}</div>;
-  if (openId) return <NarrowList openId={openId} onOpen={onOpen} rows={data.map(o => ({
-    id: o.client_order_id, title: `${o.side} ${fmtNum(o.quantity)} ${o.symbol}`, meta: <><StateBadge state={o.state} />{fmtTime(o.created_at)}</> }))} />;
-  return (
-    <table className="w-full text-xs font-mono">
-      <thead className="text-slate-500 text-left">
-        <tr><th className="py-1">Order</th><th>Agent</th><th>Symbol</th><th>Side</th><th className="text-right">Qty</th><th>State</th><th>Created</th><th /></tr>
-      </thead>
-      <tbody className="divide-y divide-slate-800">
-        {data.map(o => (
-          <tr key={o.client_order_id} onClick={() => onOpen(o.client_order_id)} tabIndex={0}
-            onKeyDown={e => { if (e.key === "Enter") onOpen(o.client_order_id); }}
-            className="cursor-pointer hover:bg-slate-800/60 text-slate-300">
-            <td className="py-1.5 text-slate-400">{o.client_order_id}</td>
-            <td>{o.agent_name}</td><td>{o.symbol}</td><td>{o.side}</td>
-            <td className="text-right">{fmtNum(o.quantity)}</td>
-            <td><StateBadge state={o.state} /></td>
-            <td className="text-slate-500">{fmtTime(o.created_at)}</td>
-            <td><ChevronRight size={12} className="text-slate-600" /></td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
 
 // ── One order ───────────────────────────────────────────────────────────────
 
-function OrderDetail({ coid, base }: { coid: string; base: "approvals" | "orders" }) {
-  const { data, error, loading, reload } = useLoad<TradingOrderHistory>(() => tradingApi.order(coid), [coid]);
-  const o = data?.order;
-  useCrumbLabel(sectionUrl("controls", base, coid), o ? `${o.side} ${fmtNum(o.quantity)} ${o.symbol}` : null);
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [replays, setReplays] = useState<Record<number, DecisionReplay | string>>({});
-
-  const act = async (fn: typeof tradingApi.approve) => {
-    setBusy(true); setErr(null);
-    try { await fn(coid, note || undefined); reload(); } catch (e) { setErr(String((e as Error).message)); } finally { setBusy(false); }
-  };
-  const replay = (id: number) =>
-    tradingApi.replay(id).then(r => setReplays(p => ({ ...p, [id]: r })))
-      .catch(e => setReplays(p => ({ ...p, [id]: String(e.message ?? e) })));
-
-  if (loading) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
-  if (error || !data || !o) return <ErrorLine error={error ?? "order not found"} />;
-
-  return (
-    <div className="space-y-4" data-testid="order-detail">
-      <Card title="Order">
-        <dl className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-mono">
-          {([
-            ["Client order id", o.client_order_id], ["State", <StateBadge key="s" state={o.state} />],
-            ["Agent", o.agent_name], ["Cycle", o.cycle_id ?? "—"],
-            ["Instrument", `${o.symbol} (${o.asset_class})`], ["Side / qty", `${o.side} ${fmtNum(o.quantity)}`],
-            ["Type", o.order_type + (o.limit_price ? ` @ ${fmtNum(o.limit_price)}` : "")], ["Venue / mode", `${o.venue} / ${o.mode}`],
-            ["Filled", `${fmtNum(o.filled_qty)} @ ${fmtNum(o.avg_fill_price)}`], ["Fees", fmtNum(o.fees)],
-            ["Broker id", o.broker_order_id ?? "—"], ["Reason", o.reason ?? "—"],
-          ] as [string, ReactNode][]).map(([k, v]) => (
-            <div key={k}><dt className="text-slate-500">{k}</dt><dd className="text-slate-200 break-all">{v}</dd></div>
-          ))}
-        </dl>
-        {o.state === "pending_approval" && (
-          <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
-            <input value={note} onChange={e => setNote(e.target.value)} placeholder="note (optional)" aria-label="Approval note"
-              className="flex-1 px-2 py-1.5 rounded bg-slate-800 border border-slate-700 text-xs text-slate-200 font-mono" />
-            <button disabled={busy} onClick={() => act(tradingApi.approve)}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-mono border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-40">
-              <CheckCircle2 size={12} /> Approve (re-runs the gate)
-            </button>
-            <button disabled={busy} onClick={() => act(tradingApi.decline)}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-mono border border-red-500/40 text-red-300 hover:bg-red-500/10 disabled:opacity-40">
-              <XCircle size={12} /> Decline
-            </button>
-          </div>
-        )}
-        <ErrorLine error={err} />
-      </Card>
-
-      {o.payload?.rationale && (
-        <Card title="Why this order (agency)">
-          <p className="text-xs font-mono text-slate-300 leading-relaxed">{o.payload.rationale}</p>
-          {o.payload.components && o.payload.components.length > 0 && (
-            <table className="w-full text-xs font-mono">
-              <thead className="text-slate-500 text-left">
-                <tr><th className="py-1">Source</th><th className="text-right">Score</th><th className="text-right">Weight (IC)</th>
-                  <th className="text-right">n_eff</th><th>Status</th></tr>
-              </thead>
-              <tbody>{o.payload.components.map(c => (
-                <tr key={c.source} className="text-slate-300">
-                  <td className="py-0.5">{c.source}</td><td className="text-right">{c.score.toFixed(2)}</td>
-                  <td className="text-right">{c.weight.toFixed(3)}</td><td className="text-right">{c.n_eff.toFixed(0)}</td>
-                  <td>{c.status}</td>
-                </tr>
-              ))}</tbody>
-            </table>
-          )}
-          <div className="text-[10px] font-mono text-slate-500">
-            Confidence {pct(o.payload.confidence)} · P(win) {fmtNum(o.payload.win_prob)} · agreement {fmtNum(o.payload.agreement)} · {fmtNum(o.payload.evidence?.n)} independent past bets
-          </div>
-        </Card>
-      )}
-
-      <Card title="Risk decisions (Rust gate)">
-        {data.risk_decisions.length === 0 ? <div className="text-xs text-slate-500 font-mono">None.</div> : (
-          <ul className="space-y-2">
-            {data.risk_decisions.map(d => {
-              const r = replays[d.id];
-              return (
-                <li key={d.id} className="text-xs font-mono">
-                  <div className="flex items-center gap-2">
-                    {d.approved ? <CheckCircle2 size={12} className="text-emerald-400" /> : <XCircle size={12} className="text-red-400" />}
-                    <span className="text-slate-300">#{d.id} {d.approved ? "approved" : "rejected"}</span>
-                    <span className="text-slate-500 truncate">{d.reason}</span>
-                    <span className="text-slate-600">{d.engine_version} · {fmtTime(d.created_at)}</span>
-                    <button onClick={() => replay(d.id)} className="ml-auto px-2 py-0.5 rounded border border-slate-700 text-slate-400 hover:text-slate-200">Replay</button>
-                  </div>
-                  {typeof r === "string" && <ErrorLine error={r} />}
-                  {r && typeof r !== "string" && (
-                    <div className="mt-1 ml-5 space-y-0.5">
-                      <div className={r.identical ? "text-emerald-400" : "text-red-400"}>
-                        {r.identical ? "Replay identical: the decision is reproducible." : "Replay differs from the recorded decision."}
-                      </div>
-                      {r.replayed.checks.map(c => (
-                        <div key={c.name} className={c.passed ? "text-slate-500" : "text-red-300"}>
-                          {c.passed ? "✓" : "✗"} {c.name}: {c.detail}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </Card>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="State history">
-          <ol className="space-y-1 text-xs font-mono">
-            {data.events.map(e => (
-              <li key={e.id} className="flex gap-2">
-                <span className="text-slate-500 w-40 shrink-0">{fmtTime(e.created_at)}</span>
-                <span className="text-slate-400">{e.from_state ?? "∅"}</span><span className="text-slate-600">→</span>
-                <StateBadge state={e.to_state} />
-              </li>
-            ))}
-          </ol>
-        </Card>
-        <Card title="Fills">
-          {data.fills.length === 0 ? <div className="text-xs text-slate-500 font-mono">No fills.</div> : (
-            <table className="w-full text-xs font-mono">
-              <thead className="text-slate-500 text-left"><tr><th>Fill</th><th className="text-right">Qty</th><th className="text-right">Price</th><th className="text-right">Fee</th><th>Time</th></tr></thead>
-              <tbody>{data.fills.map(f => (
-                <tr key={f.id} className="text-slate-300"><td>{f.fill_id}</td><td className="text-right">{fmtNum(f.quantity)}</td>
-                  <td className="text-right">{fmtNum(f.price)}</td><td className="text-right">{fmtNum(f.fee)}</td><td className="text-slate-500">{fmtTime(f.filled_at)}</td></tr>
-              ))}</tbody>
-            </table>
-          )}
-        </Card>
-      </div>
-    </div>
-  );
-}
 
 // ── Limits ──────────────────────────────────────────────────────────────────
 
@@ -583,9 +379,9 @@ function Extremes() {
           </table>
         )}
       </Card>
-      <Card title="Short options in their last week">
+      <Card title="Short options that need a decision">
         <ErrorLine error={due.error} />
-        {due.data && !due.data.alerts.length && !due.data.awaiting.length && <div className="text-xs text-slate-500 font-mono">None.</div>}
+        {due.data && !due.data.alerts.length && !due.data.awaiting.length && !due.data.assignments.length && <div className="text-xs text-slate-500 font-mono">None.</div>}
         <ul className="space-y-1 text-xs font-mono text-slate-300">
           {due.data?.alerts.map(a => (
             <li key={a.symbol}>{a.symbol}: {a.sessions} session(s) left; an ordinary day can cost {a.day_loss_share == null ? "an unknown share" : pct(a.day_loss_share)} of the premium left.</li>
@@ -594,6 +390,10 @@ function Extremes() {
             <li key={`${p.underlying}${p.expiry}`} className="text-amber-300">
               Consider closing {p.legs.map(l => `${l.side} ${l.quantity} ${l.symbol}`).join(", ")}: {p.reason}.
             </li>
+          ))}
+          {due.data?.assignments.map(a => (
+            <li key={`as${a.symbol}`} className="text-amber-300">{a.unknown ? `${a.symbol}: not known whether it will be exercised before a dividend (${a.unknown}).`
+              : `${a.symbol} may be exercised before ${a.ex_date}: you would deliver the shares and owe the dividend, ${fmtNum(a.owed ?? 0)} dollars${a.announced ? "" : ", expected but not announced"}.`}</li>
           ))}
           {due.data?.awaiting.map(a => (
             <li key={a.symbol} className="text-amber-300">{a.symbol} has expired: up to {fmtNum(a.possible_shares)} {a.underlying} shares may arrive.</li>

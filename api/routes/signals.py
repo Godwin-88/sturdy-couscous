@@ -23,16 +23,25 @@ def _is_crypto_ticker(ticker: str) -> bool:
         return False
 
 
-def _crypto_spot(ticker: str) -> float:
-    """Best-effort live spot for a crypto pair via the Alpaca provider."""
-    try:
-        from agent.alpaca_data import provider as _prov
-        df = _prov.get_ohlcv(ticker, days=2, today=True)
-        if df is not None and not getattr(df, "empty", True):
-            return float(df["Close"].iloc[-1])
-    except Exception:
-        pass
-    return 0.0
+def _price(ticker: str) -> dict | None:
+    """The market's price now, from the gate's own source; the last close where there is no quote; None when nobody knows."""
+    from agent.trading import quotes
+
+    kind = "crypto" if _is_crypto_ticker(ticker) else "equity"
+    symbol = ticker.strip().upper()
+    q = quotes.alpaca_quotes({symbol: kind}).get(symbol)
+    if not (q and q.bid > 0 and q.ask >= q.bid):
+        q = quotes.close_proxy_quotes([symbol]).get(symbol)
+    return {"price": q.mid, "bid": q.bid, "ask": q.ask, "at": q.ts if q.source != "close_proxy" else None} if q and q.mid > 0 else None
+
+
+def _traded(ticker: str) -> tuple:
+    """(daily volatility, mean volume) from our own prices; None for what is not stored, and the cost model assumes the worst."""
+    from agent.trading import costs, market
+
+    symbol = ticker.strip().upper()
+    f = market.bars({symbol: "crypto" if _is_crypto_ticker(ticker) else "equity"}, datetime.now().timestamp()).get(symbol)
+    return costs.inputs(f["Close"], f.get("Volume")) if f is not None else (None, None)
 
 
 _conn = reports
@@ -64,7 +73,7 @@ def _option_meta(symbol: str) -> dict | None:
             "iv": None,
         }
         try:
-            from agent.options_market import provider as _oprov
+            from agent.options_market import options_provider as _oprov
             snap = _oprov.get_snapshot(symbol)
             if not isinstance(snap, dict):
                 return meta
@@ -94,7 +103,7 @@ def _live_mark(symbol: str):
     """
     try:
         if _OPT_RE.match(symbol):
-            from agent.options_market import provider as _oprov
+            from agent.options_market import options_provider as _oprov
             snap = _oprov.get_snapshot(symbol)
             if isinstance(snap, dict):
                 b = snap.get("bid")
@@ -216,8 +225,8 @@ def place_order(req: PlaceOrderRequest):
     now = datetime.utcnow()
     status = "submitted"
     venue = req.venue
-    fill_price = 0.0
-    fee_usd = 0.0
+    fill_price: float | None = None      # set only by a fill, never by a guess
+    simulated, filled_qty, coid = False, 0.0, None
 
     # ── Two-phase commit: proposal token authority (Redis-backed) ────────────
     _r = redis.Redis(
@@ -244,17 +253,14 @@ def place_order(req: PlaceOrderRequest):
             "expires_at": (datetime.utcnow().replace(microsecond=0) + timedelta(minutes=10)).isoformat(),
         }
         _r.setex(_proposal_key(token), 600, json.dumps(proposal))
-        # Reference price for notional / risk preview: limit price or last close fallback.
-        ref_price = req.limit_price or 100.0
-        if _is_crypto_ticker(req.ticker):
-            ref_price = _crypto_spot(req.ticker) or 100.0
-        try:
-            import yfinance as yf
-            h = yf.Ticker(req.ticker.upper()).history(period="1d", interval="1m")
-            if not h.empty:
-                ref_price = float(h["Close"].iloc[-1])
-        except Exception:
-            pass
+        got = _price(req.ticker)
+        ref_price = req.limit_price or (got and got["price"])
+        if not ref_price:
+            raise HTTPException(503, f"no market price for {req.ticker.upper()}, so the order cannot be weighed")
+        from agent.trading import costs
+        half = (got["ask"] - got["bid"]) / (got["ask"] + got["bid"]) * 1e4 if got and got["ask"] > got["bid"] > 0 else None
+        vol, adv = _traded(req.ticker)
+        cost = costs.trade(req.ticker, ref_price, req.quantity, req.direction, asset_class="crypto" if _is_crypto_ticker(req.ticker) else "equity", vol=vol, adv=adv, half_spread_bps=half)
         return {
             "preview": True,
             "proposal_token": token,
@@ -268,10 +274,11 @@ def place_order(req: PlaceOrderRequest):
                 "signal_id": proposal["signal_id"],
             },
             "risk_preview": {
-                "ref_price": round(ref_price, 2),
+                "ref_price": round(ref_price, 6),
+                "market_price": got and got["price"],
+                "price_at": got and got["at"],
                 "estimated_notional_usd": round(abs(proposal["quantity"]) * ref_price, 2),
-                "estimated_fee_usd": round(abs(proposal["quantity"]) * ref_price * 0.0026, 2),
-                "max_loss_est_usd": round(abs(proposal["quantity"]) * ref_price, 2),
+                "estimated_fee_usd": round(abs(proposal["quantity"]) * ref_price * cost.per_side, 2),   # spread, impact and fee
                 "note": "Preview only — no execution. Echo proposal_token back to confirm.",
             },
             "expires_at": proposal["expires_at"],
@@ -339,7 +346,9 @@ def place_order(req: PlaceOrderRequest):
                                         detail=str(result.raw.get("error", "order failed")))
                 order_id = result.order_id or order_id
                 status = result.status or status
-                fill_price = float(result.filled_avg_price or 0) or req.limit_price or 0.0
+                fill_price = float(result.filled_avg_price or 0) or None
+                filled_qty = float(result.filled_qty or 0)
+                coid = (result.raw or {}).get("client_order_id")
                 mode = "paper" if getattr(alpaca, "paper", True) else "live"
                 venue = "alpaca"
             except HTTPException:
@@ -352,26 +361,19 @@ def place_order(req: PlaceOrderRequest):
                 raise HTTPException(status_code=502, detail=f"broker error, order not confirmed: {e}")
         else:
             logger.info("Alpaca not configured — simulated fill (no broker)")
-            mode, status = "simulated", "simulated_fill"
+            mode, status, simulated = "simulated", "simulated_fill", True
 
-    # Simulation fill price: a real market price or a limit price, never invented.
-    if fill_price == 0.0:
-        if req.order_type == "limit" and req.limit_price:
-            fill_price = float(req.limit_price)
-        elif _is_crypto_ticker(req.ticker):
-            fill_price = float(_crypto_spot(req.ticker) or 0.0)
-        else:
-            import yfinance as yf
-            try:
-                hist = yf.Ticker(req.ticker).history(period="1d", interval="1m")
-                if not hist.empty:
-                    fill_price = float(hist["Close"].iloc[-1])
-            except Exception as e:
-                logger.warning(f"no market price for simulated fill {req.ticker}: {e}")
-        if not (fill_price > 0):
+    # Simulation: a limit price or a real market price, never invented.
+    if simulated:
+        fill_price = float(req.limit_price) if req.order_type == "limit" and req.limit_price else (_price(req.ticker) or {}).get("price")
+        if not fill_price:
             raise HTTPException(status_code=503, detail=f"no market price for {req.ticker}; order not filled")
-
-    fee_usd = abs(req.quantity * fill_price * 0.0026)
+        filled_qty = req.quantity
+    fee_usd = None
+    if fill_price:
+        from agent.trading import costs
+        fee_usd = round(abs(filled_qty * fill_price) * costs.SCHEDULE[costs.kind(req.ticker)]["fee_bps"] / 1e4, 4)
+        fill_price = round(fill_price, 6)
     signal_score = 0.0  # manual order, no signal score
 
     # Write to order_audit
@@ -384,7 +386,7 @@ def place_order(req: PlaceOrderRequest):
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             """, (
                 order_id, "manual", req.ticker.upper(), req.direction,
-                req.quantity, round(fill_price, 4), round(fee_usd, 4),
+                req.quantity, fill_price, fee_usd,
                 mode, signal_score, venue, now,
             ))
             # Link this order back to the suggested signal (if it came from one)
@@ -393,7 +395,7 @@ def place_order(req: PlaceOrderRequest):
                     UPDATE signal_archive
                     SET order_id = %s, fill_price = %s, fill_timestamp = %s
                     WHERE signal_id = %s
-                """, (order_id, round(fill_price, 4), now, req.signal_id))
+                """, (order_id, fill_price, now if fill_price else None, req.signal_id))
             conn.commit()
 
     return {
@@ -404,8 +406,10 @@ def place_order(req: PlaceOrderRequest):
         "ticker": req.ticker.upper(),
         "direction": req.direction,
         "quantity": req.quantity,
-        "fill_price": round(fill_price, 4),
-        "fee_usd": round(fee_usd, 4),
+        "filled_qty": filled_qty,
+        "fill_price": fill_price,
+        "fee_usd": fee_usd,
+        "client_order_id": coid,
         "signal_id": req.signal_id,
         "created_at": now.isoformat(),
     }

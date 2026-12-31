@@ -200,7 +200,7 @@ export default function DreamDEXPanel() {
         <span className={clsx("w-2 h-2 rounded-full", !status?.enabled ? "bg-slate-500" : status?.relay_reachable ? "bg-emerald-400" : "bg-brand-500")} />
         <span>
           {!status?.enabled
-            ? "DreamDEX disabled — set DREAMDEX_ENABLED=1"
+            ? "DreamDEX is off. Switch it on under Settings, Connections"
             : status?.relay_reachable
               ? (status?.dry_run ? "DreamDEX connected (DRY-RUN — nothing broadcasts)" : "DreamDEX connected (LIVE)")
               : "Relay unreachable — candidates stale"}

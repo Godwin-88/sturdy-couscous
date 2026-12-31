@@ -35,6 +35,7 @@ export default function Sidebar({ light, onTheme, marketUrl, open, onClose }: {
     <span aria-label={`${n} waiting`} className="ml-auto rounded-full bg-brand-500 px-1.5 text-[11px] font-semibold text-white">{n}</span>
   );
   const places = menu ? menuPlaces(menu.id) : [];
+  const here = (p: Place) => spot?.place === p || spot?.place.under === p.path;
   const url = (p: Place) => (p.section === "analytics" ? marketUrl() : `/${p.path}`);
 
   return (
@@ -56,7 +57,7 @@ export default function Sidebar({ light, onTheme, marketUrl, open, onClose }: {
               {menu.id === "workspace" ? <WorkspaceList /> : places.map((p, i) => (
                 <div key={p.path}>
                   {p.heading && p.heading !== places[i - 1]?.heading && <div className="px-3 pt-4 pb-1 text-[11px] text-slate-400">{p.heading}</div>}
-                  <Link to={url(p)} aria-current={spot?.place === p ? "page" : undefined} className={row(spot?.place === p)}>
+                  <Link to={url(p)} aria-current={here(p) ? "page" : undefined} className={row(here(p))}>
                     <span className={clsx(p.planned && "text-slate-400")}>{p.label}</span>
                     {p.planned && <span className="ml-auto text-[11px] text-slate-400">soon</span>}
                     {p.path === "invest/approvals" && badge(waiting)}
