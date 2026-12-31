@@ -21,7 +21,7 @@ from typing import Any, Dict, Mapping, Optional, Sequence
 
 from loguru import logger
 
-from . import controls, market, marks, oms
+from . import comparison, controls, market, marks, oms
 from .db import GATE, Busy, dict_cursor, jsonb, lock
 from .quant import engine_version, gateway
 
@@ -133,12 +133,15 @@ def check(
     now: Optional[float] = None,
     legs: Sequence["gateway.OrderProposal"] = (),
     loaded: bool = False,
+    venue: Optional[str] = None,
 ) -> "gateway.RiskDecision":
     """Run the gateway on one order, or a package (`order` + `legs`, e.g. a spread,
     charged as one book change), and store the decision. Never raises for a bad order.
 
     The gate's lock is held until the caller's transaction ends: commit soon after. `loaded`
-    says that `market.context` was called before, so nothing is downloaded while others wait."""
+    says that `market.context` was called before, so nothing is downloaded while others wait.
+    `venue` names the real broker the order goes to: without a recent good comparison of its
+    holdings with the ledger, new risk is refused and exits pass (plan OER1)."""
     now = now if now is not None else time.time()
     # Savepoints keep the caller's transaction (e.g. the new order row) usable after an error.
     with conn.cursor() as cur:
@@ -147,7 +150,8 @@ def check(
         lock(conn, GATE)
         valuation = marks.value(conn, quotes, now)
         snap = snapshot(conn, now, sectors)
-        snap.value_unknown = valuation["unknown"]
+        compared = comparison.last(conn, venue, now) if venue else None
+        snap.value_unknown = comparison.book_unknown(valuation["unknown"], compared)
         limits = controls.load_limits(conn)
     except Busy as exc:
         with conn.cursor() as cur:
@@ -163,6 +167,8 @@ def check(
         [order, *legs], [*snap.holdings, *snap.open_orders], now, limits, fetch=not loaded)
     request = gateway.build_request(order, snap, quotes, limits, now, legs=list(legs), context=context)
     request["valuation"] = valuation["request"]
+    if compared:
+        request["comparison"] = compared
     decision = gateway.evaluate_request(request)
     try:
         _store(conn, client_order_id, request, decision)
@@ -185,7 +191,8 @@ def replay(conn, decision_id: int) -> Dict[str, Any]:
     same_value = True
     if "valuation" in row["request"]:
         v, p = gateway.value_book(row["request"]["valuation"]), row["request"]["portfolio"]
-        same_value = abs(v["equity"] - p["equity"]) < 0.01 and v["unknown"] == p.get("value_unknown")
+        same_value = abs(v["equity"] - p["equity"]) < 0.01 and (
+            comparison.book_unknown(v["unknown"], row["request"].get("comparison")) == p.get("value_unknown"))
     return {
         "decision_id": decision_id,
         "identical": again == row["decision"] and same_value,

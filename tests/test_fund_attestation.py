@@ -242,3 +242,18 @@ def test_main_entry(monkeypatch):
             famod.run_fund_attestation = orig
 
     asyncio.run(_run())  # should not raise (Redis path swallowed by try/except)
+
+@pytest.mark.asyncio
+async def test_an_unread_account_is_never_anchored_as_worth_nothing(monkeypatch):
+    from common.connectors import BrokerUnavailable
+
+    _fresh_env(monkeypatch, nav_anchor=DEAD)
+
+    class Refused(FakeAlpaca):
+        async def get_account(self):
+            raise BrokerUnavailable("Alpaca did not give the account: refused")
+
+    w3 = FakeW3()
+    report = await run_fund_attestation(alpaca=Refused(), store={}, web3_factory=lambda: w3)
+    assert report["status"] == "snapshot_error" and report["anchor"]["mode"] == "skipped"
+    assert w3.eth.last == {} and report["attestation"]["status"] == "skipped"

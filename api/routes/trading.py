@@ -17,8 +17,10 @@ from pydantic import BaseModel, Field
 
 from agent.trading import controls, gate, oms
 from agent.trading.db import connect
+from agent.trading import comparison
 from agent.trading.executor import Executor, list_pending
 from agent.trading.quant import engine_version, gateway
+from common.connectors import BrokerUnavailable
 
 router = APIRouter(prefix="/trading", tags=["trading"])
 
@@ -50,7 +52,9 @@ def get_controls() -> Dict[str, Any]:
         overrides = controls.get_limit_overrides(conn)
         limits = controls.load_limits(conn).to_dict()
         agents = [_jsonable(r) for r in controls.list_autonomy(conn)]
+        compared = comparison.status(conn, [b.name for b in Executor().real_brokers()])
     return {
+        "brokers": compared,
         "kill_switch": {"on": ks.on, "reason": ks.reason, "changed_by": ks.changed_by,
                         "changed_at": ks.changed_at.isoformat() if ks.changed_at else None},
         "risk_limits": limits,
@@ -249,7 +253,12 @@ async def adopt_positions(req: AdoptReq, who: str = Depends(require_admin)):
     broker = ExecutionAgent().executor.broker_for("alpaca")
     if not broker.real or getattr(broker, "name", "") != "alpaca":
         raise HTTPException(409, "adopt needs a real broker (Alpaca paper or live)")
-    raw = await broker.client.get_positions()
+    if not broker.client.is_configured():
+        raise HTTPException(409, "Alpaca is not connected")
+    try:
+        raw = await broker.client.get_positions()
+    except BrokerUnavailable as exc:
+        raise HTTPException(503, str(exc))
     with connect() as conn:
         return external.adopt(conn, raw, who, symbols=req.symbols, dry_run=req.dry_run)
 

@@ -23,9 +23,9 @@ contracts x 100 x greeks from live snapshots) and:
      option_pnl() reports collected premium on short options, debit paid on
      long options, mark-to-market P&L, and the equity hedge-sleeve notional.
 
-All methods are async-safe (they await the Alpaca coroutines) and defensive
-(never raise): on failure they return a zero/empty state so the hedge agent
-can never take down the agent loop.
+All methods are async-safe (they await the Alpaca coroutines). When the account
+cannot be read they raise `BrokerUnavailable`: the loop records the step as failed
+and the pages show the reason. Zero Greeks would say "no hedge needed" (plan OER1).
 """
 from __future__ import annotations
 
@@ -79,6 +79,10 @@ def _root(symbol: str) -> str:
     return s[:-15] if len(s) > 15 else s
 
 
+def _known(x) -> float | None:
+    return float(x) if x is not None else None
+
+
 def _engine():
     try:
         from agent.trading.quant import gateway
@@ -102,20 +106,14 @@ class HedgeAgent:
         """Await live Alpaca positions; normalise to a flat dict list."""
         if not (alpaca and alpaca.is_configured()):
             return []
-        try:
-            positions = await alpaca.get_positions()
-        except Exception as e:
-            logger.warning(f"hedge_agent: get_positions failed: {e}")
-            return []
-        if not isinstance(positions, list):
-            return []
+        positions = await alpaca.get_positions()
         return [
             {
                 "symbol": str(p.get("symbol") or ""),
                 "qty": float(p.get("qty") or 0),
                 "avg_entry_price": float(p.get("avg_entry_price") or 0),
-                "current_price": float(p.get("current_price") or 0),
-                "market_value": float(p.get("market_value") or 0),
+                "current_price": _known(p.get("current_price")),
+                "market_value": _known(p.get("market_value")),
             }
             for p in positions
             if p.get("symbol")
@@ -155,13 +153,19 @@ class HedgeAgent:
                     )
                 if not g or _zeroed(g):
                     try:
-                        from agent.option_utils import parse_contract_symbol
+                        try:
+                            from agent.option_utils import parse_contract_symbol
+                        except ImportError:  # the agent container has no package named `agent`
+                            from option_utils import parse_contract_symbol  # type: ignore
                         root, expiry, right, strike = parse_contract_symbol(symbol)
                         spot = await self.spot(root)
                         if spot and spot > 0 and strike and strike > 0:
                             dte = max(0, (expiry - datetime.utcnow().date()).days) if hasattr(expiry, "strftime") else 0
                             T = dte / 365.0 if dte else 1.0 / 365.0
-                            from agent.risk_book import black_scholes_greeks
+                            try:
+                                from agent.risk_book import black_scholes_greeks
+                            except ImportError:  # the agent container has no package named `agent`
+                                from risk_book import black_scholes_greeks  # type: ignore
                             iv = (snap or {}).get("implied_volatility") or 0.40
                             bs = black_scholes_greeks(spot, float(strike), T, float(iv), right=str(right or "C"))
                             if not g:
@@ -214,7 +218,10 @@ class HedgeAgent:
         try:
             # Primary: the AlpacaDataProvider (proven to return real bars — the
             # bare StockHistoricalDataClient instance returns empty data.keys()).
-            from agent.alpaca_data import provider
+            try:
+                from agent.alpaca_data import provider
+            except ImportError:  # the agent container has no package named `agent`
+                from alpaca_data import provider  # type: ignore
             df = provider.get_ohlcv(underlying.upper(), days=4)
             if df is not None and not getattr(df, "empty", True) and "Close" in df.columns:
                 return float(df["Close"].iloc[-1])
@@ -379,6 +386,7 @@ class HedgeAgent:
         premium_income = 0.0   # credit collected on short options
         premium_cost = 0.0     # debit paid on long options
         unrealized_pnl = 0.0   # mark-to-market on option positions
+        unpriced: list[str] = []  # no price: the result is not known, not a total loss
         contracts = 0
         underlyings: set[str] = set()
 
@@ -388,20 +396,25 @@ class HedgeAgent:
             notional = qty * entry * MULT
             if qty < 0:
                 premium_income += abs(qty) * entry * MULT       # sold premium
-                unrealized_pnl += (entry - cur) * abs(qty) * MULT
             else:
                 premium_cost += qty * entry * MULT
+            if cur is None:
+                unpriced.append(p["symbol"])
+            else:
                 unrealized_pnl += (cur - entry) * qty * MULT
             contracts += abs(qty)
             try:
-                from agent.option_utils import parse_contract_symbol
+                try:
+                    from agent.option_utils import parse_contract_symbol
+                except ImportError:
+                    from option_utils import parse_contract_symbol  # type: ignore
                 root, _, _, _ = parse_contract_symbol(p["symbol"])
                 underlyings.add(str(root))
             except Exception:
                 pass
 
         # Equity hedge sleeve notional (the delta-hedge shares held).
-        hedge_sleeve_mv = sum(p["market_value"] for p in equities if p["market_value"] > 0)
+        hedge_sleeve_mv = sum(p["market_value"] for p in equities if (p["market_value"] or 0) > 0)
 
         return {
             "underlying": underlying.upper(),
@@ -412,9 +425,10 @@ class HedgeAgent:
             "premium_income_usd": round(premium_income, 2),
             "premium_cost_usd": round(premium_cost, 2),
             "net_premium_usd": round(premium_income - premium_cost, 2),
-            "unrealized_pnl_usd": round(unrealized_pnl, 2),
+            "unpriced": unpriced,
+            "unrealized_pnl_usd": None if unpriced else round(unrealized_pnl, 2),
             "hedge_sleeve_mv_usd": round(hedge_sleeve_mv, 2),
-            "net_option_pnl_usd": round(premium_income - premium_cost + unrealized_pnl, 2),
+            "net_option_pnl_usd": None if unpriced else round(premium_income - premium_cost + unrealized_pnl, 2),
         }
 
 

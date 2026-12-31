@@ -1,6 +1,6 @@
 # P12: Quantitative Upgrade Plan
 
-**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31); next is OER1. Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
+**Status:** all 24 books done (2026-12-31). Ready to build in the order of [section 14](#14-order-of-work). Books 11 to 24 add step 4a, to be built next, and step 14, learning agents. Of step 4a, AIR3, JR1, PGR1, PGR2, PAR1 and PGR4 are built, tested and running (2026-12-31). OER1, the new menu and the Workspace are built and tested on the branch `graphalpha-step-4a` ([14.7](#147-menu-and-workspace-as-built), [14.8](#148-oer1-as-built)); next is PAR2. Steps 1 to 4 are built, tested and running from the branch `graphalpha-steps-1-4`, not merged into `main` yet ([14.6](#146-steps-1-to-4-as-built)).
 **Architecture:** 12 domains, 43 epics, 92 features, 144 user stories and 291 acceptance criteria in [section 15](#15-solution-architecture).
 **Reading source:** `Strategic reading timetable.xlsx` (12 weeks from 2026-12-28).
 **Code:** GraphAlpha (`agent/`, `api/`, `backtest/`) and the Rust `quant_engine` (psychic-invention, `src/`).
@@ -1917,6 +1917,14 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **Implied volatility** is solved by the engine from the middle of the quote, with the forward price from put-call parity (Hull ch. 11, 15 and 18). The data vendor's own figures jumped where calls meet puts.
 - **Today** shows the platform's own book when no Alpaca account is connected. An unknown value is shown as unknown; before, an empty book was shown as $10,000.
 - **Mix over time** waits for the daily record of holdings (step 11).
+
+### 14.8 OER1 as built
+
+- A broker that cannot be read is `unknown`, with the reason, in `reconciliation_runs`. It trips no kill switch and counts as no check.
+- An order that adds risk at a real broker needs a good comparison of the last 15 minutes, at any hour (crypto never closes). If it is older, the platform tries once more just before the order. Exits always pass. The facts are stored with the decision, so it replays.
+- A difference found just before an order, in a symbol whose fill is still on its way, is `unknown`; the next cycle judges it.
+- Real-money Kraken orders are refused until the platform can read the holdings there.
+- **Also found and repaired:** six imports failed in the agent's container, so crypto symbols were not translated for Alpaca, option legs lost their underlying and strike in the risk book, and the crypto price history was empty. The attestation of the fund would have written a net worth of 0 when the account could not be read.
 
 ## 15. Solution architecture
 

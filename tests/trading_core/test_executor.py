@@ -14,6 +14,8 @@ from trading.quant import gateway
 
 NOW = 1_795_014_000.0
 
+pytestmark = pytest.mark.usefixtures("compared")  # the fake broker is a real venue
+
 
 class RecordingBroker:
     name = "fake"

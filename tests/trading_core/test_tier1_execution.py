@@ -13,6 +13,8 @@ from trading.executor import Executor, OrderIntent
 from trading.quant import gateway
 
 NOW = 1_795_014_000.0
+
+pytestmark = pytest.mark.usefixtures("compared")
 MID = "0x" + "ab" * 32
 
 

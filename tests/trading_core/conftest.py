@@ -74,6 +74,16 @@ def market(monkeypatch):
     return m
 
 
+@pytest.fixture
+def compared(monkeypatch):
+    """For tests of something else: every broker's holdings agreed with the ledger just now.
+    The rule itself is tested in test_comparison.py."""
+    for name in ("trading.comparison", "agent.trading.comparison"):
+        mod = importlib.import_module(name)
+        monkeypatch.setattr(mod, "last", lambda conn, venue, now, _m=mod: {
+            "venue": venue, "now": now, "max_age": _m.MAX_AGE, "known": "ok", "known_at": now, "tried_at": now, "reason": None})
+
+
 TABLES = [
     "fills", "order_approvals", "order_events", "risk_decisions", "orders", "reconciliation_runs",
     "trading_control_log", "evidence_store", "risk_config", "owner_settings", "agent_config", "positions", "portfolio_state",

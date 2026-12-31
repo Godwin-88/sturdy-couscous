@@ -16,6 +16,8 @@ from trading.executor import Executor, OrderIntent
 from trading.quant import gateway
 
 NOW = 1_795_014_000.0  # Wednesday 2026-11-18, 10:00 in New York
+
+pytestmark = pytest.mark.usefixtures("compared")
 CALL = "AAPL270115C00220000"
 
 

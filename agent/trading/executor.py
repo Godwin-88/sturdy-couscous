@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 
 from loguru import logger
 
-from . import assets, controls, gate, market, marks, oms, option_orders, routes
+from . import assets, comparison, controls, gate, market, marks, oms, option_orders, routes
 from .brokers import AlpacaBroker, Broker, BrokerResult, KrakenBroker, SimulatedBroker
 from .db import connect
 from .live import LiveTradingNotAllowed, trading_mode
@@ -242,6 +242,23 @@ class Executor:
         market.context([it.proposal() for it in intents], book, self.clock(), limits)
         return quotes
 
+    async def compared(self, broker: Broker) -> Optional[str]:
+        """The real broker's name for the gate, with one fresh comparison if the last good one is too old."""
+        if not comparison.needed(broker):
+            return None
+        with self.connect() as conn:
+            chosen = self.chosen(conn)
+        return await comparison.refresh(self.connect, broker, chosen, self.clock())
+
+    def real_brokers(self, venue: str = "alpaca") -> list:
+        """Each outside account that orders go to now, once."""
+        found = {}
+        for asset_class in ("equity", "option", "crypto"):
+            b = self.broker_for(venue, asset_class)
+            if comparison.needed(b):
+                found.setdefault(b.name, b)
+        return list(found.values())
+
     async def mark_book(self, venue: str = "alpaca") -> Dict[str, Any]:
         """Price every holding now. A jump is read again after half a minute before it counts."""
         for attempt in (0, 1):
@@ -336,6 +353,7 @@ class Executor:
         if not created:
             logger.info(f"order {coid} already exists in state {row['state']}: not resubmitted")
             return ExecutionResult(coid, row["state"], False, reason="duplicate client_order_id", order=row)
+        venue = await self.compared(broker)
         quotes = await self.quotes_for([intent], broker)
         # One short transaction: read the book and the orders on their way, decide, accept. The
         # gate's lock is held until it commits, so the next order sees this one.
@@ -344,7 +362,7 @@ class Executor:
             self._price_option(conn, intent, quotes, coid)
             decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid,
                                   sectors={intent.symbol: intent.sector} if intent.sector else None,
-                                  now=self.clock(), loaded=True)
+                                  now=self.clock(), loaded=True, venue=venue)
             base = {"client_order_id": coid, "cycle_id": intent.cycle_id, "agent": intent.agent_name,
                     "symbol": intent.symbol, "side": intent.side, "quantity": float(intent.quantity),
                     "autonomy_level": autonomy.level, "approved": decision.approved, "reason": decision.reason}
@@ -420,6 +438,7 @@ class Executor:
                                  float(row["limit_price"]) if row["limit_price"] is not None else None,
                                  row["venue"], row["cycle_id"], coid, (row["payload"] or {}).get("sector"))
         broker = self.broker_for(row["venue"], row["asset_class"])
+        venue = await self.compared(broker)
         quotes = await self.quotes_for([intent], broker)
         with self.connect() as conn:
             row = oms.get_order(conn, coid, for_update=True)
@@ -430,7 +449,7 @@ class Executor:
                 self._price_option(conn, intent, quotes, coid)
             decision = gate.check(conn, intent.proposal(), quotes, client_order_id=coid,
                                   sectors={intent.symbol: intent.sector} if intent.sector else None, now=self.clock(),
-                                  loaded=True)
+                                  loaded=True, venue=venue)
             with conn.cursor() as cur:
                 cur.execute(
                     "UPDATE order_approvals SET status = %s, decided_by = %s, decided_at = NOW(), note = %s "

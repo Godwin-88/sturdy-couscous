@@ -30,6 +30,7 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/assets.py` | Asset class read from the symbol; what the system cannot handle is refused |
 | `agent/trading/option_orders.py` | Option market orders become limits from the midpoint to the far side, re-priced in steps |
 | `agent/trading/expiry.py` | Short options in their last week, proposals to close, expired options awaiting assignment |
+| `agent/trading/comparison.py` | Reads each real broker; `ok`, `break` or `unknown`; new risk needs a good comparison of the last 15 minutes |
 | `agent/trading/reconcile.py` | Ledger vs broker positions; a break trips the kill switch |
 | `agent/trading/manual.py` | Gated path for `AlpacaClient.place_*` (UI, hedge agent) |
 | `agent/trading/packages.py` | Multi-leg options: one gate decision for the package, one broker order, a row and booked fills per leg |
@@ -43,6 +44,7 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/practice.py` | Practice brokers behind the executor: Tradier sandbox, Binance testnet, Bybit testnet/demo, OKX demo |
 | `common/connectors/` | Every outside service: `registry.py` (list and fields), `store.py` (encrypted values, `env()` lookup), `checks.py`, `llm.py` (the one AI client), `venues.py` (signed practice-broker calls) |
 | `api/routes/settings.py` | `/api/settings/*`: the owner account, connectors, AI choice, order routes; `infra/relay/boot.mjs` hands relays their settings |
+| `infra/postgres/migrations/011_comparison_state.sql` | State, venue and reason of each comparison with a broker |
 | `infra/postgres/migrations/009_connectors.sql` | `connector_settings`, `connector_choices`, `connector_log` |
 | `agent/trading/evidence.py` | EvidenceChain store in Postgres (hash-chained decisions) |
 | `api/routes/trading.py` | `/trading/*`: controls, approvals, orders, reconcile, replay, `positions/adopt` (dry-run first), `positions/settle` (admin key) |
@@ -87,6 +89,10 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - A practice account's own coins are the `baseline`; reconciliation compares the ledger with what came after it.
 - Live trading needs both `ALPACA_LIVE=true` and `TRADING_ALLOW_LIVE=true`.
 - Every decision is stored with its full request and must replay identically.
+- A broker read gives a value or raises `common.connectors.BrokerUnavailable`; never an empty list, zero cash or a zero
+  price. A comparison that could not be made is `unknown`: no break, no kill switch, and no check either.
+- The agent container holds `agent/` as `/app`, so nothing there is importable as `agent.x`: give every such import its
+  plain name as the way out (`tests/test_agent_layout.py`).
 - The gate loads its own market data (`market.context`). New risk is refused without
   usable history, with uncovered calls (owner setting), in the last week of a short
   option, or when the position cannot be sold within a day; an exit is never refused

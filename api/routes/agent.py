@@ -133,6 +133,8 @@ def agent_risk():
                     broker_positions = loop.run_until_complete(alpaca.get_positions())
                 finally:
                     loop.close()
+                if unpriced := [p["symbol"] for p in broker_positions if p.get("market_value") is None]:
+                    warnings.append(f"the broker has no price for {', '.join(unpriced)}: exposure is understated")
             except RuntimeError:
                 # Already inside a running loop (e.g. when called from
                 # another async route). Skip the live read; NAV stays the ledger's.

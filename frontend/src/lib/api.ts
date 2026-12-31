@@ -547,9 +547,9 @@ export interface OptionPnl {
   premium_income_usd: number;
   premium_cost_usd:   number;
   net_premium_usd:    number;
-  unrealized_pnl_usd: number;
+  unrealized_pnl_usd: number | null;   // null: a price is missing
   hedge_sleeve_mv_usd: number;
-  net_option_pnl_usd: number;
+  net_option_pnl_usd: number | null;
 }
 
 // ── Financial Engineer Chat API ───────────────────────────────────────────────
@@ -1869,7 +1869,10 @@ export interface AgentAutonomy {
   changed_at: string;
 }
 
+export interface BrokerComparison { venue: string; state: "ok" | "break" | "unknown" | "never"; compared_at: string | null; tried_at: string | null; problem: string | null }
+
 export interface TradingControlsState {
+  brokers?: BrokerComparison[];
   kill_switch: { on: boolean; reason: string | null; changed_by: string | null; changed_at: string | null };
   risk_limits: Record<string, unknown>;
   risk_limit_overrides: Record<string, unknown>;

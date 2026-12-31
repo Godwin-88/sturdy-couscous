@@ -118,6 +118,7 @@ async def place(ex, client, *, agent_name: str, pkg: str, symbol: str, side: str
                                     limit_price, {"order_class": order_class})
     if not created:
         return {"state": rows[0]["state"], "reason": "duplicate package id", "legs": rows}
+    venue = await ex.compared(broker)
     need_quotes = await ex.quotes_for(intents, broker)
     with connect() as conn:  # one short transaction under the gate's lock (see Executor.submit)
         prices = []
@@ -128,7 +129,7 @@ async def place(ex, client, *, agent_name: str, pkg: str, symbol: str, side: str
                 rows = [option_orders.set_price(conn, r["client_order_id"], 0, prices) for r in rows]
         proposals = [it.proposal() for it in intents]
         d = gate.check(conn, proposals[0], need_quotes, client_order_id=pkg, legs=proposals[1:], now=ex.clock(),
-                       loaded=True)
+                       loaded=True, venue=venue)
         if not d.approved:
             for r in rows:
                 oms.transition(conn, r["client_order_id"], "risk_rejected", {"reason": d.reason}, reason=d.reason)

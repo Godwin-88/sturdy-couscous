@@ -101,7 +101,10 @@ def build_risk_metrics(positions: list[dict], nav: float,
                   "side": "Long" if sign > 0 else "Short"}
         if _is_option_symbol(symbol):
             try:
-                from agent.option_utils import parse_contract_symbol
+                try:
+                    from agent.option_utils import parse_contract_symbol
+                except ImportError:  # the agent container has no package named `agent`
+                    from option_utils import parse_contract_symbol  # type: ignore
                 root, expiry, right, strike = parse_contract_symbol(symbol)
             except Exception:
                 root = symbol
@@ -111,7 +114,10 @@ def build_risk_metrics(positions: list[dict], nav: float,
             iv = None
             greeks = None
             try:
-                from agent.options_market import options_provider
+                try:
+                    from agent.options_market import options_provider
+                except ImportError:  # the agent container has no package named `agent`
+                    from options_market import options_provider  # type: ignore
                 snap = options_provider.get_snapshot(symbol) or {}
                 iv = snap.get("implied_volatility")
                 greeks = snap.get("greeks")

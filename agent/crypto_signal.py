@@ -123,7 +123,10 @@ def _get_crypto_strategy_by_name(name: str) -> dict | None:
 def _tape(pair: str, days: int = 90) -> tuple[pd.DataFrame, dict]:
     """OHLCV tape (Alpaca provider, yfinance fallback) + summary indices."""
     try:
-        from agent.alpaca_data import provider as _prov
+        try:
+            from agent.alpaca_data import provider as _prov
+        except ImportError:  # the agent container has no package named `agent`
+            from alpaca_data import provider as _prov  # type: ignore
         df = _prov.get_ohlcv(pair, days=days)
     except Exception as e:
         logger.warning(f"crypto tape failed for {pair}: {e}")

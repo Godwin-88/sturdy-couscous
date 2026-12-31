@@ -2042,6 +2042,15 @@ def get_reconciliation_status():
                 """)
                 positions = cur.fetchall()
 
+        # Real accounts say so themselves; without one there is nothing to compare.
+        from agent.trading import comparison
+        from agent.trading.executor import Executor
+
+        with _conn() as conn:
+            seen = comparison.status(conn, [b.name for b in Executor().real_brokers()])
+        state = ("no broker account" if not seen else "unknown" if any(s["problem"] and s["state"] != "break" for s in seen)
+                 else "break" if any(s["state"] == "break" for s in seen) else "synced")
+
         # Group by venue
         by_venue: dict[str, list[dict]] = {}
         for p in positions:
@@ -2054,7 +2063,7 @@ def get_reconciliation_status():
             "venues": list(by_venue.keys()),
             "positions_by_venue": by_venue,
             "total_open_positions": len(positions),
-            "status": "synced",
+            "status": state,
         })
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to fetch reconciliation status: {e}")

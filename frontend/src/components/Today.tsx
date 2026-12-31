@@ -21,6 +21,8 @@ export default function Today({ overview }: { overview: ReactNode }) {
   const needs: Need[] = [];
   const ks = controls.data?.kill_switch;
   if (ks?.on) needs.push({ text: "Trading is stopped", why: ks.reason ?? "No reason was given", to: "/protect/switch", bad: true });
+  const apart = (controls.data?.brokers ?? []).filter(b => b.problem);
+  if (apart.length) needs.push({ text: "The book could not be checked against the broker", why: apart[0].problem!, to: "/protect/switch", bad: true });
   const n = approvals.data?.length ?? 0;
   if (n) needs.push({ text: n === 1 ? "One order waits for your decision" : `${n} orders wait for your decision`, why: approvals.data!.slice(0, 3).map(o => `${o.side} ${o.symbol}`).join(", "), to: "/invest/approvals" });
   const due = (expiry.data?.alerts.length ?? 0) + (expiry.data?.awaiting.length ?? 0);
@@ -41,7 +43,7 @@ export default function Today({ overview }: { overview: ReactNode }) {
           {needs.length > 0 && (
             <ul className="mt-4 divide-y divide-slate-600 rounded-xl border border-slate-600 bg-slate-900">
               {needs.map(x => (
-                <li key={x.to}>
+                <li key={x.text}>
                   <Link to={x.to} className="flex items-center gap-3 px-4 py-3 hover:bg-slate-800">
                     {x.bad && <AlertTriangle size={16} className="shrink-0 text-red-400" />}
                     <span className="min-w-0"><span className="block text-[15px] text-slate-100">{x.text}</span><span className="block truncate text-[13px] text-slate-400">{x.why}</span></span>

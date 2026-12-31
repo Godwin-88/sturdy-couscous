@@ -194,6 +194,20 @@ function Overview({ onOpen }: { onOpen: (sub: Sub) => void }) {
           </div>
         )}
       </Card>
+      {!!ctl.data?.brokers?.length && (
+        <Card title="Checked against the broker">
+          <ul className="divide-y divide-slate-800 text-xs">
+            {ctl.data.brokers.map(b => (
+              <li key={b.venue} className="py-2">
+                <span className="text-slate-200">{b.venue}</span>{" "}
+                {b.problem
+                  ? <span className="text-red-400">{b.problem}. Orders that add risk are refused; exits pass.</span>
+                  : <span className="text-slate-400">agrees, last checked {fmtTime(b.compared_at)}</span>}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
       <Card title="Drill into">
         <ul className="divide-y divide-slate-800">
           {drill.map(d => (

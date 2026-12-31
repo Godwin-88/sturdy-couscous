@@ -1,7 +1,9 @@
 import os
 from datetime import datetime
 import psycopg2
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+
+from common.connectors import BrokerUnavailable
 
 router = APIRouter(prefix="/positions", tags=["positions"])
 
@@ -57,7 +59,10 @@ async def get_portfolio():
     except Exception:
         _a = None
     if _a is not None and hasattr(_a, "is_configured") and _a.is_configured():
-        account = await _a.get_account()
+        try:
+            account = await _a.get_account()
+        except BrokerUnavailable as exc:
+            raise HTTPException(503, str(exc))
         hist = await _a.portfolio_history(days=30)
         nav_history = _normalise_nav(hist.get("nav_history", []))
         equity = float(account.get("equity", 0) or 0)

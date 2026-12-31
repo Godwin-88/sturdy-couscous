@@ -377,3 +377,4 @@ CREATE TABLE IF NOT EXISTS user_risk_prefs (
 \ir migrations/008_backups.sql
 \ir migrations/009_connectors.sql
 \ir migrations/010_workspaces.sql
+\ir migrations/011_comparison_state.sql

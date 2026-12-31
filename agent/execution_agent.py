@@ -21,14 +21,14 @@ from typing import Any
 from loguru import logger
 
 try:  # imported as agent.execution_agent (API) or execution_agent (agent container)
-    from agent.trading import oms, option_orders, packages, practice, reconcile, routes
+    from agent.trading import comparison, oms, option_orders, packages, practice, routes
     from agent.trading.db import connect
     from agent.trading.executor import Executor, OrderIntent
     from agent.trading.live import trading_mode
 except ModuleNotFoundError as _e:
     if _e.name not in ("agent", "agent.trading"):
         raise
-    from trading import oms, option_orders, packages, practice, reconcile, routes
+    from trading import comparison, oms, option_orders, packages, practice, routes
     from trading.db import connect
     from trading.executor import Executor, OrderIntent
     from trading.live import trading_mode
@@ -186,31 +186,16 @@ class ExecutionAgent:
         return await self.executor.mark_book(self.venue)
 
     async def reconcile(self) -> dict[str, Any] | None:
-        """Compare the ledger with the broker; a break trips the kill switch. Real brokers only."""
-        runs = []
+        """Compare the ledger with every real broker in use. A break trips the kill switch; a broker that
+        cannot be read is `unknown`, which stops new risk after 15 minutes (trading/comparison.py)."""
         with self.executor.connect() as conn:
-            chosen = self.executor.chosen(conn) or {}
-        for kind in routes.OPTIONS:
-            name = chosen.get(kind)
-            if name in PRACTICE:
-                with self.executor.connect() as conn:
-                    held = await practice.PracticeBroker(name).positions(conn, chosen["baseline"][kind], chosen["since"][kind])
-                    runs.append(reconcile.run(conn, held, venue=name))
-        broker = self._alpaca()
-        if broker is not None:
-            positions = await broker.client.get_positions()
-            with self.executor.connect() as conn:
-                runs.append(reconcile.run(conn, positions, venue="alpaca"))
+            chosen = self.executor.chosen(conn)
+        runs = [await comparison.compare(self.executor.connect, b, chosen) for b in self.executor.real_brokers(self.venue)]
         if not runs:
             return None
-        return {"ok": all(r["ok"] for r in runs), "checked": sum(r["checked"] for r in runs),
+        states = {r["state"] for r in runs}
+        return {"ok": states == {"ok"}, "state": next(s for s in ("break", "unknown", "ok") if s in states),
+                "unknown": [{"venue": r["venue"], "reason": r["reason"]} for r in runs if r["state"] == "unknown"],
+                "checked": sum(r["checked"] for r in runs),
                 "breaks": [b for r in runs for b in r["breaks"]], "halted": any(r["halted"] for r in runs),
                 "awaiting_assignment": [a for r in runs for a in r["awaiting_assignment"]]}
-
-    def _alpaca(self):
-        """The Alpaca broker if any kind of order goes there, else None."""
-        for asset_class in ("equity", "crypto"):
-            b = self.executor.broker_for(self.venue, asset_class)
-            if b.real and getattr(b, "name", "") == "alpaca":
-                return b
-        return None

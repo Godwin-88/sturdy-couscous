@@ -312,7 +312,8 @@ class Orchestrator:
                 synced = await self.execution_agent.sync_open_orders()
                 recon = await self.execution_agent.reconcile()
                 if recon is not None:
-                    audit["reconciliation"] = {"ok": recon["ok"], "breaks": len(recon["breaks"]),
+                    audit["reconciliation"] = {"ok": recon["ok"], "state": recon["state"],
+                                               "unknown": recon["unknown"], "breaks": len(recon["breaks"]),
                                                "halted": recon["halted"]}
                 executed = await self.execution_agent.run(
                     orders=approved_orders, cycle_id=cycle_id,
