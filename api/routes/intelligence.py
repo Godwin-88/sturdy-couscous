@@ -43,9 +43,21 @@ def get_news(name: Optional[str] = Query(None, max_length=12), hours: int = Quer
 
 @router.get("/macro")
 def get_macro():
-    """Upcoming macro events and pre-event signals written by MacroCalendarAgent."""
-    r   = _redis()
-    raw = r.get("graphalpha:macro_calendar")
-    if not raw:
-        return {"events": 0, "pre_event_signals": {}, "upcoming": []}
-    return json.loads(raw)
+    """Economic reports of the next 45 days and the next results of the names in use, with the cut in size now in force."""
+    import time
+    from datetime import timedelta
+    from agent.trading import agenda, register
+
+    now = time.time()
+    until = agenda._today(now) + timedelta(days=45)
+    reports, unknown = agenda.reports(until, now)
+    out = [{"name": e["title"], "symbol": None, "date": e["day"].isoformat(), "at": e["at"], "estimated": False, "impact": agenda.WEIGHT[e["title"]]} for e in reports]
+    for name in register.agent_names():
+        try:
+            out += [{"name": e["title"], "symbol": name, "date": e["day"].isoformat(), "at": e["at"], "estimated": e["estimated"],
+                     "impact": "HIGH"} for e in agenda.coming(name, until, now)]
+        except agenda.Unknown as exc:
+            unknown.append(str(exc))
+    cached = _redis().get("graphalpha:macro_calendar")
+    return {"upcoming": sorted(out, key=lambda e: (e["date"], e["symbol"] or "")), "unknown": unknown,
+            "pre_event_signals": json.loads(cached).get("pre_event_signals", {}) if cached else {}}

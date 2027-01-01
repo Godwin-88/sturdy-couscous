@@ -268,16 +268,18 @@ export interface NewsFeed { feed: string; since: string; last_answer: string | n
 export interface NewsResult { items: NewsItem[]; scores: Record<string, { score: number; stories: number }>; min_stories: number; feeds: NewsFeed[]; failed: number }
 
 export interface MacroEvent {
-  name:     string;
-  date:     string;
-  impact:   "HIGH" | "MEDIUM" | "LOW";
-  concepts: string[];
+  name:      string;
+  symbol:    string | null;
+  date:      string;
+  at:        "before" | "during" | "after" | null;
+  estimated: boolean;
+  impact:    "HIGH" | "MEDIUM" | "LOW";
 }
 
 export interface MacroResult {
-  events:            number;
   pre_event_signals: Record<string, number>;
   upcoming:          MacroEvent[];
+  unknown:           string[];
 }
 
 // ── API calls ──────────────────────────────────────────────────────────────────

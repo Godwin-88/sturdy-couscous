@@ -62,6 +62,7 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/pricing_context.py`, `common/treasury.py`, `infra/postgres/migrations/018_rates.sql` | What an option is priced with: the Treasury rate of its expiry, each cash dividend, our own volatility, and the tests of its quote |
 | `agent/trading/vol.py`, `infra/postgres/migrations/021_volatility.sql` | One volatility forecast per name and horizon (sizes), the day's surface and 30-day index stored in the last half hour, implied against expected |
 | `agent/trading/regimes.py`, `agent/regime_agent.py` | Calm, nervous, crisis as probabilities (hidden Markov model, fitted each January, each session stored once); the direction is a separate label |
+| `agent/trading/agenda.py`, `agent/macro_calendar.py`, `infra/postgres/migrations/022_calendar.sql` | Fed decisions, price and jobs reports, company results; the move options expect of results, and whether volatility may be sold over them |
 | `agent/trading/news.py`, `news_agent.py`, `infra/postgres/migrations/019_news.sql` | News store: `first_seen_at` is the only time a test may use; novelty, copies, scores |
 | `common/reader.py`, `agent/trading/names.py` | The one model call that sees outside text (no tools, fixed fields); which names a text or the user means |
 | `agent/answers.py` | Each number of an answer against the source it cites; false claims of a trade; the chat's calculator |
@@ -130,6 +131,7 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - An exchange's fee is in `where.FEES` only when its own page states it; otherwise it is None and the page says so.
 - A cycle ends `ok`, `failed` or `unknown` (old prices) and is always stored. A step that everything rests on goes in `Orchestrator.NEEDED`.
 - An unknown market state is "Unknown", never "Neutral": no strategy is active and no bet is made. `regime_states`, `regime_models` and `iv_surface` only take new rows; a past day is never computed again.
+- No date of an event is guessed. `agenda.coming` raises `Unknown`; whoever sells volatility asks `agenda.sells_event` first, and an unknown calendar refuses.
 - A volatility is not a direction, and past volatility is never called the VIX. "Dear" or "cheap" needs 250 stored days of the name's own implied volatility.
 - An option without its rate, dividends or a two-sided quote has no Greeks and takes no new risk; nothing falls back to a default volatility.
 - `book_view` must give the gate's numbers (`test_book_view.py` compares them). A figure that is not known is `null` with its reason, never 0.

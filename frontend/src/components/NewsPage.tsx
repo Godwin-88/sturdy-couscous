@@ -100,14 +100,19 @@ function Feeds({ data }: { data: NewsResult }) {
       <td className={clsx("px-2 py-2", f.problem || f.silent ? "text-amber-300" : "text-emerald-400")}>{f.problem ? f.problem[0].toUpperCase() + f.problem.slice(1) : f.silent ? "Nothing new for a day" : "Works"}</td></tr>)}</tbody></table></div>;
 }
 
+const WHEN = { before: "before the open", during: "during trading", after: "after the close" };
 function Calendar() {
   const { data, error } = usePolling(agentApi.macroLatest, 300_000);
   if (!data) return error ? <Failed what="The calendar could not be read" error={error} /> : <Loading />;
   const cuts = Object.entries(data.pre_event_signals);
-  return <div className="text-sm">
-    {cuts.length > 0 && <p role="status" className="mb-4 text-amber-300">Positions are made smaller before an event: {cuts.map(([c, v]) => `${c} ${Math.round(100 * v)}%`).join(", ")}.</p>}
-    {!data.upcoming.length ? <p className="text-slate-300">No event is known for the coming week.</p> : <ul>{data.upcoming.map((e, i) => <li key={i} className="flex flex-wrap items-baseline gap-x-4 border-b border-slate-800 px-2 py-2.5">
-      <span className="w-28 tabular-nums text-slate-300">{e.date}</span><span className="flex-1 font-medium text-slate-100">{e.name}</span><span className={e.impact === "HIGH" ? "text-amber-300" : "text-slate-400"}>{{ HIGH: "Large effect", MEDIUM: "Some effect", LOW: "Small effect" }[e.impact]}</span></li>)}</ul>}
+  return <div className="max-w-3xl space-y-4 text-sm">
+    {cuts.length > 0 && <p role="status" className="text-amber-300">New positions are smaller now: {cuts.map(([c, v]) => `${c} ${Math.round(100 * v)}%`).join(", ")}.</p>}
+    {data.unknown.map(u => <p key={u} role="status" className="text-amber-300">{u[0].toUpperCase() + u.slice(1)}.</p>)}
+    {!data.upcoming.length ? <p className="text-slate-300">{data.unknown.length ? "Nothing else is known for the next 45 days." : "Nothing is planned in the next 45 days."}</p> : <ul>{data.upcoming.map((e, i) => <li key={i} className="flex flex-wrap items-baseline gap-x-4 border-b border-slate-800 px-2 py-2.5">
+      <span className="w-28 tabular-nums text-slate-300">{new Date(`${e.date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" })}</span>
+      <span className="flex-1 font-medium text-slate-100">{e.symbol ? `${e.symbol}: results` : e.name}</span>
+      <span className="text-slate-300">{e.estimated ? "expected, not confirmed" : e.at ? WHEN[e.at] : ""}</span></li>)}</ul>}
+    <p className="text-xs text-slate-400">Federal Reserve decisions from its own page; consumer and producer prices and the jobs report from FRED; results of the companies the agent may trade from Yahoo. Other reports, such as GDP, are not followed.</p>
   </div>;
 }
 

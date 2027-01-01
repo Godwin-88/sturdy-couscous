@@ -419,11 +419,12 @@ def place_order(req: PlaceOrderRequest):
 @router.get("/vol-premium/{ticker}")
 def vol_premium(ticker: str):
     """Past, expected and implied volatility at 10, 21, 42 and 63 sessions, and whether options are dear (plan SR2)."""
-    from agent.trading import register, vol
+    from agent.trading import agenda, register, vol
 
     name = ticker.strip().upper()
     if why := register.problems([name], time.time()).get(name):
         raise HTTPException(status_code=404, detail=f"{name}: {why}")
+    agenda.refresh([name])
     try:
         return vol.premium(name)
     except vol.NoVolatility as exc:

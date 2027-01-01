@@ -107,7 +107,15 @@ def ideas(rows):
     return option_signal._build_cards(c, p, [STRAT], "SPY", "2027-01-15", "put", "Neutral", 0.5, 59, 1e6, 10.0, 2.25, "average")
 
 
-def test_an_idea_is_charged_and_dropped_when_the_costs_eat_it(rows):
+def test_volatility_is_not_sold_when_the_calendar_is_unknown(rows):
+    """Nobody knows this name's results in the test database: every card that sells volatility is refused with the reason."""
+    cards, rejected = ideas(rows)
+    assert not cards and "not in the asset list" in rejected[0]["reason"]
+
+
+def test_an_idea_is_charged_and_dropped_when_the_costs_eat_it(rows, monkeypatch):
+    from agent import option_signal
+    monkeypatch.setattr(option_signal.agenda, "sells_event", lambda *a, **k: None)      # no results before the expiry
     cards, _ = ideas(rows)
     c = cards[0]
     best = sum(100 * l["mid"] * (-1 if l["side"].startswith("buy") else 1) for l in c["legs"])

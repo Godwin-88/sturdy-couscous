@@ -38,7 +38,7 @@ from alpaca_data import provider
 from execution_agent import ExecutionAgent
 from research_agent import ResearchAgent
 from news_agent import NewsAgent
-from macro_calendar import MacroCalendarAgent
+from macro_calendar import MacroCalendarAgent, not_known
 from kg_signal_generator import KGSignalGenerator
 from common import events
 from common.db import connect
@@ -104,6 +104,7 @@ class Orchestrator:
         self._screened       = float("-inf")
         self._screening      = None
         self._storing        = None
+        self._macro: dict    = not_known("the calendar has not been read yet")
         self._last_news: dict = {}   # NewsAgent runs every NEWS_EVERY ticks; reuse between runs
 
     async def _get_portfolio_state(self) -> dict:
@@ -193,18 +194,13 @@ class Orchestrator:
                     self._last_news = {}     # yesterday's news is not today's forecast
 
             # ── Step 2b: Macro calendar (slower cycle) ─────────────────────────
-            macro_result: dict = {}
             if self._tick % MACRO_EVERY == 0:
-                try:
-                    with events.span("macro") as ev:
-                        macro_result = await self.macro_agent.run(lookahead_days=7)
-                        ev.set(events=macro_result.get("events", 0))
-                    await self._cache_macro(macro_result)
-                    audit["steps"].append({"agent": "MacroCalendarAgent", "status": "ok",
-                                           "events": macro_result.get("events", 0)})
-                    logger.info(f"MacroCalendarAgent: {macro_result.get('events', 0)} events ahead")
-                except Exception as e:
-                    logger.warning(f"MacroCalendarAgent failed: {e}")
+                with events.span("macro") as ev:
+                    self._macro = await self._read_macro()
+                    ev.set(events=self._macro["events"])
+                audit["steps"].append({"agent": "MacroCalendarAgent", "status": "ok" if not self._macro["why"] else "unknown",
+                                       "events": self._macro["events"]})
+            macro_result = self._macro          # it holds until the next reading, not for one cycle only
 
             # ── Step 2c: KG Formula signals ────────────────────────────────────
             kg_signals: list[dict] = []
@@ -704,9 +700,21 @@ class Orchestrator:
         }))
         await r.aclose()
 
+    async def _read_macro(self) -> dict:
+        try:
+            result = await self.macro_agent.run(lookahead_days=7)
+        except Exception as e:
+            logger.warning(f"MacroCalendarAgent failed: {type(e).__name__}: {e}")
+            result = not_known("the calendar could not be read")
+        try:
+            await self._cache_macro(result)
+        except Exception as e:
+            logger.warning(f"calendar not shown: {type(e).__name__}")
+        return result
+
     async def _cache_macro(self, macro_result: dict):
         r = aioredis.from_url(self._redis_url())
-        await r.set("graphalpha:macro_calendar", json.dumps(macro_result), ex=3600)
+        await r.set("graphalpha:macro_calendar", json.dumps(macro_result), ex=3 * 3600)
         await r.aclose()
 
     async def _notify_halt(self, drawdown: float):
