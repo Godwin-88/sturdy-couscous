@@ -41,10 +41,10 @@ from research_agent import ResearchAgent
 from news_agent import NewsAgent
 from macro_calendar import MacroCalendarAgent, not_known
 from kg_signal_generator import KGSignalGenerator
-from common import events
+from common import clock, events
 from common.db import connect
 from hedge_agent import HedgeAgent
-from trading import breadth, edges, formulas, register, scores, screener, vol
+from trading import breadth, edges, formulas, market, register, scores, screener, vol
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent

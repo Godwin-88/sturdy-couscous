@@ -282,6 +282,18 @@ def test_five_silent_sessions_of_a_formula_open_one_case(db):
     assert "said nothing for 5 sessions: no prices" in cases.open_case(db, "silent formula", "f_x")["what"] and cases.open_case(db, "silent formula", "f_y") is None
 
 
+def test_the_cycle_notes_what_each_formula_said(db):
+    """The names it uses were not imported once, and the warning hid it."""
+    import orchestrator as o
+    from types import SimpleNamespace
+    me = o.Orchestrator.__new__(o.Orchestrator)
+    me.kg_signals = SimpleNamespace(said={"f_x": None, "f_y": "no prices"})
+    me._note_formulas()
+    with db.cursor() as cur:
+        cur.execute("SELECT count(*) FROM formula_days")
+        assert cur.fetchone()[0] == 2
+
+
 def test_signals_without_prices_are_a_failure(monkeypatch):
     import pandas as pd
     import signal_agent as s
