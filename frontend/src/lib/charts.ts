@@ -2,7 +2,7 @@ import { API_BASE } from "@/lib/api";
 
 export type RangeId = "1D" | "5D" | "1M" | "3M" | "6M" | "1Y" | "5Y" | "MAX";
 export type SourceId = "auto" | "yahoo" | "kraken" | "alpaca";
-export type ViewId = "auto" | "growth" | "actual" | "scaled";
+export type ViewId = "auto" | "growth" | "actual" | "scaled" | "delta" | "gamma" | "theta" | "vega";
 
 export interface ChartType {
   id: string; code: string; name: string; group: string; hint: string;
@@ -35,7 +35,7 @@ export type ChartData = { type: string; symbols: string[]; range: RangeId | null
       | { kind: "tpo"; step: number; rows: { p: number; s: string }[]; poc: number; lo: number; hi: number; last: number; ib_low: number; ib_high: number; session: string }
       | { kind: "footprint"; step: number; first: number; rows: number; cols: { t: string; o: number; c: number; delta: number; cells: { r: number; sell: number; buy: number }[] }[] }
       | { kind: "depth"; bids: { p: number; q: number }[]; asks: { p: number; q: number }[] }
-      | { kind: "curve"; x: "term" | "strike"; unit: string; lines: { name: string; date: string; points: [number, number][] }[] }
+      | { kind: "curve"; x: "term" | "strike"; unit: string; what?: string; lines: { name: string; date: string; points: [number, number][] }[] }
       | { kind: "matrix"; scale: "sequential" | "diverging"; unit?: string; columns: string[]; rows: { name: string; date?: string; cells: Num[] }[] }
       | { kind: "months"; rows: { y: number; m: number; r: number }[] }
       | { kind: "rotation"; benchmark: string; tails: { name: string; points: { x: number; y: number }[] }[] }
@@ -82,6 +82,15 @@ export function parseLine(s: string): LineSpec {
   return { source: m?.[1] ?? "", code: m?.[2] ?? s, field: m?.[3] ?? "" };
 }
 export const writeLine = (l: LineSpec) => (l.source ? `${l.source}:` : "") + l.code + (l.field ? `@${l.field}` : "");
+const OCC = /^([A-Z]{1,6}\d?)(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/;
+const FIRST = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** An option contract as people write it: SPY 720C 29 Jan 27. Null for anything else. */
+export function contractName(code: string): { under: string; leg: string; expiry: string; full: string; call: boolean; strike: number } | null {
+  const m = OCC.exec(code); if (!m) return null;
+  const strike = Number(m[6]) / 1000, leg = `${strike}${m[5]}`, expiry = `${Number(m[4])} ${FIRST[Number(m[3]) - 1]} ${m[2]}`;
+  return { under: m[1], leg, expiry, full: `${m[1]} ${leg} ${expiry}`, call: m[5] === "C", strike };
+}
+export const sayLine = (s: string) => { const l = parseLine(s); return (contractName(l.code)?.full ?? l.code) + (l.field ? ` ${l.field === "iv" ? "implied volatility" : l.field}` : ""); };
 export const isPriceSource = (s: string) => ["", "auto", "yahoo", "kraken", "alpaca"].includes(s);
 
 const ORDER: RangeId[] = ["1D", "5D", "1M", "3M", "6M", "1Y", "5Y", "MAX"];
@@ -124,6 +133,29 @@ export function newPanel(t: ChartType, page: PageContext, symbols: string[] = []
   else for (const s of BASKET) if (sy.length < Math.min(t.max, t.max > 2 ? 4 : t.min) && sy.length > 0 && !symbols.length && !sy.includes(s)) sy.push(s);
   return { id: `p${Math.random().toString(36).slice(2, 9)}`, type: t.id, symbols: sy.slice(0, t.max || 0), linked,
     range: fitRange(t, range ?? page.range), source: source ?? page.source, view: "auto" };
+}
+
+/** A workspace that another page asks for: its name in the menu and its first charts. `about`: "options" for the options of a name; contracts come as a list. */
+export function focusFor(focus: string, about: string | null): { name: string; layout: Pick<WorkspaceData, "panels" | "context"> } {
+  const codes = [...new Set(focus.trim().toUpperCase().split(",").filter(Boolean))].slice(0, 4), legs = codes.map(contractName);
+  if (legs.length && legs.every(Boolean)) {
+    const l = legs.map(x => x!), same = l.every(x => x.expiry === l[0].expiry);
+    const name = same ? `${l[0].under} ${l.map(x => x.leg).join(" ")} ${l[0].expiry}` : `${l[0].under} ${l.map(x => `${x.leg} ${x.expiry}`).join(", ")}`;
+    return { name: name.slice(0, 60), layout: { context: { symbol: l[0].under, range: "6M", source: "auto" }, panels: ["", "iv", "delta", "gamma", "theta", "vega"].map((field, i) =>
+      ({ id: `p${i + 1}`, type: codes.length > 1 ? "compare" : "line", symbols: codes.map(code => writeLine({ source: "option", code, field })), linked: true, range: "6M", source: "auto", view: codes.length > 1 ? "actual" : "auto" })) } };
+  }
+  const symbol = codes[0] ?? "";
+  if (about === "options") return { name: `${symbol} options`, layout: { context: { symbol, range: "1Y", source: "auto" }, panels: ([["skew", "auto"], ["vol-surface", "auto"], ["greeks-strike", "delta"], ["greeks-strike", "gamma"], ["greeks-strike", "theta"], ["greeks-strike", "vega"]] as [string, ViewId][])
+    .map(([type, view], i) => ({ id: `p${i + 1}`, type, symbols: [symbol], linked: true, range: "1Y", source: "auto", view })) } };
+  return { name: symbol, layout: focusOn(symbol) };
+}
+
+/** The first charts of a workspace about one name: its price, against the market, its falls, where it traded, its months, and its options or its order book. */
+function focusOn(symbol: string): Pick<WorkspaceData, "panels" | "context"> {
+  const coin = isCrypto(symbol), beside = coin ? (symbol === "BTC-USD" ? "ETH-USD" : "BTC-USD") : symbol === "SPY" ? "QQQ" : "SPY";
+  const one = (type: string, more: Partial<Panel> = {}): Panel => ({ id: type.replace(/\W/g, "").slice(0, 12), type, symbols: [symbol], linked: true, range: "1Y", source: "auto", view: "auto", ...more });
+  return { context: { symbol, range: "1Y", source: "auto" },
+    panels: [one("candles"), one("compare", { symbols: [symbol, beside] }), one("drawdown"), one("volume-profile"), one("months", { linked: false, range: "5Y" }), one(coin ? "depth" : "skew")] };
 }
 
 /** "AAPL GPC 1Y", "kraken BTC-USD GP", "SPY TLT COMP 5Y", or just "AAPL". */

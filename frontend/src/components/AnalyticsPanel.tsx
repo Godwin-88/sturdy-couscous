@@ -1,6 +1,7 @@
 // GraphAlpha Analytics Intelligence Platform — Frontend Component
 // Phase 1: Universal Time Series Selector + Descriptive Statistics
 
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -226,6 +227,7 @@ export default function AnalyticsPanel() {
         <div className="flex items-center gap-2">
           <Search size={14} className="text-brand-400" />
           <span className="text-xs font-semibold text-slate-200 uppercase tracking-wider">Time Series Selector</span>
+          {selectedSeries.split(":")[1] && /^(px|yf)$/.test(selectedSeries.split(":")[0]) && <OpenInWorkspace symbol={selectedSeries.split(":")[1]} text="Open in workspace" className="text-xs text-brand-400 hover:underline" />}
           {chainUnderlying && (
             <span className="ml-auto flex items-center gap-1 text-[10px] font-mono text-brand-300 bg-brand-950/40 border border-brand-500/30 rounded px-2 py-0.5">
               <Link2 size={10} />

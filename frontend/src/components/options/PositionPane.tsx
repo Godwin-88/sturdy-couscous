@@ -1,3 +1,4 @@
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
 import { Reason, enough } from "@/components/orders/Reason";
 import { Term } from "@/components/info/Info";
 import { useEffect, useState } from "react";
@@ -36,10 +37,12 @@ export function PositionPane({ q }: { q: Opt }) {
           <li key={l.symbol} className="flex items-center gap-2 border-b border-slate-700 py-1.5">
             <span className="w-20 shrink-0 font-medium">{l.quantity > 0 ? "Buy" : "Sell"} {Math.abs(l.quantity)}</span>
             <span className="min-w-0 flex-1">{occName(o)}<span className="block text-xs text-slate-400">{expiryName(o.expiry)}{r && !stale ? `, bid ${r.bid.toFixed(2)}, ask ${r.ask.toFixed(2)}` : ""}</span></span>
+            <OpenInWorkspace symbol={occName(o)} contracts={[l.symbol]} />
             <button aria-label={`One less ${occName(o)}`} onClick={() => q.add(l.symbol, l.quantity > 0 ? -1 : 1)} className="rounded p-1 text-slate-300 hover:bg-slate-700"><Minus size={14} /></button>
             <button aria-label={`One more ${occName(o)}`} onClick={() => q.add(l.symbol, l.quantity > 0 ? 1 : -1)} className="rounded p-1 text-slate-300 hover:bg-slate-700"><Plus size={14} /></button>
             <button aria-label={`Take out ${occName(o)}`} onClick={() => q.setLegs(q.legs.filter(x => x !== l))} className="rounded p-1 text-slate-300 hover:bg-slate-700"><X size={14} /></button>
           </li>); })}</ul>
+      <OpenInWorkspace symbol="this position" contracts={q.legs.map(l => l.symbol)} text="Price and Greeks over time" className="text-brand-400 hover:underline" />
       {q.legs.length > 1 && <div className="flex items-center gap-2"><span className="text-slate-300">Number of these</span>
         <button aria-label="One fewer" disabled={n <= 1} onClick={() => scale(n - 1)} className={`${button} px-2`}><Minus size={14} /></button><span className="w-8 text-center tabular-nums">{n}</span>
         <button aria-label="One more" onClick={() => scale(n + 1)} className={`${button} px-2`}><Plus size={14} /></button></div>}

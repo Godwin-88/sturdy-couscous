@@ -17,6 +17,7 @@ from loguru import logger
 from pydantic import BaseModel, Field, field_validator
 
 import chart_feeds as feeds
+import option_history
 from agent.trading import pricing_context, quant
 from agent.trading.db import connect
 from chart_feeds import DAYS, EVERY, FINE, RANGES, SPOKEN, NoData, Yahoo, cached, iso, many, when
@@ -29,7 +30,7 @@ MAX_PANELS = 6
 MAX_WORKSPACES = 50
 ALL, FINE_R = RANGES, list(FINE)
 PRICES = ["auto", "yahoo", "kraken", "alpaca"]     # sources a price chart can use
-ANY = PRICES + ["treasury", "fred", "ledger"]
+ANY = PRICES + ["treasury", "fred", "ledger", "option"]
 
 DOW = ("AAPL AMGN AMZN AXP BA CAT CRM CSCO CVX DIS GS HD HON IBM JNJ JPM KO MCD MMM MRK MSFT NKE NVDA PG SHW TRV "
        "UNH V VZ WMT").split()
@@ -58,6 +59,7 @@ CATALOG: List[Dict[str, Any]] = [
     dict(id="slope", code="CRV", name="Curve slope", group="Curves and relations", min=0, max=0, sources=["treasury"], hint="Ten-year minus two-year yield", ranges=["3M", "6M", "1Y"]),
     dict(id="skew", code="SKEW", name="Volatility skew", group="Curves and relations", min=1, max=1, sources=["yahoo"], hint="Expected movement by strike, three expiries", ranges=[]),
     dict(id="vol-surface", code="OVME", name="Volatility surface", group="Curves and relations", min=1, max=1, sources=["yahoo"], hint="Expected movement by strike and expiry", ranges=[]),
+    dict(id="greeks-strike", code="GKS", name="Greeks by strike", group="Curves and relations", min=1, max=1, views=["delta", "gamma", "theta", "vega"], sources=["yahoo"], hint="Delta, gamma, theta or vega of calls by strike, three expiries", ranges=[]),
     dict(id="rotation", code="RRG", name="Relative rotation", group="Curves and relations", min=2, max=7, sources=["yahoo"], hint="Who leads and who lags the first symbol", ranges=[]),
     dict(id="correlation", code="CORR", name="Correlation", group="Curves and relations", min=2, max=8, sources=PRICES, hint="Which prices move together", ranges=["3M", "6M", "1Y", "5Y"]),
     dict(id="breadth", code="ADL", name="Advance and decline", group="Curves and relations", min=0, max=0, sources=["yahoo"], hint="How many of the Dow 30 rise or fall", ranges=["3M", "6M", "1Y"]),
@@ -89,6 +91,8 @@ def sources() -> List[Dict[str, Any]]:
         {"id": "fred", "name": "FRED", "why_not": None if feeds.env("FRED_API_KEY") else "Connect FRED under Settings, Connections. The key is free.",
          "codes": named(feeds.FRED), "about": "Economic figures"},
         {"id": "ledger", "name": "Your account", "why_not": None, "codes": named(feeds.LEDGER), "about": "What the platform recorded"},
+        {"id": "option", "name": "Option contract", "why_not": option_history.why_not(), "fields": [{"id": "" if k == "price" else k, "name": v} for k, v in option_history.FIELDS.items()],
+         "about": "Price, implied volatility and Greeks of one contract, once a day"},
     ]
 
 
@@ -165,7 +169,7 @@ def option_chain(symbol: str, expiries: int) -> Dict[str, Any]:
             if iv:
                 pts.append((100 * k / spot, 100 * iv))
         if len(pts) >= 5:
-            out.append({"expiry": day, "days": dte, "points": cs.in_line(pts)})
+            out.append({"expiry": day, "days": dte, "points": cs.in_line(pts), "years": years, "rate": rate, "base": fwd * math.exp(-rate * years)})
     if not out:
         raise NoData(f"There are no options on {symbol} with a usable price on both sides right now. Outside market hours this is normal.")
     return {"spot": spot, "expiries": out, "t": last["t"]}
@@ -269,7 +273,7 @@ def compare(tokens: List[feeds.Token], source: str, rng: str, view: str) -> Dict
             idx = [i for i in prices if lines[i].cls == c]
             for cur in dict.fromkeys(lines[i].cur for i in idx):
                 pane([i for i in idx if lines[i].cur == cur], f"Price, {cur}" if cur else "Level", cur or "")
-    for c, title, unit in (("yield", "Rate", "%"), ("volatility", "Volatility per year", "%"), ("change", "Change", "%"), ("volume", "Volume", ""), ("money", "Account, USD", "USD")):
+    for c, title, unit in (("yield", "Rate", "%"), ("volatility", "Volatility per year", "%"), ("change", "Change", "%"), ("volume", "Volume", ""), *((g, option_history.FIELDS[g], "") for g in option_history.GREEKS), ("money", "Account, USD", "USD")):
         pane([i for i, ln in enumerate(lines) if ln.cls == c], title, unit)
     return {"kind": "time", "t": t, "panes": panes, "as_of": t[-1], "source": ", ".join(dict.fromkeys(ln.source for ln in lines)),
             "note": " ".join(notes) or None}
@@ -391,6 +395,11 @@ def build(kind: str, tokens: List[feeds.Token], rng: str, size: Optional[float],
         return {"kind": "curve", "x": "strike", "unit": "%", "as_of": o["t"], "source": "Yahoo Finance, option quotes",
                 "lines": [{"name": f"{e['days']} days", "date": e["expiry"], "points": e["points"]} for e in o["expiries"]],
                 "note": "Volatility from the middle of each quote, by the engine. Left out: early exercise, and quotes out of line with their neighbours."}
+    if kind == "greeks-strike":
+        o, which = option_chain(s, 3), view if view in option_history.GREEKS else "delta"
+        lines = cached(f"gk:{s}:{which}", 300, lambda: [{"name": f"{e['days']} days", "date": e["expiry"], "points": option_history.by_strike(e["points"], o["spot"], e["base"], e["years"], e["rate"], which)} for e in o["expiries"]])
+        return {"kind": "curve", "x": "strike", "unit": "", "what": which, "as_of": o["t"], "source": "Yahoo Finance quotes, worked out by our engine", "lines": [x for x in lines if x["points"]],
+                "note": "Calls, for one share, at the volatility of each strike. A put has the same gamma and vega, and the delta of the call minus one."}
     if kind == "vol-surface":
         o = option_chain(s, 6)
         edges = [80 + 4 * i for i in range(11)]
@@ -464,7 +473,7 @@ def _finite(x: Any) -> Any:
 
 Range = Literal["1D", "5D", "1M", "3M", "6M", "1Y", "5Y", "MAX"]
 Source = Literal["auto", "yahoo", "kraken", "alpaca"]
-View = Literal["auto", "growth", "actual", "scaled"]
+View = Literal["auto", "growth", "actual", "scaled", "delta", "gamma", "theta", "vega"]
 
 
 @router.get("/catalog")

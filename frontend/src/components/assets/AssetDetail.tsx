@@ -1,3 +1,5 @@
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
+import ChartInfo from "@/components/workspace/ChartInfo";
 import { Term } from "@/components/info/Info";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -38,7 +40,7 @@ export function AssetDetail({ symbol, universes, changed, loaded }: { symbol: st
         <p className="text-xs text-slate-400">{p ? `${p.source}${p.at ? `, ${new Date(p.at).toLocaleString()}` : ""}${p.bid && p.ask ? ` · bid ${money(p.bid)}, ask ${money(p.ask)}` : ""}` : a.stats_day ? `Close of ${a.stats_day}` : live.data?.problem ?? ""}</p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <button className="h-9 rounded-lg bg-brand-600 px-4 text-sm font-medium text-white hover:bg-brand-500 disabled:opacity-50" disabled={!!a.status.trade} onClick={() => setTicket(true)}>Trade</button>
-          <Link className={`${button} flex items-center`} to={`/workspace?add=${encodeURIComponent(a.symbol)}`}>Add to workspace</Link>
+          <OpenInWorkspace symbol={a.symbol} text="Open in workspace" className={button} />
           {a.class !== "crypto" && <Link className={`${button} flex items-center`} to={sectionUrl("options", a.symbol)}>Options</Link>}
         </div>
         {a.status.trade && <p className="mt-2 text-slate-300">It cannot be traded here: {a.status.trade}.</p>}
@@ -73,7 +75,7 @@ function Chart({ symbol }: { symbol: string }) {
   const d = got?.data;
   return (
     <div>
-      <div role="group" aria-label="Period" className="mb-1 flex">{RANGES.map(r => <button key={r} aria-pressed={r === range} onClick={() => setRange(r)} className={clsx("border-b-2 px-2.5 py-1 text-xs", r === range ? "border-brand-400 text-slate-100" : "border-transparent text-slate-400 hover:text-slate-200")}>{r}</button>)}</div>
+      <div role="group" aria-label="Period" className="mb-1 flex items-center">{RANGES.map(r => <button key={r} aria-pressed={r === range} onClick={() => setRange(r)} className={clsx("border-b-2 px-2.5 py-1 text-xs", r === range ? "border-brand-400 text-slate-100" : "border-transparent text-slate-400 hover:text-slate-200")}>{r}</button>)}<span className="ml-auto flex pr-1"><ChartInfo type="area" title={`${symbol}, ${range}`} symbols={[symbol.replace("/", "-")]} data={got?.range === range ? d : null} /></span></div>
       <div className={clsx("h-52 border border-slate-600 bg-[var(--chart-bg)]", got && got.range !== range && "opacity-40")}>
         {!got ? <p className="p-3 text-slate-400">Loading…</p> : got.error ? <p role="alert" className="p-3 text-red-400">{got.error}</p>
           : d?.status === "ok" ? <ErrorBoundary name="This chart"><ChartView d={d} shared={shared} /></ErrorBoundary> : <p className="p-3 text-slate-300">{d?.status === "unavailable" ? d.reason : ""}</p>}

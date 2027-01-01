@@ -1,6 +1,7 @@
 // GraphAlpha Context Menu Provider
 // Right-click on any chart element to analyze in Analytics Workspace
 
+import { workspaceOf } from "@/components/workspace/OpenInWorkspace";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
@@ -125,11 +126,11 @@ export default function ContextMenu({
       },
     },
     ...(menu.series.ticker ? [{
-      label: "Add chart to the workspace",
+      label: "Open in workspace",
       icon: <TrendingUp size={13} />,
       sub: [],
       onClick: () => {
-        navigate(`/workspace?add=${encodeURIComponent(menu.series!.ticker)}`);
+        navigate(workspaceOf(menu.series!.ticker));
         setMenu(s => ({ ...s, visible: false }));
       },
     }] : []),

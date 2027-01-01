@@ -1,3 +1,4 @@
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
 import { Term } from "@/components/info/Info";
 import clsx from "clsx";
 import { usePolling } from "@/hooks/usePolling";
@@ -29,7 +30,7 @@ export function Ideas({ q }: { q: Opt }) {
             const legs = readLegs(writeLegs(fromAgent(s.legs))), o = legs.length ? parseOcc(legs[0].symbol) : null, id = writeLegs(legs);
             return (
               <tr key={i} aria-current={open === id} onClick={() => q.set({ legs: id, expiry: o?.expiry ?? null })} className={clsx("cursor-pointer border-b border-slate-800 align-top hover:bg-slate-900", open === id && "bg-slate-800")}>
-                <td className="px-2 py-2"><button className="text-left font-medium text-slate-100 hover:underline">{s.strategy}</button>
+                <td className="px-2 py-2"><button className="text-left font-medium text-slate-100 hover:underline">{s.strategy}</button>{legs.length > 0 && <OpenInWorkspace symbol={s.strategy} contracts={legs.map(l => l.symbol)} className="ml-1 align-middle text-slate-400 hover:text-slate-100" />}
                   <span className="block text-xs text-slate-400">{o && expiryName(o.expiry)}: {legs.map(l => `${l.quantity > 0 ? "buy" : "sell"} ${Math.abs(l.quantity)} × ${occName(parseOcc(l.symbol)!)}`).join(", ")}</span>
                   <span className={clsx("block text-xs", s.worth_it ? "text-slate-300" : "text-amber-300")}>{s.worth_it && s.value ? `Of ${usd(s.value.before_costs)} before costs, ${usd(s.value.from_volatility)} comes from volatility and ${usd(s.value.from_direction)} from direction` : s.value?.why_not ? `Not worth it: ${s.value.why_not}` : "Its worth is not known"}</span></td>
                 <td className={clsx("px-2 py-2 text-right tabular-nums", s.worth_it ? "text-emerald-400" : "text-slate-300")}>{s.value ? usd(s.value.edge) : "Not known"}{s.worth_it && s.value?.contracts != null && <span className="block text-xs text-slate-300">{s.value.contracts ? `up to ${s.value.contracts} ${s.value.contracts === 1 ? "set" : "sets"}` : "smaller than one set"}</span>}</td>

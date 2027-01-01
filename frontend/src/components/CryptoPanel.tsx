@@ -1,3 +1,4 @@
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import {
   Search, RefreshCw, Loader2, Activity, TrendingUp, TrendingDown,
@@ -188,6 +189,7 @@ export default function CryptoPanel() {
         <div className="flex items-center gap-2 px-3 py-2 border-b border-slate-700 bg-slate-950">
           <LineIcon size={14} className="text-brand-400" />
           <span className="text-xs font-semibold uppercase tracking-widest text-slate-300">{pair} · 90d tape</span>
+          <OpenInWorkspace symbol={pair} text="Open in workspace" className="text-xs text-brand-400 hover:underline" />
           {atmDelta != null && (
             <span className="ml-auto text-xs font-mono text-slate-200">
               spot <b className="text-brand-300">${atmDelta.toLocaleString()}</b>

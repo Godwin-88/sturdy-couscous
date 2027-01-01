@@ -35,7 +35,7 @@ function Why({ term, onSize }: { term: string; onSize: () => void }) {
 }
 
 /** The mark ⓘ: hover or focus shows the explanation, a click keeps it open, Escape closes it. */
-export function Info({ entry, name, term, children }: { entry: Entry; name: string; term?: string; children?: ReactNode }) {
+export function Info({ entry, name, term, more, children }: { entry: Entry; name: string; term?: string; more?: () => ReactNode; children?: ReactNode }) {
   const level = useLevel(), id = useId();
   const at = useRef<HTMLSpanElement>(null), card = useRef<HTMLDivElement>(null), timer = useRef<number>();
   const [why, setWhy] = useState(false), [size, setSize] = useState(0);
@@ -46,8 +46,8 @@ export function Info({ entry, name, term, children }: { entry: Entry; name: stri
   useLayoutEffect(() => {
     if (!shown) { setPlace(undefined); return; }
     const r = at.current!.getBoundingClientRect(), h = card.current?.offsetHeight ?? 160, w = Math.min(WIDTH, window.innerWidth - 16);
-    setPlace({ left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)), top: r.bottom + 6 + h > window.innerHeight && r.top > h + 12 ? r.top - h - 6 : r.bottom + 6 });
-  }, [shown, level, size]);
+    setPlace({ left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)), top: r.bottom + 6 + h > window.innerHeight && r.top > h + 12 ? r.top - h - 6 : Math.max(8, Math.min(r.bottom + 6, window.innerHeight - h - 8)) });
+  }, [shown, level, size, entry[level === "off" ? "novice" : level]]);
   useEffect(() => { if (!shown) setWhy(false); }, [shown]);
   useEffect(() => {
     if (!shown) return;
@@ -68,9 +68,10 @@ export function Info({ entry, name, term, children }: { entry: Entry; name: stri
       {shown && createPortal(
         <div ref={card} id={id} role="tooltip" data-testid="info-card" onPointerEnter={() => soon(true, 0)} onPointerLeave={() => soon(false, 160)} onClick={e => e.stopPropagation()}
           style={{ width: `min(${WIDTH}px, calc(100vw - 16px))`, left: place?.left ?? 0, top: place?.top ?? 0, visibility: place ? "visible" : "hidden" }}
-          className="fixed z-[80] rounded-lg border border-slate-500 bg-slate-800 p-3 text-left text-[13px] font-normal normal-case leading-relaxed tracking-normal text-slate-200 shadow-xl">
+          className="fixed z-[80] max-h-[calc(100vh-16px)] overflow-y-auto rounded-lg border border-slate-500 bg-slate-800 p-3 text-left text-[13px] font-normal normal-case leading-relaxed tracking-normal text-slate-200 shadow-xl">
           <div className="font-semibold text-slate-100">{name}</div>
           <p className="mt-1 whitespace-pre-line">{entry[level]}</p>
+          {more?.()}
           {term && (why ? <Why term={term} onSize={() => setSize(s => s + 1)} /> : <button type="button" data-testid="why-open" onClick={() => { setKept(true); setWhy(true); }} className="mt-2 text-brand-400 hover:underline">Why is it worked out like this?</button>)}
           <div role="group" aria-label="How much to explain" className="mt-2.5 flex gap-1 border-t border-slate-600 pt-2">{LEVELS.map(l => (
             <button key={l} type="button" aria-pressed={l === level} onClick={() => { setKept(true); setLevel(l); }}

@@ -1,3 +1,4 @@
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
 import { Term } from "@/components/info/Info";
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -95,7 +96,7 @@ function Name({ name, data }: { name: string; data: NewsResult }) {
   return <div className="space-y-5 text-sm">
     <Rows of={[["Score of the last day", s ? <span className={toneCls(s.score)}>{num(s.score)}</span> : `None: fewer than ${data.min_stories} stories with a tone`], ...(s ? [["Stories counted", s.stories] as [string, React.ReactNode]] : []),
       ["Attention", attentionText(data.attention[name])]]} />
-    <div className="flex flex-wrap gap-5"><Link className="text-brand-400 hover:underline" to={sectionUrl("assets", name)}>Chart and figures</Link><Link className="text-brand-400 hover:underline" to={sectionUrl("controls", "strategies")}>Does news predict? Its record</Link></div>
+    <div className="flex flex-wrap gap-5"><Link className="text-brand-400 hover:underline" to={sectionUrl("assets", name)}>Chart and figures</Link><OpenInWorkspace symbol={name} text="Open in workspace" className="text-brand-400 hover:underline" /><Link className="text-brand-400 hover:underline" to={sectionUrl("controls", "strategies")}>Does news predict? Its record</Link></div>
     <section><h3 className="mb-1 font-medium text-slate-100">Last 5 days</h3>{!five ? <Loading /> : !five.items.length ? <p className="text-slate-300">Nothing.</p>
       : <ul>{five.items.map(i => <li key={i.id} className="border-b border-slate-800 py-2"><Link className="text-slate-100 hover:underline" to={`${sectionUrl("intelligence", "stories", i.id)}?days=5`}>{i.title}</Link>
         <div className="text-xs text-slate-400"><span className={toneCls(i.tone)}>{toneText(i.tone)}</span>, {at(i.published_at ?? i.first_seen_at)}</div></li>)}</ul>}</section>

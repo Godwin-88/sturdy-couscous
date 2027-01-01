@@ -39,3 +39,14 @@ def test_known_words_carry_their_explanation():
     bare = [f"{f.name}: {w}" for f in (SRC / "components").rglob("*.tsx") if f.name not in old
             for _, w in re.findall(r"<(th|dt|h2|h3)\b[^<]*>([^<>{}]+)</\1>", f.read_text()) if w.strip().lower() in KNOWN]
     assert not bare, bare
+
+
+def test_every_chart_type_is_explained():
+    """Each chart of the Workspace has its information mark with four texts (frontend/src/lib/chartInfo.ts)."""
+    info = (SRC / "lib" / "chartInfo.ts").read_text()
+    types = info[info.index("const TYPES"):info.index("const GREEK")]
+    have = {a or b: re.findall(r'"((?:[^"\\]|\\.)*)"', body) for a, b, body in re.findall(r'^  (?:"([a-z-]+)"|([a-z]+)): e\((.+)\),$', types, re.M)}
+    catalog = (SRC.parents[1] / "api" / "routes" / "charts.py").read_text()
+    ids = set(re.findall(r'dict\(id="([a-z-]+)", code=', catalog))
+    assert ids and ids == set(have), ids ^ set(have)
+    assert all(len(t) == 4 and all(len(x) > 20 for x in t) for t in have.values())

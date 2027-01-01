@@ -1,3 +1,4 @@
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
 import { useEffect, useState } from "react";
 import { apiFetch, type OptionContractRow } from "@/lib/api";
 import { LineChart } from "./LineChart";
@@ -57,6 +58,7 @@ export function Volatility({ rows, spot, name }: { rows: OptionContractRow[]; sp
   const mid = pct(at(spot).implied_volatility)!, low = pct(at(spot * 0.9).implied_volatility)!, high = pct(at(spot * 1.1).implied_volatility)!;
   return (
     <div className="space-y-4 px-4 py-4 text-sm">
+      <OpenInWorkspace symbol={name} about="options" text="Skew, surface and Greeks in the workspace" className="text-brand-400 hover:underline" />
       <p className="text-slate-300">At today’s price, {name} options imply {mid.toFixed(1)}% a year, about {(mid / Math.sqrt(252)).toFixed(1)}% on an ordinary day.
         {x[0] <= spot * 0.91 && x[x.length - 1] >= spot * 1.09 && ` Strikes 10% lower imply ${low.toFixed(1)}%, 10% higher ${high.toFixed(1)}%: ${low > high + 0.5 ? "protection against a fall costs more than a bet on a rise" : high > low + 0.5 ? "a bet on a rise costs more than protection against a fall" : "both sides cost about the same"}.`}</p>
       <LineChart x={x} lines={[{ name: "Volatility", y: used.map(r => pct(r.implied_volatility)), hue: 0 }]} band={{ lo: used.map(r => pct(r.iv_bid)), hi: used.map(r => pct(r.iv_ask)) }}

@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 import httpx
 from loguru import logger
 
+import option_history
 from agent.trading.db import connect
 from common import chart_shapes as cs
 from common.chart_shapes import NotEnough
@@ -357,6 +358,12 @@ def parse(raw: str) -> Token:
     raw = raw.strip()
     head, _, rest = raw.rpartition(":")
     code, _, fld = rest.partition("@")
+    if head.lower() in ("", "option") and option_history.is_contract(code.upper()):
+        if fld.lower() not in ("", *option_history.FIELDS):
+            raise ValueError(f"“{fld[:24]}” is not a figure of an option.")
+        return Token("option", code.upper(), "" if fld.lower() == "price" else fld.lower())
+    if head.lower() == "option":
+        raise ValueError(f"“{rest[:24]}” is not an option contract. Open one from Invest, Options.")
     m = TOKEN.match((head.lower() + ":" if head else "") + code.upper() + ("@" + fld.lower() if fld else ""))
     if not m:
         raise ValueError(f"“{raw[:24]}” is not a symbol.")
@@ -399,6 +406,16 @@ def line(t: Token, default: str, rng: str, every: Optional[str] = None) -> Line:
     elif t.source == "ledger":
         name, cls = LEDGER[t.code]
         out = Line(name, ledger(t.code, rng), cls, "Your ledger", "", cur="USD")
+    elif t.source == "option":
+        if why := option_history.why_not():
+            raise NoData(why)
+        which = t.field or "price"
+        got_ = cached(f"og:{t.code}", 600, lambda: option_history.days(t.code, treasury("1Y")))
+        rows = [{"t": r["t"], "c": r[which]} for r in since(got_, rng) if r[which] is not None]
+        if len(rows) < 2:
+            raise NoData(f"{option_history.name(t.code)} has fewer than two days with a trade{'' if which == 'price' else ' that fits a volatility'} in this period. Few contracts trade every day; choose a longer period or a strike nearer to the price.")
+        out = Line(f"{option_history.name(t.code)} {option_history.FIELDS[which].lower()}", rows, {"price": "price", "iv": "volatility"}.get(which, which), "Alpaca, worked out by our engine", "1d", cur="USD" if which == "price" else None,
+                   notes=["From the last trade of each day, which can be hours older than the close of its stock."])
     else:
         feed = pick(t.source or default, t.code)
         bars, cur, got = feed.bars(t.code, rng, every)
