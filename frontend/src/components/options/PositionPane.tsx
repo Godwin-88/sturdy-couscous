@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import clsx from "clsx";
@@ -47,7 +48,7 @@ export function PositionPane({ q }: { q: Opt }) {
 }
 
 function Result({ p }: { p: OptionPosition }) {
-  const row = (label: string, value: string, title?: string) => <div title={title} className="flex justify-between gap-2 border-b border-slate-700 py-1.5"><dt className="text-slate-400">{label}</dt><dd className="text-right tabular-nums text-slate-100">{value}</dd></div>;
+  const row = (label: string, value: string, title?: string) => <div title={title} className="flex justify-between gap-2 border-b border-slate-700 py-1.5"><dt className="text-slate-400"><Term>{label}</Term></dt><dd className="text-right tabular-nums text-slate-100">{value}</dd></div>;
   const limit = (v: number | null, none: string) => (p.note ? "No single figure" : v === null ? none : usd(v));
   return (
     <div>

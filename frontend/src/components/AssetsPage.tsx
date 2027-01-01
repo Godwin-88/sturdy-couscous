@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import clsx from "clsx";
@@ -198,9 +199,9 @@ function Results({ q, page, filters, chosen, narrow }: { q: Query; page: AssetPa
       <table className="w-full text-sm">
         <thead className="sticky top-0 z-10 bg-slate-950 text-xs text-slate-400 shadow-[inset_0_-1px_0] shadow-slate-600"><tr>
           <th className="w-9 px-2"><span className="sr-only">Choose</span></th><Head id="symbol">Name</Head><Head id="price" right title={FIG.price.what}>Price</Head>
-          {cols === "signals" && <th scope="col" className="px-2 py-2 text-left font-normal">Forecast</th>}
-          {columns.map((c, i) => <Head key={c} id={c} cls={i ? "hidden sm:table-cell" : undefined} right title={FIG[c].what}>{FIG[c].short}</Head>)}
-          {!narrow && <th scope="col" className="hidden px-2 py-2 text-left font-normal md:table-cell">Half a year</th>}</tr></thead>
+          {cols === "signals" && <th scope="col" className="px-2 py-2 text-left font-normal"><Term>Forecast</Term></th>}
+          {columns.map((c, i) => <Head key={c} id={c} cls={i ? "hidden sm:table-cell" : undefined} right title={FIG[c].what}><Term id={FIG[c].label}>{FIG[c].short}</Term></Head>)}
+          {!narrow && <th scope="col" className="hidden px-2 py-2 text-left font-normal md:table-cell"><Term>Half a year</Term></th>}</tr></thead>
         <tbody>{rows.map(a => {
           const p = prices[a.symbol], price = p?.price ?? a.price;
           return (

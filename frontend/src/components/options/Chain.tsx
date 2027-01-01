@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useMemo, useRef, useEffect } from "react";
 import clsx from "clsx";
 import type { OptionContractRow } from "@/lib/api";
@@ -54,8 +55,8 @@ export function Chain({ q, rows, spot }: { q: Opt; rows: OptionContractRow[]; sp
   const figures = (r: OptionContractRow | undefined, side: "call" | "put") => (side === "call" ? set.cols : [...set.cols].reverse()).map((c, i) => (
     <td key={c} title={r?.problem ?? undefined} className={clsx("whitespace-nowrap px-2 py-0.5 text-right tabular-nums text-slate-300", hide(i, side))}>{r ? COL[c].show(r) || <span className="text-slate-500">–</span> : ""}</td>));
   const heads = (side: "call" | "put") => (side === "call" ? set.cols : [...set.cols].reverse()).map((c, i) => (
-    <th key={c} scope="col" title={COL[c].what} className={clsx("px-2 py-1.5 text-right font-normal", hide(i, side))}>{COL[c].label}</th>));
-  const quote = <><th scope="col" className="w-16 px-2 py-1.5 text-right font-normal">Bid</th><th scope="col" className="w-16 px-2 py-1.5 text-right font-normal">Ask</th></>;
+    <th key={c} scope="col" title={COL[c].what} className={clsx("px-2 py-1.5 text-right font-normal", hide(i, side))}><Term>{COL[c].label}</Term></th>));
+  const quote = <><th scope="col" className="w-16 px-2 py-1.5 text-right font-normal"><Term>Bid</Term></th><th scope="col" className="w-16 px-2 py-1.5 text-right font-normal"><Term>Ask</Term></th></>;
   const bad = rows.filter(r => r.problem && (r.bid || r.ask)).length;
 
   return (
@@ -72,7 +73,7 @@ export function Chain({ q, rows, spot }: { q: Opt; rows: OptionContractRow[]; sp
         <thead className="sticky top-0 z-10 bg-slate-950 text-xs text-slate-400 shadow-[inset_0_-1px_0] shadow-slate-600">
           <tr>{set.cols.map((c, i) => <td key={c} className={hide(i, "call")} />)}<th colSpan={2} scope="colgroup" className="pt-1.5 text-center font-medium text-slate-200">Calls</th>
             <td /><th colSpan={2} scope="colgroup" className="pt-1.5 text-center font-medium text-slate-200">Puts</th>{set.cols.map((c, i) => <td key={c} className={hide(i, "put")} />)}</tr>
-          <tr>{heads("call")}{quote}<th scope="col" className="px-2 py-1.5 text-center font-normal">Strike</th>{quote}{heads("put")}</tr></thead>
+          <tr>{heads("call")}{quote}<th scope="col" className="px-2 py-1.5 text-center font-normal"><Term>Strike</Term></th>{quote}{heads("put")}</tr></thead>
         <tbody>{shown.map(l => {
           const at = lines[above] === l;
           return (

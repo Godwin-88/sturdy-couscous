@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import ChartView, { hue } from "@/components/workspace/ChartView";
@@ -37,8 +38,8 @@ export function Compare({ symbols }: { symbols: string[] }) {
           <p className="mt-1 text-xs text-slate-400">{c.first} to {c.last}, {c.days} days that all of them have</p></div>
         <div className="overflow-x-auto"><h3 className="mb-1 font-medium text-slate-100">Side by side</h3>
           <table className="w-full"><thead className="text-xs text-slate-400"><tr><td />{c.symbols.map((s, i) => <th key={s} scope="col" className="px-1.5 py-1 text-right font-normal"><span className="mr-1 inline-block h-0.5 w-3 align-middle" style={{ background: hue(i) }} aria-hidden />{s}</th>)}</tr></thead>
-            <tbody>{ROWS.map(r => <tr key={r} className="border-t border-slate-700"><th scope="row" title={FIG[r].what} className="py-1.5 text-left font-normal text-slate-400">{FIG[r].short}</th>{a.map(x => <td key={x.symbol} className="px-1.5 text-right tabular-nums">{show(r, x[r]) || "–"}</td>)}</tr>)}</tbody></table></div>
-        <div className="overflow-x-auto"><h3 className="mb-1 font-medium text-slate-100">How they move together</h3>
+            <tbody>{ROWS.map(r => <tr key={r} className="border-t border-slate-700"><th scope="row" title={FIG[r].what} className="py-1.5 text-left font-normal text-slate-400"><Term id={FIG[r].label}>{FIG[r].short}</Term></th>{a.map(x => <td key={x.symbol} className="px-1.5 text-right tabular-nums">{show(r, x[r]) || "–"}</td>)}</tr>)}</tbody></table></div>
+        <div className="overflow-x-auto"><h3 className="mb-1 font-medium text-slate-100"><Term>How they move together</Term></h3>
           <table className="w-full"><thead className="text-xs text-slate-400"><tr><td />{c.symbols.map(s => <th key={s} scope="col" className="px-1.5 py-1 text-right font-normal">{s}</th>)}</tr></thead>
             <tbody>{c.symbols.map((s, i) => <tr key={s} className="border-t border-slate-700"><th scope="row" className="py-1.5 text-left font-normal text-slate-400">{s}</th>{c.correlation[i].map((v, j) => <td key={j} className={clsx("px-1.5 text-right tabular-nums", i === j && "text-slate-500")}>{v.toFixed(2)}</td>)}</tr>)}</tbody></table>
           <p className="mt-1 text-xs text-slate-400">Correlation of daily returns: 1 is together, 0 unrelated, −1 opposite. Names near 1 add little spread of risk.</p></div>

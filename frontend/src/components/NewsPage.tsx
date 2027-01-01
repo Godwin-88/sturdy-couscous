@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import clsx from "clsx";
@@ -68,7 +69,7 @@ function Tone({ v }: { v: number }) {
     <span className={clsx("absolute h-1.5 rounded", v >= 0 ? "left-1/2 bg-emerald-500" : "right-1/2 bg-red-500")} style={{ width: `${50 * Math.min(1, Math.abs(v))}%` }} /></span>;
 }
 
-const Rows = ({ of }: { of: [string, React.ReactNode][] }) => <dl>{of.map(([k, v]) => <div key={k} className="flex justify-between gap-4 border-b border-slate-800 py-2"><dt className="shrink-0 text-slate-400">{k}</dt><dd className="text-right text-slate-100">{v}</dd></div>)}</dl>;
+const Rows = ({ of }: { of: [string, React.ReactNode][] }) => <dl>{of.map(([k, v]) => <div key={k} className="flex justify-between gap-4 border-b border-slate-800 py-2"><dt className="shrink-0 text-slate-400"><Term>{k}</Term></dt><dd className="text-right text-slate-100">{v}</dd></div>)}</dl>;
 
 function Item({ i }: { i: NewsItem }) {
   const by = i.reader === "ok" ? `Read by ${i.model}` : i.reader === "failed" ? "Word list; the AI model failed" : "Word list; no AI model is set up";

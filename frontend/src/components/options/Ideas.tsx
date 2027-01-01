@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import clsx from "clsx";
 import { usePolling } from "@/hooks/usePolling";
 import { optionsApi } from "@/lib/api";
@@ -23,7 +24,7 @@ export function Ideas({ q }: { q: Opt }) {
       {!data ? loading && <p className="mt-4 text-slate-300">Building and pricing each structure…</p> : <>
         {!data.suggestions.length && <p className="mt-4 text-slate-300">{!data.active_strategies.length ? "The knowledge graph names no option structure for this state of the market." : "Nothing fits and passes now."}{data.rejected.length ? " The reasons are below." : ""}</p>}
         {data.suggestions.length > 0 && <table className={clsx("mt-3 w-full", loading && "opacity-50")}>
-          <thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className="px-2 py-1.5 text-left font-normal">Structure</th><th scope="col" className="px-2 text-right font-normal">Can win</th><th scope="col" className="px-2 text-right font-normal">Can lose</th><th scope="col" className="hidden px-2 text-right font-normal sm:table-cell">Cost in and out</th></tr></thead>
+          <thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className="px-2 py-1.5 text-left font-normal">Structure</th><th scope="col" className="px-2 text-right font-normal"><Term>Can win</Term></th><th scope="col" className="px-2 text-right font-normal"><Term>Can lose</Term></th><th scope="col" className="hidden px-2 text-right font-normal sm:table-cell"><Term>Cost in and out</Term></th></tr></thead>
           <tbody>{data.suggestions.map((s, i) => {
             const legs = readLegs(writeLegs(fromAgent(s.legs))), o = legs.length ? parseOcc(legs[0].symbol) : null, id = writeLegs(legs);
             return (

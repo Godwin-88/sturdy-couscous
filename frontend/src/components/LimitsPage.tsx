@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useState } from "react";
 import clsx from "clsx";
 import { AdminKeyBox } from "@/components/AdminKeyBox";
@@ -78,7 +79,7 @@ function Edit({ k, now, first, own, used, saved }: { k: string; now: unknown; fi
   return (
     <div className="space-y-5 text-sm">
       <p className="text-slate-200">{a.says}</p>
-      <dl>{([["Now", show(now, a.unit)], ["Suggested", first === undefined ? "Loading" : show(first, a.unit)], ...(used != null ? [["Used now", `${Math.round(100 * used)}% of it`]] : [])] as [string, string][]).map(([t, v]) => <div key={t} className="flex justify-between border-b border-slate-800 py-2"><dt className="text-slate-400">{t}</dt><dd className="tabular-nums text-slate-100">{v}</dd></div>)}</dl>
+      <dl>{([["Now", show(now, a.unit)], ["Suggested", first === undefined ? "Loading" : show(first, a.unit)], ...(used != null ? [["Used now", `${Math.round(100 * used)}% of it`]] : [])] as [string, string][]).map(([t, v]) => <div key={t} className="flex justify-between border-b border-slate-800 py-2"><dt className="text-slate-400"><Term>{t}</Term></dt><dd className="tabular-nums text-slate-100">{v}</dd></div>)}</dl>
       <form className="space-y-3" onSubmit={e => { e.preventDefault(); void save({ ...own, [k]: next }); }}>
         <div className="flex"><AdminKeyBox /></div>
         <label className="block"><span className="mb-1 block font-medium text-slate-100">New limit</span><span className="flex items-center gap-2"><input inputMode="decimal" className={`${field} w-36 text-right tabular-nums`} value={value} onChange={e => { setValue(e.target.value); setDone(false); }} /><span className="text-slate-300">{SUFFIX[a.unit]}</span></span></label>

@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useEffect, useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
 import clsx from "clsx";
@@ -58,7 +59,7 @@ function Names({ q }: { q: Opt }) {
       {mine.length > 0 && <><h2 className="mb-1 mt-6 font-medium text-slate-100">You hold options on</h2><ul className="flex flex-wrap gap-2">{mine.map(s => <li key={s}><button onClick={() => q.open(s)} className="rounded-lg border border-slate-600 px-3 py-1.5 text-slate-100 hover:bg-slate-800">{s}</button></li>)}</ul></>}
       <h2 className="mb-1 mt-6 font-medium text-slate-100">Names the agent may trade</h2>
       {(lists.error || page.error) && <p role="alert" className="text-red-400">Not loaded: {lists.error ?? page.error}</p>}
-      {!page.data ? page.loading && <p className="text-slate-400">Loading…</p> : <table className="w-full"><thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className="px-2 py-1.5 text-left font-normal">Name</th><th scope="col" className="px-2 text-right font-normal">Price</th><th scope="col" title="Of the last 60 daily returns, per year" className="px-2 text-right font-normal">Moved, per year</th><th scope="col" className="hidden px-2 text-left font-normal sm:table-cell">Half a year</th></tr></thead>
+      {!page.data ? page.loading && <p className="text-slate-400">Loading…</p> : <table className="w-full"><thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className="px-2 py-1.5 text-left font-normal">Name</th><th scope="col" className="px-2 text-right font-normal"><Term>Price</Term></th><th scope="col" title="Of the last 60 daily returns, per year" className="px-2 text-right font-normal"><Term>Moved, per year</Term></th><th scope="col" className="hidden px-2 text-left font-normal sm:table-cell"><Term>Half a year</Term></th></tr></thead>
         <tbody>{rows.map(a => <tr key={a.symbol} onClick={() => q.open(a.symbol)} className="cursor-pointer border-b border-slate-800 hover:bg-slate-900"><td className="px-2 py-2"><button className="font-medium text-slate-100 hover:underline">{a.symbol}</button><span className="block text-xs text-slate-400">{a.name}</span></td>
           <td className="px-2 text-right tabular-nums text-slate-100">{a.price?.toFixed(2)}</td><td className="px-2 text-right tabular-nums text-slate-300">{a.volatility != null && `${(100 * a.volatility).toFixed(0)}%`}</td><td className="hidden px-2 sm:table-cell"><Trend v={a.trend} /></td></tr>)}</tbody></table>}
     </div></div>

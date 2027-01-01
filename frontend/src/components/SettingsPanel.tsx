@@ -8,6 +8,7 @@
  *
  * Fields, help texts and limits come from the API (common/connectors/registry.py).
  */
+import { Term } from "@/components/info/Info";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import clsx from "clsx";
@@ -364,7 +365,7 @@ function Orders({ state, reload }: { state: ConnectorsState; reload: () => Promi
   );
   return (
     <section className="space-y-3 rounded-2xl border border-slate-600 bg-slate-800 p-4">
-      <h2 className="text-sm font-semibold text-slate-100">Where practice orders go</h2>
+      <h2 className="text-sm font-semibold text-slate-100"><Term>Where practice orders go</Term></h2>
       <div className="grid gap-3 sm:grid-cols-2">{row("stocks", "Shares and options")}{row("crypto", "Crypto")}</div>
       {state.live && <Note kind="bad">Live trading is on in .env, so this choice has no effect.</Note>}
       {msg && <Note kind={msg.kind}>{msg.text}</Note>}

@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import clsx from "clsx";
@@ -35,7 +36,7 @@ function Limits({ b }: { b: Book }) {
       const used = l.used == null ? null : l.used / l.limit, near = used != null && used >= 0.8;
       return (
         <li key={l.id} className="text-sm">
-          <div className="flex items-baseline justify-between gap-3"><h3 className="font-medium text-slate-100">{LIMITS[l.id].name}</h3>
+          <div className="flex items-baseline justify-between gap-3"><h3 className="font-medium text-slate-100"><Term>{LIMITS[l.id].name}</Term></h3>
             <span className="tabular-nums text-slate-100">{share(l.used)} <span className="text-slate-400">of {pct(l.limit, l.limit < 0.01 ? 1 : 0)}</span></span></div>
           <div className="mt-1.5 h-1.5 rounded bg-slate-700" role="img" aria-label={used == null ? "Not known" : `${Math.round(100 * used)}% of the limit is used`}>
             {used != null && <div className={clsx("h-1.5 rounded", used >= 1 ? "bg-red-500" : near ? "bg-amber-400" : "bg-brand-500")} style={{ width: `${100 * Math.min(used, 1)}%` }} />}</div>
@@ -71,8 +72,8 @@ export default function BookPage({ section }: { section: "holdings" | "risk" }) 
       {risk && Object.entries(b.names).filter(([, v]) => v > b.largest_name).map(([u, v]) => <p key={u} role="status" className="mb-3 text-amber-300">Everything on {u} together moves like {pct(v)} of the account. Above {pct(b.largest_name, 0)}, no order that adds to it passes.</p>)}
       {!b.positions.length ? <p className="text-slate-300">Nothing is held. <Link className="text-brand-400 hover:underline" to={sectionUrl("assets")}>Find something to buy</Link></p> : (
         <div className="overflow-x-auto"><table className="w-full">
-          <thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className={first}>Holding</th><th scope="col" className={th}>Value</th><th scope="col" className={th}>Of account</th>
-            {risk ? <><th scope="col" className={th}>Moves like</th><th scope="col" className={`${th} hidden sm:table-cell`}>If its price halves</th></> : <><th scope="col" className={`${th} hidden sm:table-cell`}>Price</th><th scope="col" className={th}>Gain</th></>}</tr></thead>
+          <thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className={first}>Holding</th><th scope="col" className={th}><Term>Value</Term></th><th scope="col" className={th}><Term>Of account</Term></th>
+            {risk ? <><th scope="col" className={th}><Term>Moves like</Term></th><th scope="col" className={`${th} hidden sm:table-cell`}><Term>If its price halves</Term></th></> : <><th scope="col" className={`${th} hidden sm:table-cell`}><Term>Price</Term></th><th scope="col" className={th}><Term>Gain</Term></th></>}</tr></thead>
           <tbody>{b.positions.map((p, i) => { const x = b.extremes[p.underlying], again = b.positions.findIndex(o => o.underlying === p.underlying) !== i;
             return (
               <tr key={p.symbol} onClick={() => go(p.symbol)} className={clsx("cursor-pointer border-b border-slate-800 hover:bg-slate-900", p.symbol === id && "bg-slate-800")}>
@@ -110,9 +111,9 @@ function Holding({ p, b, done }: { p: BookPosition; b: Book; done: () => void })
     <div className="space-y-6 text-sm">
       {p.name && <p className="-mt-3 text-slate-300">{p.name}</p>}
       {p.why && <p role="status" className="text-amber-300">Its risk cannot be measured: {p.why}.</p>}
-      <dl>{rows.map(([k, v]) => <div key={k} className="flex justify-between gap-4 border-b border-slate-800 py-2"><dt className="text-slate-400">{k}</dt><dd className="text-right tabular-nums text-slate-100">{v}</dd></div>)}</dl>
+      <dl>{rows.map(([k, v]) => <div key={k} className="flex justify-between gap-4 border-b border-slate-800 py-2"><dt className="text-slate-400"><Term>{k}</Term></dt><dd className="text-right tabular-nums text-slate-100">{v}</dd></div>)}</dl>
       {x && <section><h3 className="mb-1 font-medium text-slate-100">If {p.underlying} moves far{beside.length > 0 && ", with everything held on it"}</h3>
-        <dl>{([["Its price halves", x.pnl_half], ["Its price doubles", x.pnl_double]] as const).map(([k, v]) => <div key={k} className="flex justify-between border-b border-slate-800 py-2"><dt className="text-slate-400">{k}</dt>
+        <dl>{([["Its price halves", x.pnl_half], ["Its price doubles", x.pnl_double]] as const).map(([k, v]) => <div key={k} className="flex justify-between border-b border-slate-800 py-2"><dt className="text-slate-400"><Term>{k}</Term></dt>
           <dd className={clsx("tabular-nums", v != null && tone(v))}>{v == null ? "Not known" : usd(v)}</dd></div>)}</dl>
         {x.up < 0 && <p className="mt-2 text-amber-300">The loss has no limit when the price rises: you would owe {Math.abs(x.up).toLocaleString()} shares.</p>}</section>}
       {beside.length > 0 && <p className="text-slate-300">Also held on {p.underlying}: {beside.map((o, i) => <span key={o.symbol}>{i > 0 && "; "}<Link className="text-brand-400 hover:underline" to={encodeURIComponent(o.symbol)} relative="path">{count(o)} {label(o.symbol)}</Link></span>)}</p>}

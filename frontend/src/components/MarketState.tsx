@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiFetch } from "@/lib/api";
@@ -42,7 +43,7 @@ export function MarketStateCard() {
   const { data, error } = usePolling<State>(load(21), 300_000);
   return (
     <section className="rounded-xl border border-slate-700 p-4 space-y-3" aria-labelledby="state-card">
-      <div className="flex items-baseline justify-between"><h2 id="state-card" className="text-sm font-semibold text-slate-100">Market state</h2>
+      <div className="flex items-baseline justify-between"><h2 id="state-card" className="text-sm font-semibold text-slate-100"><Term>Market state</Term></h2>
         <Link to={sectionUrl("marketstate")} className="text-sm text-brand-300 hover:underline">Details</Link></div>
       {data?.now ? <><p className="text-sm text-slate-300">After {date(data.now.session)} the market looks <strong className="text-slate-100">{data.now.state}</strong>.</p><Bar p={data.now.p} /><Numbers p={data.now.p} /></>
         : <p className="text-sm text-slate-300">{error ? "The market state could not be read." : data ? `Not known: ${data.why}. The agent takes no new risk until it is.` : "Loading…"}</p>}
@@ -84,7 +85,7 @@ function ModelView({ m }: { m: Model }) {
       <p className="max-w-3xl">A hidden Markov model with {m.states.length} states, fitted on {date(m.first_day)} to {date(m.last_day)}. It is fitted again each January and uses nothing later than the day it judges.
         {m.choice ? ` Tried on years it had not seen, ${m.choice.states} states did best.` : ""}</p>
       <div className="overflow-x-auto"><table className="w-full min-w-[36rem] text-left">
-        <thead className="text-slate-400"><tr><th className="py-2 font-normal">State</th><th className="font-normal">Market volatility a year</th><th className="font-normal">Lasts on average</th><th className="font-normal">Sectors move together</th><th className="font-normal">High-yield bonds below their high</th></tr></thead>
+        <thead className="text-slate-400"><tr><th className="py-2 font-normal">State</th><th className="font-normal"><Term>Market volatility a year</Term></th><th className="font-normal"><Term>Lasts on average</Term></th><th className="font-normal"><Term>Sectors move together</Term></th><th className="font-normal">High-yield bonds below their high</th></tr></thead>
         <tbody className="tabular-nums text-slate-100">{m.states.map(s => <tr key={s.name} className="border-t border-slate-700">
           <td className="py-2"><span className="mr-2 inline-block h-2.5 w-2.5 rounded-sm" style={{ background: FILL[s.name as Name] }} /><span className="capitalize">{s.name}</span><span className="block text-slate-400">{MEANS[s.name as Name]}</span></td>
           <td>{pct(s.volatility)}</td><td>{Math.round(s.stays)} sessions</td><td>{s.correlation.toFixed(2)}</td><td>{(100 * (1 - Math.exp(s.credit_fall))).toFixed(1)}%</td></tr>)}</tbody></table></div>
