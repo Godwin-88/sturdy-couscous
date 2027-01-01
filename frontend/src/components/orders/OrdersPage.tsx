@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import clsx from "clsx";
@@ -72,7 +73,7 @@ function Signals({ bar, id, open, order }: { bar: React.ReactNode; id?: string; 
   return <Split list={list} title={one ? label(what(one)) : "Signal"} onClose={() => open(null)} open={id && (!data ? <Loading /> : !one ? <p className="text-sm text-slate-300">This signal is not among the last 200.</p> : (
     <div className="space-y-6 text-sm"><p className="-mt-2 text-slate-300">{one.strategy} said {one.direction === "sell" ? "sell" : "buy"} with a score of {(one.score ?? 0).toFixed(2)}{one.regime && ` while the market was ${one.regime.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()}`}.</p>
       {one.contradiction_blocked && <p className="text-amber-300">Blocked: the knowledge graph holds a contradiction to it.</p>}
-      {!!parts?.length && <section><h3 className="mb-1 font-medium text-slate-100">Made up of</h3><dl>{parts.map(([k, v]) => <div key={k} className="flex justify-between border-b border-slate-800 py-2"><dt className="text-slate-400">{k}</dt><dd className="tabular-nums text-slate-100">{v!.toFixed(3)}</dd></div>)}</dl></section>}
+      {!!parts?.length && <section><h3 className="mb-1 font-medium text-slate-100">Made up of</h3><dl>{parts.map(([k, v]) => <div key={k} className="flex justify-between border-b border-slate-800 py-2"><dt className="text-slate-400"><Term>{k}</Term></dt><dd className="tabular-nums text-slate-100">{v!.toFixed(3)}</dd></div>)}</dl></section>}
       {!!one.graph_path?.length && <section><h3 className="mb-1 font-medium text-slate-100">Reasoning in the knowledge graph</h3><ol className="list-decimal pl-5 text-slate-300">{one.graph_path.map((g, i) => <li key={i} className="py-0.5">{g}</li>)}</ol></section>}
       <div className="flex gap-2">{parseOcc(what(one)) ? <Link className={`${button} py-2`} to={positionUrl([{ symbol: what(one), quantity: one.direction === "sell" ? -1 : 1 }])}>Look at the option</Link>
         : <button className={button} onClick={() => order({ symbol: what(one), side: one.direction === "sell" ? "sell" : "buy", signalId: one.signal_id, note: `From the signal of ${one.strategy}.` })}>Order it</button>}

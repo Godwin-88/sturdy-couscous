@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import clsx from "clsx";
@@ -46,7 +47,7 @@ export function AssetDetail({ symbol, universes, changed, loaded }: { symbol: st
       {a.class === "crypto" && <Where symbol={a.symbol} />}
       <div><H>Return and risk</H>
         <dl className="grid grid-cols-2 gap-x-6">{FIGURES.filter(f => f.id !== "price" && f.id !== "day").map(f => (
-          <div key={f.id} title={f.what} className="flex justify-between gap-2 border-b border-slate-700 py-1.5"><dt className="text-slate-400">{f.short}</dt><dd className="tabular-nums">{show(f.id, a[f.id]) || <span className="text-slate-400">Too few days</span>}</dd></div>))}</dl>
+          <div key={f.id} title={f.what} className="flex justify-between gap-2 border-b border-slate-700 py-1.5"><dt className="text-slate-400"><Term id={f.label}>{f.short}</Term></dt><dd className="tabular-nums">{show(f.id, a[f.id]) || <span className="text-slate-400">Too few days</span>}</dd></div>))}</dl>
         {a.status.optimise && <p className="mt-2 text-xs text-slate-400">Not ready for a portfolio: {a.status.optimise}.</p>}
       </div>
       <Forecasts a={a} />
@@ -93,7 +94,7 @@ function Where({ symbol }: { symbol: string }) {
         <button className={button} disabled={!ok || typed === amount}>Update</button></form>
       {error && <p role="alert" className="text-red-400">{error}</p>}
       {!data ? loading && <p className="text-slate-400">Asking each exchange…</p> : !data.places.length ? <p className="text-slate-300">No connected list has this pair yet. Lists are read once a day.</p> : (
-        <table className="w-full"><thead className="text-xs text-slate-400"><tr><th className="py-1 text-left font-normal">Place</th><th className="text-right font-normal">Bid</th><th className="text-right font-normal">Ask</th><th className="text-right font-normal">Cost</th></tr></thead>
+        <table className="w-full"><thead className="text-xs text-slate-400"><tr><th className="py-1 text-left font-normal">Place</th><th className="text-right font-normal"><Term>Bid</Term></th><th className="text-right font-normal"><Term>Ask</Term></th><th className="text-right font-normal">Cost</th></tr></thead>
           <tbody>{data.places.map(r => (
             <tr key={r.venue + r.quoted_in} className="border-t border-slate-700 align-top"><td className="py-1.5">{r.name}{r.quoted_in !== "USD" && <span className="text-slate-400"> in {r.quoted_in}</span>}
                 <span className="block text-xs text-slate-400">{r.connected ? "Connected" : "Not connected"}</span></td>
@@ -123,7 +124,7 @@ function Related({ symbol }: { symbol: string }) {
   return <div><H>Related names</H>
     {error && !data ? <p role="alert" className="text-red-400">{error}</p> : !data ? <p className="text-slate-400">Loading…</p> : !kinds.length ? <p className="text-slate-300">None known. Links are read once a week, for the companies of the S&amp;P 500 and the names in your lists.</p>
       : <dl>{kinds.map(([k, label, says]) => { const v = data.links[k], shown = all === k ? v : v.slice(0, 6);
-        return <div key={k} className="flex gap-4 border-b border-slate-700 py-2"><dt className="w-36 shrink-0 text-slate-400">{label}</dt><dd className="flex flex-wrap gap-x-4 gap-y-1">{shown.map(o => <span key={o.symbol} title={o.name ?? undefined}><Link className="text-brand-400 hover:underline" to={sectionUrl("assets", o.symbol)}>{o.symbol}</Link>{says(o.weight) && <span className="text-xs text-slate-400"> {says(o.weight)}</span>}</span>)}
+        return <div key={k} className="flex gap-4 border-b border-slate-700 py-2"><dt className="w-36 shrink-0 text-slate-400"><Term>{label}</Term></dt><dd className="flex flex-wrap gap-x-4 gap-y-1">{shown.map(o => <span key={o.symbol} title={o.name ?? undefined}><Link className="text-brand-400 hover:underline" to={sectionUrl("assets", o.symbol)}>{o.symbol}</Link>{says(o.weight) && <span className="text-xs text-slate-400"> {says(o.weight)}</span>}</span>)}
           {v.length > shown.length && <button className="text-slate-300 underline" onClick={() => setAll(k)}>All {v.length}</button>}</dd></div>; })}</dl>}
     {kinds.some(([k]) => k === "MOVES_WITH") && <p className="mt-2 text-xs text-slate-400">“Move alike” is what two names share over a year beyond the market as a whole.</p>}
   </div>;

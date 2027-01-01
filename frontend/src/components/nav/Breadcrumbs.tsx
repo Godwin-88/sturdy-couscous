@@ -1,5 +1,7 @@
 import { Link, useNavigate } from "react-router-dom";
 import { ChevronLeft, ChevronRight, Menu as MenuIcon } from "lucide-react";
+import { Info } from "@/components/info/Info";
+import { pageGuide } from "@/lib/glossary";
 import { MENUS, menuPlaces, sectionById, subviewLabel } from "@/lib/nav";
 import { useCrumbLabels, useSpot } from "@/hooks/useDrillDown";
 
@@ -32,6 +34,7 @@ export default function Breadcrumbs({ onMenu }: { onMenu: () => void }) {
     const noun = i > 0 || place.sub || !section?.subviews ? section?.entityNoun : undefined;
     crumbs.push({ label: names.get(to) ?? sub ?? (noun ? `${noun} ${shortId(seg)}` : shortId(seg)), to });
   });
+  const guide = pageGuide(place.path);
   const up = rest.length > 0 || parent ? crumbs[crumbs.length - 2].to : null;
 
   return (
@@ -57,6 +60,7 @@ export default function Breadcrumbs({ onMenu }: { onMenu: () => void }) {
           );
         })}
       </ol>
+      {guide && <span className="ml-auto text-xs text-slate-400"><Info key={place.path} entry={guide} name={place.label}><span className="hidden sm:inline">About this page</span></Info></span>}
     </nav>
   );
 }

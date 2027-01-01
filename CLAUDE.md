@@ -202,6 +202,10 @@ Every level is a path segment: `/<menu>/<page>/<entity>` (e.g. `/invest/approval
 - Pages use `useSubview` / `useDrillDown` / `useSpot`; `go(sub, entity)` pushes history, so Back walks up.
 - An open item keeps its list on the left (`Split`, `NarrowList`): list, view, edit from left to right.
 - Pages name an entity crumb with `useCrumbLabel(path, label)` (ticker, node name, title).
+- Every metric, column and card title stands in `<Term>`, `<Stat>` or `<Block>` (`components/info/Info.tsx`), and every page has a guide:
+  four explanations each (novice, competent, expert, master) in `frontend/src/lib/glossary.ts`; `tests/test_frontend_terms.py` checks it.
+- The menu and the list beside an open item can be put away (`Sidebar`, `Split`). A page fills its width: no lone card on an empty screen.
+- A step reworks the existing page it belongs to; a new page only where none can hold it.
 - No view state that the user can navigate to is held only in `useState`.
 - Wrap a panel in `ErrorBoundary`, so one failing panel does not empty the page.
 

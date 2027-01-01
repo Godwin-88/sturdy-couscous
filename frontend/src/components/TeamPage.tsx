@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { Link } from "react-router-dom";
 import { CheckCircle2, CircleMinus, Clock, XCircle } from "lucide-react";
 import ErrorBoundary from "@/components/ErrorBoundary";
@@ -57,7 +58,7 @@ function Agent({ name }: { name: string }) {
     <div className="space-y-6 text-sm">
       <p className="text-base text-slate-100">{a.purpose}</p>
       <p className="rounded-lg border border-slate-600 px-3 py-2 text-slate-200"><span className="font-medium text-slate-100">Without it: </span>{a.without}</p>
-      <dl className="grid grid-cols-[8rem_1fr] gap-y-1.5">{facts.map(([k, v]) => <div key={k} className="contents"><dt className="text-slate-400">{k}</dt><dd className="text-slate-100">{v}</dd></div>)}</dl>
+      <dl className="grid grid-cols-[8rem_1fr] gap-y-1.5">{facts.map(([k, v]) => <div key={k} className="contents"><dt className="text-slate-400"><Term>{k}</Term></dt><dd className="text-slate-100">{v}</dd></div>)}</dl>
       <section><h3 className="font-medium text-slate-100">What it said, last 7 days</h3>
         {a.messages.length ? <ol className="mt-1">{a.messages.map(m => { const k = SAYS[m.said.status]; return (
           <li key={m.cycle_id} className="border-t border-slate-600 py-2"><Link to={sectionUrl("cycles", m.cycle_id.replace(/-/g, ""))} className="group block">

@@ -5,6 +5,7 @@
  * moves and the trading switch under Protect; signals under Research; agents and preferences under Settings.
  * Opening an item keeps its list on the left: /invest/approvals/<id>, /research/signals/<name>, ...
  */
+import { Term } from "@/components/info/Info";
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import clsx from "clsx";
@@ -239,7 +240,7 @@ function Settings() {
     <Card title="Owner settings: only your admin key can change these">
       <ErrorLine error={err} />
       <table className="w-full text-xs font-mono">
-        <thead className="text-slate-500 text-left"><tr><th className="py-1">Setting</th><th>Value</th><th>Default</th><th>Last change</th><th /></tr></thead>
+        <thead className="text-slate-500 text-left"><tr><th className="py-1">Setting</th><th><Term>Value</Term></th><th>Default</th><th>Last change</th><th /></tr></thead>
         <tbody className="divide-y divide-slate-800">
           {data.map(s => (
             <tr key={s.name} className="text-slate-300 align-top">
@@ -371,9 +372,9 @@ function Strategies({ onOpen, openId }: { onOpen: (name: string) => void; openId
         {st.data && st.data.length > 0 && (
           <table className="w-full text-xs font-mono">
             <thead className="text-slate-500 text-left">
-              <tr><th className="py-1">Source</th><th>Status</th><th className="text-right">Obs</th><th className="text-right">IC (post)</th>
-                <th className="text-right">P(skill)</th><th className="text-right">Weight</th><th className="text-right">Sharpe</th><th className="text-right">PSR</th>
-                <th className="text-right">DSR</th><th /></tr>
+              <tr><th className="py-1">Source</th><th>Status</th><th className="text-right">Obs</th><th className="text-right"><Term>IC (post)</Term></th>
+                <th className="text-right"><Term>P(skill)</Term></th><th className="text-right"><Term>Weight</Term></th><th className="text-right"><Term>Sharpe</Term></th><th className="text-right"><Term>PSR</Term></th>
+                <th className="text-right"><Term>DSR</Term></th><th /></tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
               {st.data.map(s => (
@@ -410,7 +411,7 @@ function Strategies({ onOpen, openId }: { onOpen: (name: string) => void; openId
               Brier {fmtNum(cal.data.report.brier)} = reliability {fmtNum(cal.data.report.reliability)} − resolution {fmtNum(cal.data.report.resolution)} + uncertainty {fmtNum(cal.data.report.uncertainty)} · ECE {fmtNum(cal.data.report.ece)} · n {cal.data.report.n}
             </div>
             <table className="w-full">
-              <thead className="text-slate-500 text-left"><tr><th>Forecast bin</th><th className="text-right">n</th><th className="text-right">Mean P(win)</th><th className="text-right">Observed</th></tr></thead>
+              <thead className="text-slate-500 text-left"><tr><th><Term>Forecast bin</Term></th><th className="text-right">n</th><th className="text-right"><Term>Mean P(win)</Term></th><th className="text-right"><Term>Observed</Term></th></tr></thead>
               <tbody>{cal.data.report.bins?.map(b => (
                 <tr key={b.lo} className="text-slate-300"><td>{b.lo.toFixed(1)}–{b.hi.toFixed(1)}</td><td className="text-right">{b.n}</td>
                   <td className="text-right">{pct(b.mean_forecast)}</td><td className="text-right">{pct(b.observed)}</td></tr>
@@ -454,7 +455,7 @@ function StrategyDetail({ name }: { name: string }) {
             ["PSR (SR > 0)", pct(s.psr)], ["Deflated Sharpe", pct(s.dsr)],
             ["Min track record", s.min_track_record == null ? "—" : s.min_track_record.toFixed(0)], ["Trials deflated over", s.n_trials],
           ] as [string, ReactNode][]).map(([k, v]) => (
-            <div key={k}><dt className="text-slate-500">{k}</dt><dd className="text-slate-200">{v}</dd></div>
+            <div key={k}><dt className="text-slate-500"><Term>{k}</Term></dt><dd className="text-slate-200">{v}</dd></div>
           ))}
         </dl>
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">

@@ -1,3 +1,4 @@
+import { Term } from "@/components/info/Info";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
@@ -43,7 +44,7 @@ export default function OrderTicket({ of, onClose, onSent }: { of: Ticket; onClo
         {kind === "limit" && <label className="block"><span className="mb-1 block text-slate-300">{side === "buy" ? "Pay at most, each" : "Take at least, each"}</span><input className={`${field} w-full`} type="number" min="0" step="any" value={limit} onChange={e => change(setLimit)(e.target.value)} /></label>}
         {of.note && <p className="text-slate-400">{of.note}</p>}
         {seen && <dl>{([["Price", `${seen.p.ref_price.toLocaleString("en-US", { maximumFractionDigits: 6 })}${kind === "limit" ? "" : seen.p.price_at ? " now" : " at the last close"}`], ["Value", usd(seen.p.estimated_notional_usd ?? 0, 2)], ["Expected cost", usd(seen.p.estimated_fee_usd ?? 0, 2)]] as const)
-          .map(([k, v]) => <div key={k} className="flex justify-between border-b border-slate-800 py-2"><dt className="text-slate-400">{k}</dt><dd className="tabular-nums text-slate-100">{v}</dd></div>)}
+          .map(([k, v]) => <div key={k} className="flex justify-between border-b border-slate-800 py-2"><dt className="text-slate-400"><Term>{k}</Term></dt><dd className="tabular-nums text-slate-100">{v}</dd></div>)}
           <p className="mt-2 text-xs text-slate-400">The risk check decides when you send it. Paper money, unless real trading was switched on.</p></dl>}
         {error && <p role="alert" className="text-red-400">{error}</p>}
         <div className="flex gap-2"><button type="submit" disabled={!ready || busy} className={primary}>{busy ? "One moment…" : seen ? `Send: ${side} ${amount} ${order.ticker}` : "Check the order"}</button><button type="button" className={button} onClick={() => box.current?.close()}>Cancel</button></div>

@@ -1,6 +1,8 @@
+import { Term } from "@/components/info/Info";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, CheckCircle2, CircleHelp, X, XCircle } from "lucide-react";
+import clsx from "clsx";
+import { AlertTriangle, CheckCircle2, CircleHelp, PanelLeftClose, PanelLeftOpen, X, XCircle } from "lucide-react";
 import AgentLog from "@/components/AgentLog";
 import { AdminKeyBox } from "@/components/AdminKeyBox";
 import { operateApi, type AlarmRow, type HealthPart, type PlatformPromise, type PriceIssue, type SystemEvent } from "@/lib/api";
@@ -29,18 +31,25 @@ function State({ ok }: { ok: boolean | null }) {
   return ok ? <CheckCircle2 size={18} className="shrink-0 text-emerald-500" aria-label="Working" /> : <XCircle size={18} className="shrink-0 text-red-400" aria-label="Not working" />;
 }
 
-/** The list stays on the left while one entry is open on the right; on a phone the open entry takes the page. */
-export function Split({ list, open, onClose, title }: { list: ReactNode; open?: ReactNode; onClose: () => void; title?: string }) {
+const WIDE = "ga-list-hidden";
+/** The list stays on the left while one entry is open on the right; it can be put away. On a phone the open entry takes the page. */
+export function Split({ list, open, onClose, title, wide }: { list: ReactNode; open?: ReactNode; onClose: () => void; title?: string; wide?: boolean }) {
+  const [alone, setAlone] = useState(() => { try { return localStorage.getItem(WIDE) === "1"; } catch { return false; } });
+  const fold = (v: boolean) => { setAlone(v); try { localStorage.setItem(WIDE, v ? "1" : "0"); } catch { /* for this visit */ } };
   return (
     <div className="flex h-full">
-      <div className={`h-full flex-1 overflow-y-auto px-4 py-6 ${open ? "hidden lg:block" : ""}`}><div className="mx-auto max-w-4xl">{list}</div></div>
+      <div className={clsx("h-full overflow-y-auto px-4 py-6", !open ? "flex-1" : alone ? "hidden" : wide ? "hidden w-80 shrink-0 lg:block" : "hidden flex-1 lg:block")}><div className={clsx("mx-auto", open ? "max-w-4xl" : "max-w-6xl")}>{list}</div></div>
       {open && (
-        <section aria-label={title} className="h-full w-full overflow-y-auto border-l border-slate-600 px-4 py-6 lg:w-[46%]">
-          <div className="mb-3 flex items-start justify-between gap-3">
-            <h2 className="text-lg font-semibold text-slate-100">{title}</h2>
-            <button onClick={onClose} aria-label="Close" className="rounded p-1 text-slate-300 hover:bg-slate-700"><X size={18} /></button>
+        <section aria-label={title} className={clsx("h-full w-full overflow-y-auto border-l border-slate-600 px-4 py-6", alone || wide ? "min-w-0 flex-1" : "lg:w-[46%]")}>
+          <div className={clsx(alone && !wide && "mx-auto max-w-4xl")}>
+            <div className="mb-3 flex items-start justify-between gap-3">
+              <h2 className="text-lg font-semibold text-slate-100">{title}</h2>
+              <span className="flex shrink-0 gap-1">
+                <button onClick={() => fold(!alone)} aria-pressed={alone} aria-label={alone ? "Show the list" : "Hide the list"} title={alone ? "Show the list" : "Hide the list"} className="hidden rounded p-1 text-slate-300 hover:bg-slate-700 lg:block">{alone ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
+                <button onClick={onClose} aria-label="Close" className="rounded p-1 text-slate-300 hover:bg-slate-700"><X size={18} /></button></span>
+            </div>
+            {open}
           </div>
-          {open}
         </section>
       )}
     </div>
@@ -97,15 +106,15 @@ export function HealthPage() {
       <h1 className="text-xl font-semibold text-slate-100">{down.length ? `${down.length} ${down.length === 1 ? "part needs" : "parts need"} attention` : "Every part is working"}</h1>
       <ul className="mt-4">{[...data.parts].sort((a, b) => Number(a.ok ?? 0.5) - Number(b.ok ?? 0.5)).map(p => <Part key={p.id} p={p} />)}</ul>
 
-      <h2 className="mt-8 text-base font-semibold text-slate-100">What the platform promises</h2>
+      <h2 className="mt-8 text-base font-semibold text-slate-100"><Term>What the platform promises</Term></h2>
       <p className="mt-1 text-sm text-slate-400">Market hours of the last 21 sessions. A percentage appears from 100 events on.</p>
       {data.promises ? (
         <table className="mt-3 w-full text-sm"><thead className="text-left text-slate-400"><tr>
-          <th className="py-2 font-normal">Promise</th><th className="font-normal">Kept</th><th className="font-normal">Goal</th><th className="font-normal">Failures used</th></tr></thead>
+          <th className="py-2 font-normal">Promise</th><th className="font-normal">Kept</th><th className="font-normal">Goal</th><th className="font-normal"><Term>Failures used</Term></th></tr></thead>
           <tbody>{data.promises.map(p => <PromiseRow key={p.code} p={p} />)}</tbody></table>
       ) : <p className="mt-3 text-sm text-slate-300">Not known without the database.</p>}
 
-      <h2 className="mt-8 text-base font-semibold text-slate-100">What went wrong in the last 24 hours</h2>
+      <h2 className="mt-8 text-base font-semibold text-slate-100"><Term>What went wrong in the last 24 hours</Term></h2>
       {causes.data && !causes.data.length && <p className="mt-2 text-sm text-slate-300">Nothing.</p>}
       {causes.error && !causes.data && <p className="mt-2 text-sm text-red-400">Could not be read: {causes.error}</p>}
       <ul className="mt-2">
