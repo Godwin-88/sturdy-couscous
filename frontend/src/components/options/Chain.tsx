@@ -63,6 +63,7 @@ export function Chain({ q, rows, spot }: { q: Opt; rows: OptionContractRow[]; sp
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-1 pt-2 text-xs text-slate-400">
         <span>Click an ask to buy, a bid to sell. Up to four contracts make one position.</span>
         {bad > 0 && <span title="A quote without a bid, or one that contradicts the quotes beside it, cannot be ordered. Point at it for the reason.">{bad} quotes failed our tests</span>}
+        <span title="Alpaca's exact option quotes need its paid data plan. The free ones are good enough to practise with, not to judge a price to the cent.">On Alpaca's free plan these quotes are modified by Alpaca</span>
         <div role="tablist" aria-label="Columns" className="ml-auto flex">{(Object.keys(SETS) as (keyof typeof SETS)[]).map(k => (
           <button key={k} role="tab" aria-selected={set === SETS[k]} onClick={() => q.set({ cols: k === "quotes" ? null : k }, true)}
             className={clsx("border-b-2 px-2.5 py-1 text-sm", set === SETS[k] ? "border-brand-400 text-slate-100" : "border-transparent text-slate-400 hover:text-slate-200")}>{SETS[k].label}</button>))}</div>

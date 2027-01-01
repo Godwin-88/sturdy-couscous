@@ -131,6 +131,7 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - `book_view` must give the gate's numbers (`test_book_view.py` compares them). A figure that is not known is `null` with its reason, never 0.
 - A route never reports a fill price without a fill, nor a preview without a real price.
 - An alarm's text has no balance and no position in it. A new rule goes in `alarms.wrong` and in the drill (`test_events_alarms.py`).
+- An Alpaca client is made only inside `alpaca_keys.bounded(...)`: the library has no time limit, and one dropped connection would stop the agent.
 - Nobody opens a connection except `common/db.py`. No broker call, download or long calculation inside `connect()`:
   the server ends a transaction that waits 15 s. A change of `oms.TRANSITIONS` needs the same change in a migration
   (`order_transitions()`); `test_ledger_rules.py` compares them.

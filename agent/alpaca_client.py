@@ -88,22 +88,22 @@ class AlpacaClient:
     def client(self):
         self._refresh()
         if not self._client and _ALPACA_AVAILABLE and self.key_id:
-            self._client = TradingClient(
+            self._client = alpaca_keys.bounded(TradingClient(
                 api_key=self.key_id,
                 secret_key=self.secret_key,
                 paper=self.paper,
                 url_override=self.base_url,
-            )
+            ))
         return self._client
 
     @property
     def data_client(self):
         self._refresh()
         if not self._data_client and _ALPACA_AVAILABLE and self.key_id:
-            self._data_client = StockHistoricalDataClient(
+            self._data_client = alpaca_keys.bounded(StockHistoricalDataClient(
                 api_key=self.key_id,
                 secret_key=self.secret_key,
-            )
+            ))
         return self._data_client
 
     def is_configured(self) -> bool:
