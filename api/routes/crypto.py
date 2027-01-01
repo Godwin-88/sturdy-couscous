@@ -140,6 +140,7 @@ class ConfirmRequest(BaseModel):
     limit_price: float | None = None
     thesis: Literal["bet", "exit", "hedge", "arbitrage"] = "bet"
     proposal_token: str
+    reason: str | None = None        # why this person orders it, kept with the order
 
 
 @router.post("/confirm")
@@ -153,6 +154,11 @@ async def confirm(req: ConfirmRequest):
     prop = json.loads(raw)
     if prop["pair"].upper() != req.pair.upper() or prop["qty"] != req.qty or prop["side"] != req.side:
         raise HTTPException(status_code=409, detail="intent does not match proposal token")
+    from agent.trading import overrides
+    try:
+        overrides.given(req.reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     r.delete(key)
     try:
         from agent.alpaca_client import alpaca

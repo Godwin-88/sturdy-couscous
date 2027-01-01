@@ -16,8 +16,9 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from agent.trading import controls, gate, oms
+from agent.trading import controls, gate, oms, overrides
 from agent.trading.db import connect, dict_cursor
+from common import others
 from common.db import reports
 from agent.trading import comparison
 from agent.trading.executor import Executor, list_pending
@@ -51,7 +52,7 @@ def _jsonable(row: Dict[str, Any]) -> Dict[str, Any]:
 def get_controls() -> Dict[str, Any]:
     with connect() as conn:
         ks = controls.get_kill_switch(conn)
-        overrides = controls.get_limit_overrides(conn)
+        stored = controls.get_limit_overrides(conn)
         limits = controls.load_limits(conn).to_dict()
         agents = [_jsonable(r) for r in controls.list_autonomy(conn)]
         compared = comparison.status(conn, [b.name for b in Executor().real_brokers()])
@@ -60,7 +61,7 @@ def get_controls() -> Dict[str, Any]:
         "kill_switch": {"on": ks.on, "reason": ks.reason, "changed_by": ks.changed_by,
                         "changed_at": ks.changed_at.isoformat() if ks.changed_at else None},
         "risk_limits": limits,
-        "risk_limit_overrides": overrides,
+        "risk_limit_overrides": stored,
         "autonomy": agents,
         "autonomy_levels": controls.AUTONOMY_LEVELS,
         "engine": {"name": "quant_engine (Rust)", "version": engine_version()},
@@ -76,7 +77,7 @@ class KillSwitchReq(BaseModel):
 def kill_switch(req: KillSwitchReq, who: str = Depends(require_admin)):
     with connect() as conn:
         try:
-            ks = controls.set_kill_switch(conn, req.on, req.reason, who)
+            ks = controls.set_kill_switch(conn, req.on, req.reason if req.on else overrides.reason(req.reason), who)
         except ValueError as e:
             raise HTTPException(400, str(e))
     return {"on": ks.on, "reason": ks.reason, "changed_by": ks.changed_by}
@@ -192,13 +193,16 @@ class AutonomyReq(BaseModel):
     level: int = Field(..., ge=0, le=3)
     max_auto_notional: Optional[float] = Field(None, gt=0)
     enabled: bool = True
+    reason: str = Field(..., max_length=500)
 
 
 @router.put("/agents/{agent_name}")
 def put_autonomy(agent_name: str, req: AutonomyReq, who: str = Depends(require_admin)):
     with connect() as conn:
         try:
+            why, was = overrides.reason(req.reason), controls.get_autonomy(conn, agent_name)
             a = controls.set_autonomy(conn, agent_name, req.level, who, req.max_auto_notional, req.enabled)
+            overrides.record(conn, "agent", who, why, detail={"agent": agent_name, "from": was.level, "to": req.level if req.enabled else 0, "up_to": req.max_auto_notional})
         except ValueError as e:
             raise HTTPException(400, str(e))
     return a.__dict__
@@ -207,7 +211,7 @@ def put_autonomy(agent_name: str, req: AutonomyReq, who: str = Depends(require_a
 @router.get("/orders")
 def orders(state: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
     with connect() as conn:
-        rows = oms.list_orders(conn, [state] if state else None, min(max(limit, 1), 500))
+        rows = overrides.close(conn, oms.list_orders(conn, [state] if state else None, min(max(limit, 1), 500)))
     return [_jsonable(r) for r in rows]
 
 
@@ -217,6 +221,9 @@ def order(client_order_id: str):
         h = oms.order_history(conn, client_order_id)
         if h["order"] is not None:
             h["steps"], h["deciding"] = oms.order_steps(conn, client_order_id), gate.deciding(conn, client_order_id)
+            h["order"] = overrides.close(conn, [h["order"]])[0]
+            if h["order"].get("sealed"):         # the checks name the forecast too: closed until the own estimate is written down
+                h["risk_decisions"] = []
     if h["order"] is None:
         raise HTTPException(404, "no such order")
     return {k: (_jsonable(v) if isinstance(v, dict) else v and [_jsonable(x) for x in v]) for k, v in h.items()}
@@ -225,7 +232,29 @@ def order(client_order_id: str):
 @router.get("/approvals")
 def approvals():
     with connect() as conn:
-        return [_jsonable(r) for r in list_pending(conn)]
+        return [_jsonable(r) for r in overrides.close(conn, list_pending(conn))]
+
+
+class EstimateReq(BaseModel):
+    chance: float = Field(..., ge=0, le=1)
+
+
+@router.post("/approvals/{client_order_id:path}/estimate")
+def own_estimate(client_order_id: str, req: EstimateReq, who: str = Depends(require_admin)):
+    """The person's own chance that this bet pays, once, before the platform's figures are opened."""
+    with connect() as conn:
+        try:
+            overrides.estimate(conn, client_order_id, req.chance, who)
+        except LookupError as e:
+            raise HTTPException(409, str(e))
+    return {"client_order_id": client_order_id, "chance": req.chance}
+
+
+@router.get("/overrides")
+def own_decisions() -> Dict[str, Any]:
+    """Each decision against the platform, its reason and what it changed (plan SR11)."""
+    with reports() as conn:
+        return _jsonable(overrides.report(conn))
 
 
 class DecisionReq(BaseModel):
@@ -234,6 +263,10 @@ class DecisionReq(BaseModel):
 
 @router.post("/approvals/{client_order_id:path}/approve")
 async def approve(client_order_id: str, req: DecisionReq, who: str = Depends(require_admin)):
+    with connect() as conn:
+        row = oms.get_order(conn, client_order_id)
+        if row and overrides.sealed(conn, [row]):
+            raise HTTPException(409, "Write down your own estimate first. Then the platform's is shown.")
     try:
         r = await Executor().approve(client_order_id, who, req.note)
     except oms.InvalidTransition as e:
@@ -244,7 +277,15 @@ async def approve(client_order_id: str, req: DecisionReq, who: str = Depends(req
 @router.post("/approvals/{client_order_id:path}/decline")
 def decline(client_order_id: str, req: DecisionReq, who: str = Depends(require_admin)):
     try:
-        r = Executor().decline(client_order_id, who, req.note)
+        why = overrides.reason(req.note)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        r = Executor().decline(client_order_id, who, why)
+        with connect() as conn:
+            row = oms.get_order(conn, client_order_id)
+            if ((row["payload"] or {}).get("thesis") or "bet") == "bet":
+                overrides.record(conn, "declined", who, why, order=client_order_id)
     except oms.InvalidTransition as e:
         raise HTTPException(409, str(e))
     return r.to_dict()
@@ -571,3 +612,62 @@ def evidence_days(source: str, limit: int = 250):
 
     with connect() as conn:
         return proof.days(conn, source, max(1, min(limit, 1000)))
+
+
+# ── Before others use it (plan NR8, NR9) ─────────────────────────────────────
+
+
+class DutyReq(BaseModel):
+    country: str = Field(..., max_length=2)
+    service: str
+    duty: str = Field(..., max_length=500)
+    owner: str = Field(..., max_length=100)
+    review_on: date
+    done: bool = False
+    note: str = Field("", max_length=1000)
+
+
+class ClearanceReq(BaseModel):
+    country: str = Field(..., max_length=2)
+    service: str
+    granted: bool
+    signed_by: str = Field(..., max_length=100)
+    signed_on: date
+    valid_until: date
+    document: str = Field(..., max_length=500)
+
+
+@router.get("/others")
+def before_others() -> Dict[str, Any]:
+    """Duties and clearances for each country and service, what is missing, and how many gave consent. No names."""
+    from agent.trading import market
+
+    with connect() as conn:
+        duties, clear, today = others.duties(conn), others.clearances(conn), market.today(time.time())
+        pairs = sorted({(x["country"], x["service"]) for x in duties + clear})
+        with dict_cursor(conn) as cur:
+            cur.execute("""SELECT purpose, count(*) FILTER (WHERE given)::int AS given, count(*) FILTER (WHERE NOT given)::int AS taken_back
+                           FROM (SELECT DISTINCT ON (person, purpose) purpose, given FROM consents ORDER BY person, purpose, id DESC) c GROUP BY purpose""")
+            consents = [dict(r) for r in cur.fetchall()]
+        return {"services": others.SERVICES, "purposes": others.PURPOSES, "duties": [_jsonable(x) for x in duties], "clearances": [_jsonable(x) for x in clear],
+                "open": [{"country": c, "service": s, "missing": others.missing(conn, c, s, today)} for c, s in pairs], "consents": consents}
+
+
+@router.post("/others/duties")
+def put_duty(req: DutyReq, who: str = Depends(require_admin)):
+    with connect() as conn:
+        try:
+            others.add_duty(conn, req.country, req.service, req.duty, req.owner, req.review_on, req.done, req.note, who)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.post("/others/clearances")
+def put_clearance(req: ClearanceReq, who: str = Depends(require_admin)):
+    with connect() as conn:
+        try:
+            others.add_clearance(conn, req.country, req.service, req.granted, req.signed_by, req.signed_on, req.valid_until, req.document, who)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    return {"ok": True}

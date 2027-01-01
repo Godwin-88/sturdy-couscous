@@ -2,7 +2,7 @@
 # Keep QUANT_ENGINE_REF identical in api/Dockerfile, agent/Dockerfile and
 # .github/workflows/ci.yml (tests/test_quant_engine_pin.py enforces it).
 FROM python:3.11-slim AS engine
-ARG QUANT_ENGINE_REF=e6a240b852a123f16d2bd846605ab03c9b42e01d
+ARG QUANT_ENGINE_REF=95e8b3b9f1f644d1e8613860c391d92538c48dae
 RUN apt-get update && apt-get install -y --no-install-recommends curl git build-essential && \
     rm -rf /var/lib/apt/lists/* && \
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal

@@ -44,7 +44,7 @@ from kg_signal_generator import KGSignalGenerator
 from common import clock, events
 from common.db import connect
 from hedge_agent import HedgeAgent
-from trading import breadth, days, edges, formulas, journal, market, premium, register, scores, screener, vol
+from trading import breadth, days, digitals, edges, formulas, journal, market, premium, register, scores, screener, vol
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
@@ -788,6 +788,7 @@ class Orchestrator:
                 await asyncio.to_thread(scores.run)
                 await asyncio.to_thread(days.run)            # why the book made or lost money
                 await asyncio.to_thread(journal.run)         # expected against realised, also for what was refused
+                await asyncio.to_thread(digitals.run)        # event contracts against what we said
                 await asyncio.to_thread(premium.run)         # what selling dear volatility brought
             except Exception as exc:
                 logger.warning(f"the risk figure was not scored: {exc}")

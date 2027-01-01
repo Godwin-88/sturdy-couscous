@@ -1,3 +1,4 @@
+import { Reason, enough } from "@/components/orders/Reason";
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import clsx from "clsx";
@@ -62,8 +63,8 @@ function One({ id, view, go, changed }: { id: number; view?: string; go: (...p: 
 
 function Orders({ p, id, done }: { p: PortfolioView; id: number; done: () => void }) {
   const { data, error, refresh } = usePolling(() => portfoliosApi.orders(id, p.version), 120_000, [id, p.version]);
-  const [busy, setBusy] = useState(false), [fault, setFault] = useState<string>(), [sent, setSent] = useState<PortfolioSent>();
-  const send = async () => { setBusy(true); setFault(undefined); try { setSent(await portfoliosApi.propose(id, p.version)); done(); refresh(); } catch (e) { setFault((e as Error).message); } finally { setBusy(false); } };
+  const [busy, setBusy] = useState(false), [why, setWhy] = useState(""), [fault, setFault] = useState<string>(), [sent, setSent] = useState<PortfolioSent>();
+  const send = async () => { setBusy(true); setFault(undefined); try { setSent(await portfoliosApi.propose(id, p.version, why)); done(); refresh(); } catch (e) { setFault((e as Error).message); } finally { setBusy(false); } };
   return (
     <div className="grid items-start gap-5 2xl:grid-cols-2">
       <Block title="Orders it takes now" action={<AdminKeyBox />}>{error && !data ? <p role="alert" className="text-red-400">{error}</p> : !data ? <p className="text-slate-300">Reading prices…</p> : !data.orders.length ? <p className="text-slate-300">None: what is held matches the portfolio.</p> : <>
@@ -71,7 +72,8 @@ function Orders({ p, id, done }: { p: PortfolioView; id: number; done: () => voi
           <tbody>{data.orders.map(o => <tr key={o.symbol} className="border-b border-slate-800"><td className="px-2 py-2 text-slate-100">{o.side === "buy" ? "Buy" : "Sell"} {o.quantity.toLocaleString("en-US", { maximumFractionDigits: 6 })} {o.symbol}</td><td className={td}>{o.price.toFixed(2)}</td><td className={td}>{usd(o.dollars, 2)}</td><td className={td}>{usd(o.cost, 2)}</td></tr>)}</tbody></table></div>
         <p className="mt-3 text-slate-300">Sales of {usd(data.sales)} first, then purchases of {usd(data.buys)}; about {usd(data.cost, 2)} in costs. The risk check decides on each order when you send them. What you hold of these names counts towards the portfolio, also if you bought it for another reason. What the agent holds for itself is not touched. Paper money, unless real trading was switched on.</p>
         {fault && <p role="alert" className="mt-2 text-red-400">{fault}</p>}
-        <button className={clsx(primary, "mt-3")} disabled={busy} onClick={() => void send()}>{busy ? "Sending…" : `Send ${data.orders.length} ${data.orders.length === 1 ? "order" : "orders"}`}</button></>}
+        <div className="mt-3 max-w-xl"><Reason value={why} onChange={setWhy} /></div>
+        <button className={clsx(primary, "mt-3")} disabled={busy || !enough(why)} onClick={() => void send()}>{busy ? "Sending…" : `Send ${data.orders.length} ${data.orders.length === 1 ? "order" : "orders"}`}</button></>}
         {sent && sent.orders.length > 0 && <div role="status" className="mt-4 border-t border-slate-600 pt-3">{sent.refused.length ? <><p className="text-amber-300">{sent.refused.length} of {sent.orders.length} did not pass:</p><ul className="mt-1">{sent.refused.map(o => <li key={o.symbol}><span className="text-slate-100">{o.symbol}</span>: {o.reason}</li>)}</ul></> : <p className="text-emerald-400">All {sent.orders.length} were taken.</p>}
           <p className="mt-2 text-slate-300">With them, {share(sent.after.held)} of the amount is invested and the mix is {share(sent.after.apart, 1)} away from what you chose.</p></div>}</Block>
       <Block title="Sent before">{!p.proposals.length ? <p className="text-slate-300">Nothing was sent yet.</p> : p.proposals.map(x => <details key={x.id} open={x === p.proposals[0]} className="border-b border-slate-800 py-2"><summary className="cursor-pointer text-slate-100">{at(x.at)}, version {x.version}: {x.orders.length} {x.orders.length === 1 ? "order" : "orders"}</summary>

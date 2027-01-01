@@ -427,6 +427,12 @@ async def place_option_order(req: "PlaceOptionOrderRequest"):
             "expires_at": proposal["expires_at"],
         }
 
+    from agent.trading import overrides
+    try:
+        overrides.given(req.reason)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
     if req.proposal_token:
         raw = _r.get(_prop_key(req.proposal_token))
         if not raw:
@@ -578,6 +584,7 @@ class PlaceOptionOrderRequest(BaseModel):
     order_type: str = "market"              # market or limit
     limit_price: float | None = None
     thesis: Literal["bet", "exit", "hedge", "arbitrage"] = "bet"
+    reason: str | None = None               # why this person orders it: needed to send, kept with the order
     label: str = "manual"                   # or an agent strategy name
     order_class: str = "simple"             # simple | vertical | mleg
     legs: list[dict] | None = None          # multi-leg spread legs:

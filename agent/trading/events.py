@@ -72,6 +72,10 @@ def event_quotes(symbols: Iterable[str], markets: Optional[Iterable[Mapping[str,
     if not wanted:
         return {}
     ts = time.time() if now is None else now
+    if markets is None:
+        markets = _markets()
+    from .digitals import remember
+    remember(markets)                       # what the gate must know about each window
     b = book(markets)
     out: Dict[str, gateway.Quote] = {}
     for s in wanted:
@@ -79,7 +83,7 @@ def event_quotes(symbols: Iterable[str], markets: Optional[Iterable[Mapping[str,
         if hit is None:
             continue
         _, outcome, m = hit
-        if int(m.get("status", -1)) != TRADING:
+        if int(m.get("status", -1)) != TRADING or m.get("synthetic"):      # a made-up market never ends
             continue
         lvl = m.get(outcome) or {}
         bid, ask = float(lvl.get("bid") or 0), float(lvl.get("ask") or 0)

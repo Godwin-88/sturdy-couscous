@@ -9,7 +9,7 @@
 
 CREATE CONSTRAINT IF NOT EXISTS FOR (ec:EventContract) REQUIRE ec.market_id IS UNIQUE;
 
-// Market category taxonomy (seed; runtime upserts add markets under these)
+// Market category taxonomy
 MERGE (:MarketCategory {name: "Crypto",     slug: "crypto"})
 MERGE (:MarketCategory {name: "Sports",     slug: "sports"})
 MERGE (:MarketCategory {name: "Politics",   slug: "politics"})
@@ -23,5 +23,5 @@ MERGE (:MarketCategory {name: "Other",      slug: "other"});
 // (EventContract)-[:BELONGS_TO]->(MarketCategory)
 // (Outcome)-[:RESOLVES]->(EventContract)
 
-// Runtime upserts are performed by DreamDEXAgent via the shared graph helper
-// (common/graph.get_db) — see agent/dreamdex_agent.py for the MERGE query.
+// Single markets are no longer written here: what we said about each and how it ended is in Postgres
+// (`event_forecasts`, `event_results`; agent/trading/digitals.py).

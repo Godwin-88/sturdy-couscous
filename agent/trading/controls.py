@@ -86,7 +86,7 @@ class Setting:
     high: float = float("inf")
 
 
-BUILT = 11  # steps of the plan in force; a later setting is stored but not used yet
+BUILT = 13  # steps of the plan in force; a later setting is stored but not used yet
 SETTINGS: Dict[str, Setting] = {
     "require_evidence": Setting("No trades until a source has shown skill", True, 4, bool),
     "evidence_half_life": Setting("Sessions until old evidence counts half", 252.0, 1, float, 20, 5000),
@@ -150,6 +150,10 @@ def set_setting(conn, name: str, value: Any, who: str, reason: str) -> Optional[
         refused = f"must be a number from {s.low:g} to {s.high:g}"
     elif name == "require_evidence" and value is False:
         refused = "there is no size without evidence: nothing to switch to"
+    else:
+        from . import overrides as guards
+
+        refused = guards.refused(conn, {name: setting(conn, name)}, {name: value})
     with conn.cursor() as cur:
         cur.execute("INSERT INTO owner_settings (name, value, reason, changed_by, refused) VALUES (%s,%s,%s,%s,%s)",
                     (str(name)[:100], jsonb(value if isinstance(value, (bool, int, float)) else str(value)[:200]),
@@ -170,22 +174,31 @@ def goals(conn, fraction: float, sharpe: Optional[float] = None) -> Dict[str, An
 
 def load_limits(conn, name: str = "default") -> "gateway.RiskLimits":
     """Engine defaults, then the owner's settings, then the stored overrides of the Limits page (validated)."""
+    return _limits(conn, get_limit_overrides(conn, name))
+
+
+def _limits(conn, stored: Dict[str, Any]) -> "gateway.RiskLimits":
     s = get_settings(conn)
     return gateway.RiskLimits.from_dict({"scenario_limit_pct": s["worst_scenario_pct"]["value"], "max_option_loss_pct": s["option_loss_total_pct"]["value"],
-                                         **get_limit_overrides(conn, name), "allow_uncovered_calls": bool(s["uncovered_calls"]["value"])})
+                                         **stored, "allow_uncovered_calls": bool(s["uncovered_calls"]["value"])})
 
 
 def save_limits(conn, overrides: Dict[str, Any], changed_by: str, name: str = "default",
                 reason: Optional[str] = None) -> "gateway.RiskLimits":
     if "allow_uncovered_calls" in overrides:
         raise ValueError("allow_uncovered_calls is the owner setting uncovered_calls")
-    limits = gateway.RiskLimits.from_dict(overrides)  # raises ValueError on bad input
+    gateway.RiskLimits.from_dict(overrides)  # raises ValueError on bad input
+    from . import overrides as guards
+
+    with_these = _limits(conn, overrides)
+    if why := guards.refused(conn, load_limits(conn, name).to_dict(), with_these.to_dict()):
+        raise ValueError(why)
     with conn.cursor() as cur:
         cur.execute(
             "INSERT INTO risk_config (name, limits, changed_by, reason) VALUES (%s, %s, %s, %s)",
             (name, jsonb(dict(overrides)), changed_by, reason),
         )
-    return limits
+    return with_these
 
 
 @dataclass(frozen=True)

@@ -42,12 +42,12 @@ dreamdex_candidates / dreamdex_positions / dreamdex_status):
 - An Event Contract is a binary prediction market: the Up price IS P(up outcome) in (0,1) and
   Down price = 1 - Up. A price of 0.545 means the market implies 54.5% Up.
 - Edge = your probability estimate minus the market ask. Only frame a trade as attractive when
-  your estimate beats the ask by a margin that clears the gate shown on the candidate cards
-  (edge_pct / net_edge_pct). NEVER recommend paying above your own estimate - that is negative
+  your estimate beats the ask with its costs (`edge`) by more than the error of our prices
+  (`band`), and only while the record proves it; otherwise give the `reason` shown. NEVER recommend paying above your own estimate - that is negative
   edge by construction (how-to-DeFi Ch.10: the only edge in a prediction market is
   P(your estimate) - market price).
-- Size by binary Kelly: f* = max(0, (p - ask) / (1 - ask)), capped by the size_usd /
-  qty_contracts already shown on the candidate card. Settlement pays 0 or 1 per contract;
+- The size is `contracts` of the candidate: a quarter of Kelly, at most 0.25% of the account in
+  one contract and 1% in all that end together. Never propose more. Settlement pays 0 or 1 per contract;
   a claim/redeem sweep captures winnings after the window resolves.
 - Balances shown (SOMI gas, tUSDC collateral) are testnet; fills carry confirmations,
   reorg flags and explorer tx links - cite the real tx when one exists.

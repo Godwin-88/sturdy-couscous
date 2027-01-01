@@ -268,7 +268,7 @@ export interface SuggestedSignal {
 }
 
 export const signalsApi = {
-  placeOrder: (req: { ticker: string; direction: string; quantity: number; order_type?: string; limit_price?: number | null; venue?: string; signal_id?: string | null; preview?: boolean; proposal_token?: string | null }) =>
+  placeOrder: (req: { ticker: string; direction: string; quantity: number; order_type?: string; limit_price?: number | null; venue?: string; signal_id?: string | null; reason?: string; preview?: boolean; proposal_token?: string | null }) =>
     apiFetch<{ order_id: string; status: string; mode: string; venue: string; ticker: string; direction: string; quantity: number; filled_qty: number; fill_price: number | null; fee_usd: number | null; client_order_id: string | null; signal_id?: string | null; created_at: string; proposal_token?: string | null; risk_preview?: { ref_price: number; market_price: number | null; price_at: number | null; estimated_notional_usd?: number; estimated_fee_usd?: number; max_loss_est_usd?: number; note?: string; notional?: number; fee_usd?: number } | null }>("/signals/place", { method: "POST", body: JSON.stringify(req) }),
   suggested: (limit = 100, ticker?: string) =>
     apiFetch<SuggestedSignal[]>(`/signals/suggested?${new URLSearchParams({ ...(ticker ? { ticker } : {}), limit: String(limit) }).toString()}`),
@@ -395,6 +395,7 @@ export interface OptionPlaceRequest {
   position_intent: "buy_to_open" | "sell_to_open" | "buy_to_close" | "sell_to_close";
   order_type?: "market" | "limit";
   limit_price?: number | null;
+  reason?: string;
   label?: string;
   order_class?: "simple" | "vertical" | "mleg";
   legs?: {
@@ -1496,7 +1497,7 @@ export const webmcpApi = {
     apiFetch<OrderProposal>("/signals/place", { method: "POST", body: JSON.stringify({ ...req, preview: true }) }),
   submitOrder: (req: {
     ticker: string; direction: "buy" | "sell"; quantity: number;
-    proposal_token: string; order_type?: string; limit_price?: number | null; venue?: string; signal_id?: string | null;
+    proposal_token: string; reason: string; order_type?: string; limit_price?: number | null; venue?: string; signal_id?: string | null;
   }) =>
     apiFetch<{ order_id: string; status: string; mode: string; venue: string; ticker: string; direction: string; quantity: number; fill_price: number; fee_usd: number; created_at: string }>(
       "/signals/place", { method: "POST", body: JSON.stringify(req) }),
@@ -1567,7 +1568,7 @@ export const cryptoApi = {
     apiFetch<CryptoSuggestions>(`/crypto/suggestions?pair=${encodeURIComponent(pair)}&lens=${lens}&nav=${nav}${regime ? `&regime=${encodeURIComponent(regime)}` : ""}${strategy ? `&strategy=${encodeURIComponent(strategy)}` : ""}`),
   preview:      (body: { pair: string; side: string; qty: number; order_type?: string; limit_price?: number | null }) =>
     apiFetch<CryptoPreview>("/crypto/preview", { method: "POST", body: JSON.stringify(body) }),
-  confirm:      (body: { pair: string; side: string; qty: number; order_type?: string; limit_price?: number | null; proposal_token: string }) =>
+  confirm:      (body: { pair: string; side: string; qty: number; order_type?: string; limit_price?: number | null; proposal_token: string; reason: string }) =>
     apiFetch<CryptoConfirm>("/crypto/confirm", { method: "POST", body: JSON.stringify(body) }),
 };
 
@@ -1674,6 +1675,8 @@ export interface TradingOrder {
   avg_fill_price: number | null;
   fees: number;
   reason: string | null;
+  /** The platform's view is closed until the person wrote down their own. */
+  sealed?: boolean;
   payload?: {
     strategy?: string;
     score?: number;
@@ -2003,7 +2006,7 @@ export const portfoliosApi = {
   change: (id: number, name: string, request: PortfolioRequest) => apiFetch<{ id: number; version: number }>(`/portfolios/${id}`, { method: "PUT", body: JSON.stringify({ name, request }) }),
   close: (id: number) => apiFetch<{ closed: boolean }>(`/portfolios/${id}`, { method: "DELETE" }),
   orders: (id: number, version: number) => apiFetch<{ version: number; orders: PortfolioOrder[]; cost: number; buys: number; sales: number }>(`/portfolios/${id}/orders?version=${version}`),
-  propose: (id: number, version: number) => adminFetch<PortfolioSent>(`/portfolios/${id}/propose`, { method: "POST", body: JSON.stringify({ version }) }),
+  propose: (id: number, version: number, reason: string) => adminFetch<PortfolioSent>(`/portfolios/${id}/propose`, { method: "POST", body: JSON.stringify({ version, reason }) }),
 };
 
 export interface Reason {
@@ -2045,6 +2048,48 @@ export const operateApi = {
   alarm: (id: string) => apiFetch<AlarmBase & { messages: AlarmMessage[] }>(`/operate/alarms/${encodeURIComponent(id)}`),
 };
 
+/** One open event contract with our value of both sides (agent/trading/digitals.py). Prices of one dollar. */
+export interface EventOffer {
+  market_id: string; name: string; asset: string; strike: number; closes: number; seconds: number; left: number; spot: number; sigma: number; sigma_error: number; fair: number; deviations: number;
+  up_ask: number | null; down_ask: number | null; side: "up" | "down" | null; paid: number | null; edge: number | null; pair: number | null; band: number | null; contracts: number; stake: number; reason: string;
+}
+export interface EventRecord {
+  record: { on: boolean; why: string | null; windows: number; recent: number; needed: number; bets: number; wins: number; expected_wins: number; mean: number | null; luck: number | null; band: number | null;
+    buckets: { from: number; to: number; windows: number; said: number; came: number; band: number | null }[] };
+  forecasts: { market_id: string; asset: string; strike: number; closes_at: string; fair: number; bought: "up" | "down" | null; paid: number | null; price: number | null; up: boolean | null; result: number | null }[];
+}
+export interface EventStatus { enabled: boolean; relay_reachable: boolean; dry_run: boolean; claimable?: number; balances?: { somi?: number | null; tusdc?: number | null }; gates?: { freeze?: boolean } }
+interface EventFill {
+  marketId?: string; market_id?: string; marketSymbol?: string; symbol?: string; side?: string; qty?: number; txHash?: string; tx_hash?: string; confirmations?: number; reorg_detected?: boolean; reorgDetected?: boolean; state?: string; reason?: string;
+  fillPrice?: number; timestamp?: string | number; ts?: string;
+}
+export const eventsApi = {
+  offers: () => apiFetch<{ at: number; offers: EventOffer[]; skipped: { market_id: string; name: string; reason: string }[] }>("/dreamdex/offers"),
+  record: () => apiFetch<EventRecord>("/dreamdex/record"),
+  status: () => apiFetch<EventStatus>("/dreamdex/status"),
+  fills: () => apiFetch<{ fills: EventFill[] }>("/dreamdex/fills"),
+  claim: () => apiFetch<{ results?: unknown[] }>("/dreamdex/claim", { method: "POST" }),
+  /** A refusal is an answer with its reason, not a failure of the request. */
+  order: async (marketId: string, side: "up" | "down", qty: number, reason: string) => {
+    const r = await fetch(`${API_BASE}/dreamdex/order`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ marketId, side, qty, reason }) });
+    const j = await r.json();
+    return (j.state ? j : { ok: false, state: "refused", reason: String(j.detail ?? r.statusText) }) as { ok: boolean; state: string; reason: string | null; estPrice: number | null };
+  },
+};
+
+export type OverrideKind = "own_bet" | "own_exit" | "declined" | "agent";
+export interface Override { id: number; kind: OverrideKind; client_order_id: string | null; detail: { agent?: string; from?: number; to?: number }; who: string; reason: string; made_at: string; month: string; symbol: string | null; side: "buy" | "sell" | null; state: string | null; agent_name: string | null; filled: number | null; horizon_days: number | null; until: string | null; notional: number | null; effect: number | null }
+export interface Run { wins: boolean; length: number; of: number; rate: number; chance: number }
+export interface OverridesReport {
+  rows: Override[]; months: { month: string; kind: OverrideKind; made: number; scored: number; better: number; effect: number }[];
+  total: { scored: number; effect: number; mean: number | null; error: number | null }; runs: { yours: Run | null; platform: Run | null };
+  estimates: { n: number; yours: number; platform: number; said: number; platform_said: number; won: number } | null;
+  other: { kind: string; at: string; reason: string | null }[]; loss: number; loss_limit: number; hours: number;
+}
+export interface Duty { id: number; country: string; service: string; duty: string; owner: string; review_on: string; done: boolean; note: string | null }
+export interface Clearance { id: number; country: string; service: string; granted: boolean; signed_by: string; signed_on: string; valid_until: string; document: string }
+export interface OthersView { services: Record<string, string>; purposes: Record<string, string>; duties: Duty[]; clearances: Clearance[]; open: { country: string; service: string; missing: string[] }[]; consents: { purpose: string; given: number; taken_back: number }[] }
+
 export const tradingApi = {
   controls: () => apiFetch<TradingControlsState>("/trading/controls"),
   orders: (state?: string, limit = 200) =>
@@ -2059,6 +2104,12 @@ export const tradingApi = {
     adminFetch<{ state: string }>(`/trading/approvals/${encodeURIComponent(coid)}/approve`, { method: "POST", body: JSON.stringify({ note }) }),
   decline: (coid: string, note?: string) =>
     adminFetch<{ state: string }>(`/trading/approvals/${encodeURIComponent(coid)}/decline`, { method: "POST", body: JSON.stringify({ note }) }),
+  estimate: (coid: string, chance: number) =>
+    adminFetch<{ chance: number }>(`/trading/approvals/${encodeURIComponent(coid)}/estimate`, { method: "POST", body: JSON.stringify({ chance }) }),
+  overrides: () => apiFetch<OverridesReport>("/trading/overrides"),
+  others: () => apiFetch<OthersView>("/trading/others"),
+  addDuty: (b: Omit<Duty, "id">) => adminFetch<{ ok: boolean }>("/trading/others/duties", { method: "POST", body: JSON.stringify(b) }),
+  addClearance: (b: Omit<Clearance, "id">) => adminFetch<{ ok: boolean }>("/trading/others/clearances", { method: "POST", body: JSON.stringify(b) }),
   setLimits: (overrides: Record<string, unknown>, reason: string) =>
     adminFetch<{ risk_limits: Record<string, unknown> }>("/trading/risk-limits", { method: "PUT", body: JSON.stringify({ overrides, reason }) }),
   settings: () => apiFetch<OwnerSetting[]>("/trading/settings"),
@@ -2069,9 +2120,9 @@ export const tradingApi = {
   riskRecord: () => apiFetch<RiskRecord>("/trading/risk/record"),
   extremes: () => apiFetch<PositionExtremes>("/trading/positions/extremes"),
   expiry: () => apiFetch<ExpiryReport>("/trading/expiry"),
-  setAutonomy: (agent: string, level: number, max_auto_notional: number | null, enabled = true) =>
+  setAutonomy: (agent: string, level: number, max_auto_notional: number | null, reason: string, enabled = true) =>
     adminFetch<AgentAutonomy>(`/trading/agents/${encodeURIComponent(agent)}`, {
-      method: "PUT", body: JSON.stringify({ level, max_auto_notional, enabled }),
+      method: "PUT", body: JSON.stringify({ level, max_auto_notional, enabled, reason }),
     }),
   reconcile: () => adminFetch<Record<string, unknown>>("/trading/reconcile", { method: "POST" }),
   strategies: () => apiFetch<StrategySummary[]>("/trading/strategies"),

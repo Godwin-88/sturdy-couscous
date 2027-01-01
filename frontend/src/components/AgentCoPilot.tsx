@@ -54,6 +54,7 @@ export default function AgentCoPilot({
   );
 
   const [approving, setApproving] = useState(false);
+  const [why, setWhy] = useState("");
   const [approveMsg, setApproveMsg] = useState<string | null>(null);
   const [approveErr, setApproveErr] = useState<string | null>(null);
 
@@ -78,6 +79,7 @@ export default function AgentCoPilot({
         direction,
         quantity,
         proposal_token: String(token),
+        reason: why,
         venue: (input?.venue as string) ?? "alpaca",
       });
       setApproveMsg(`Order ${res.order_id} ${res.status} @ ${res.venue}.`);
@@ -131,14 +133,17 @@ export default function AgentCoPilot({
                 {eventText(ev)}
               </div>
               {hasToken && (
-                <button
+                <>
+<input value={why} onChange={e => setWhy(e.target.value)} placeholder="Why do you place it?" aria-label="Reason" className="mt-1.5 w-full rounded border border-slate-600 bg-slate-950 px-2 py-1 text-xs text-slate-100" />
+<button
                   onClick={() => approve(ev)}
-                  disabled={approving}
+                  disabled={approving || why.trim().length < 3}
                   className="mt-2 flex items-center gap-1.5 px-2.5 py-1 rounded bg-brand-600/30 border border-brand-500/40 text-[10px] font-bold text-brand-300 hover:bg-brand-600/50 disabled:opacity-50"
                 >
                   {approving ? <Loader2 size={10} className="animate-spin" /> : <ShieldCheck size={10} />}
                   Approve &amp; execute (paper)
                 </button>
+</>
               )}
             </div>
           );

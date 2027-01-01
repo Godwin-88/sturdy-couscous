@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
 import { X } from "lucide-react";
 import { signalsApi } from "@/lib/api";
+import { Reason, enough } from "@/components/orders/Reason";
 import { button, field, primary, usd } from "@/components/options/query";
 import { sectionUrl } from "@/lib/nav";
 
@@ -17,15 +18,15 @@ const SAID: Record<string, string> = { accepted: "The broker has it. It is not f
 /** One share or coin order: fill in, check, send. Options are built on the Options page. The risk check decides at sending. */
 export default function OrderTicket({ of, onClose, onSent }: { of: Ticket; onClose: () => void; onSent?: () => void }) {
   const [symbol, setSymbol] = useState(of.symbol), [side, setSide] = useState(of.side ?? "buy"), [amount, setAmount] = useState(String(of.quantity ?? "")), [limit, setLimit] = useState("");
-  const [kind, setKind] = useState<"market" | "limit">("market"), [seen, setSeen] = useState<{ token: string; p: Preview }>(), [sent, setSent] = useState<Sent>(), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
+  const [kind, setKind] = useState<"market" | "limit">("market"), [seen, setSeen] = useState<{ token: string; p: Preview }>(), [sent, setSent] = useState<Sent>(), [busy, setBusy] = useState(false), [error, setError] = useState<string>(), [why, setWhy] = useState("");
   const box = useRef<HTMLDialogElement>(null), nav = useNavigate(), qty = Number(amount), price = Number(limit);
   useEffect(() => { box.current?.showModal(); }, []);
-  const ready = symbol.trim() !== "" && qty > 0 && (kind === "market" || price > 0);
+  const ready = symbol.trim() !== "" && qty > 0 && (kind === "market" || price > 0) && enough(why);
   const change = <T,>(f: (v: T) => void) => (v: T) => { f(v); setSeen(undefined); setError(undefined); };
   const order = { ticker: symbol.trim().toUpperCase(), direction: side, quantity: qty, order_type: kind, limit_price: kind === "limit" ? price : null, venue: "alpaca", signal_id: of.signalId ?? null };
   const run = async (f: () => Promise<void>) => { setBusy(true); setError(undefined); try { await f(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   const check = () => run(async () => { const r = await signalsApi.placeOrder({ ...order, preview: true }); if (!r.proposal_token || !r.risk_preview) throw new Error("The order could not be checked."); setSeen({ token: r.proposal_token, p: r.risk_preview }); });
-  const send = () => run(async () => { const token = seen!.token; setSeen(undefined); setSent(await signalsApi.placeOrder({ ...order, proposal_token: token })); onSent?.(); });
+  const send = () => run(async () => { const token = seen!.token; setSeen(undefined); setSent(await signalsApi.placeOrder({ ...order, reason: why, proposal_token: token })); onSent?.(); });
   const pick = (on: boolean) => clsx("flex-1 rounded-md py-1.5 text-sm", on ? "bg-brand-600 font-medium text-white" : "text-slate-300 hover:bg-slate-800");
 
   return (
@@ -42,6 +43,7 @@ export default function OrderTicket({ of, onClose, onSent }: { of: Ticket; onClo
         <div role="group" aria-label="Price" className="flex gap-1 rounded-lg border border-slate-600 p-1"><button type="button" aria-pressed={kind === "market"} className={pick(kind === "market")} onClick={() => change(setKind)("market")}>Market price</button>
           <button type="button" aria-pressed={kind === "limit"} className={pick(kind === "limit")} onClick={() => change(setKind)("limit")}>My price</button></div>
         {kind === "limit" && <label className="block"><span className="mb-1 block text-slate-300">{side === "buy" ? "Pay at most, each" : "Take at least, each"}</span><input className={`${field} w-full`} type="number" min="0" step="any" value={limit} onChange={e => change(setLimit)(e.target.value)} /></label>}
+        <Reason value={why} onChange={setWhy} />
         {of.note && <p className="text-slate-400">{of.note}</p>}
         {seen && <dl>{([["Price", `${seen.p.ref_price.toLocaleString("en-US", { maximumFractionDigits: 6 })}${kind === "limit" ? "" : seen.p.price_at ? " now" : " at the last close"}`], ["Value", usd(seen.p.estimated_notional_usd ?? 0, 2)], ["Expected cost", usd(seen.p.estimated_fee_usd ?? 0, 2)]] as const)
           .map(([k, v]) => <div key={k} className="flex justify-between border-b border-slate-800 py-2"><dt className="text-slate-400"><Term>{k}</Term></dt><dd className="tabular-nums text-slate-100">{v}</dd></div>)}

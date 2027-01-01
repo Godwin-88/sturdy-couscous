@@ -1,3 +1,4 @@
+import { Reason, enough } from "@/components/orders/Reason";
 import { Term } from "@/components/info/Info";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -95,6 +96,7 @@ type Preview = { proposal_token: string; mode: string; risk_preview: { est_max_l
 function Order({ legs, p }: { legs: Leg[]; p: OptionPosition }) {
   const [kind, setKind] = useState<"market" | "limit">("market");
   const [limit, setLimit] = useState("");
+  const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview>();
   const [done, setDone] = useState<{ ok: boolean; text: string }>();
@@ -107,7 +109,7 @@ function Order({ legs, p }: { legs: Leg[]; p: OptionPosition }) {
   const act = async (f: () => Promise<void>) => { setBusy(true); setDone(undefined); try { await f(); } catch (e) { setDone({ ok: false, text: (e as Error).message }); setPreview(undefined); } finally { setBusy(false); } };
   const review = () => act(async () => { setPreview(await optionsApi.place({ ...body(), preview: true }) as unknown as Preview); });
   const send = () => act(async () => {
-    const r = await optionsApi.place({ ...body(), proposal_token: preview!.proposal_token });
+    const r = await optionsApi.place({ ...body(), reason: why, proposal_token: preview!.proposal_token });
     setPreview(undefined); setDone({ ok: true, text: r.status === "filled" ? `Filled${r.filled_avg_price ? ` at ${r.filled_avg_price}` : ""}.` : r.status === "pending_approval" ? "It waits for your approval." : "Sent. It is being worked at the broker." });
   });
   const okLimit = kind === "market" || (Number(limit) > 0 && Number.isFinite(Number(limit)));
@@ -123,7 +125,8 @@ function Order({ legs, p }: { legs: Leg[]; p: OptionPosition }) {
       </> : <div className="rounded-lg border border-slate-600 p-3">
         <p className="font-medium text-slate-100">{legs.map(l => `${l.quantity > 0 ? "Buy" : "Sell"} ${Math.abs(l.quantity)} × ${p.underlying} ${occName(parseOcc(l.symbol)!)} ${expiryName(parseOcc(l.symbol)!.expiry)}`).join("; ")}</p>
         <p className="mt-1 text-slate-300">{p.note ? "" : p.max_loss === null ? "The loss has no limit. " : `You can lose up to ${usd(p.max_loss)}${preview.risk_preview.est_max_loss_pct_nav ? `, ${preview.risk_preview.est_max_loss_pct_nav.toFixed(1)}% of the account` : ""}. `}The risk check decides when you send it.</p>
-        <div className="mt-3 flex gap-2"><button className={primary} disabled={busy} onClick={() => void send()}>{busy ? "Sending…" : preview.mode === "live" ? "Send, with real money" : "Send paper order"}</button><button className={button} disabled={busy} onClick={() => setPreview(undefined)}>Change it</button></div></div>}
+        <div className="mt-3"><Reason value={why} onChange={setWhy} /></div>
+        <div className="mt-3 flex gap-2"><button className={primary} disabled={busy || !enough(why)} onClick={() => void send()}>{busy ? "Sending…" : preview.mode === "live" ? "Send, with real money" : "Send paper order"}</button><button className={button} disabled={busy} onClick={() => setPreview(undefined)}>Change it</button></div></div>}
       {done && <p role="alert" className="mt-3 text-red-400">Not sent: {done.text}</p>}
     </div>
   );

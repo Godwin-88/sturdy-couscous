@@ -84,6 +84,9 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/days.py`, `infra/postgres/migrations/030_option_book.sql` | The book at the end of each session; its result by cause, adding up to the ledger to the cent (Results → Days) |
 | `agent/trading/journal.py` | Each order with what it promised and what came, refused ones too; option positions whose edge is gone |
 | `agent/trading/premium.py`, `skew.py`, `far.py`, `protection.py` | Proof for selling volatility; delta with the smile; careful value of far puts; index puts for a floor under the book |
+| `agent/trading/digitals.py`, `agent/dreamdex_agent.py`, `infra/postgres/migrations/031_event_contracts.sql` | Event contracts as digitals from live minutes; one forecast for each market, scored at its end; the rule buys only once that record proves it |
+| `agent/trading/overrides.py`, `infra/postgres/migrations/032_guards.sql` | Guards on ourselves: the own estimate before the platform's, a reason and a score for each own decision, no limit loosened after a loss |
+| `common/others.py` | Duties, legal clearances and consents; a trigger on `users` refuses a second account without them |
 | `agent/trading/option_edge.py` | What an option structure is worth to us after costs and the doubt between two models; how many sets |
 | `agent/trading/builder.py`, `api/routes/portfolio.py`, `frontend/src/components/portfolios/` | Invest → Portfolios: least risk, equal risk, best expected growth; versions, drift, orders as `manual` |
 | `agent/trading/loss_plan.py` | Where each signal is halved and stopped, written before it trades and loosened only out of a loss |
@@ -173,6 +176,11 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - A day's split that lacks an input is null with its reason; its parts always add up to `pnl`. `day_results` and `trade_journal` only take new rows.
 - Volatility is sold only while `premium.may_sell` says yes, and its size follows the largest possible loss of the set, never the margin.
 - `far.py` and `protection.py` are to look at: no order, limit or mark reads them.
+- An event contract needs its window, a live price and a complete run of minutes; without them no value and no new risk. The gate (rules 6) caps
+  each contract and each window for everyone. A market marked `synthetic` is never valued, scored or ordered.
+- A route that sends a person's own order calls `overrides.given(reason)` first. A list or view of orders goes through `overrides.close`, so that nothing of the
+  platform's view is seen before the own estimate. A new limit or setting gets its direction in `overrides` (looser or tighter).
+- Anything that contacts or profiles a person asks `others.consent` at the moment of use.
 - A limit's price is information only: no code loosens a limit from it.
 - Every `OrderIntent` names its thesis. A new order source passes the true one; `exit` and `hedge` are checked, not believed.
 - `builder.py` never sends by itself: `propose` needs the admin key, goes through `Executor.submit`, and never sells what the agent opened.

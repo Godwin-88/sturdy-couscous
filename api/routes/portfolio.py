@@ -34,6 +34,7 @@ class Saved(BaseModel):
 
 class Send(BaseModel):
     version: int = Field(ge=1)
+    reason: str = Field(default="", max_length=500)
 
 
 def _deep(x: Any) -> Any:
@@ -115,6 +116,10 @@ def orders(portfolio_id: int, version: Optional[int] = None) -> Dict[str, Any]:
 @router.post("/{portfolio_id}/propose")
 async def propose(portfolio_id: int, req: Send, who: str = Depends(require_admin)) -> Dict[str, Any]:
     """Sends the list through the executor, sales first; the gate decides on each order."""
+    try:
+        overrides.given(req.reason)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     try:
         return await asyncio.shield(builder.propose(portfolio_id, req.version, who))       # a closed browser does not stop it half way
     except KeyError as exc:

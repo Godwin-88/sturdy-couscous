@@ -104,6 +104,7 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
     [wsMessages]
   );
   const [approving, setApproving] = useState(false);
+  const [why, setWhy] = useState("");
   const [approveMsg, setApproveMsg] = useState<string | null>(null);
   const [approveErr, setApproveErr] = useState<string | null>(null);
 
@@ -127,6 +128,7 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
         direction,
         quantity,
         proposal_token: String(token),
+        reason: why,
         venue: (input?.venue as string) ?? "alpaca",
       });
       setApproveMsg(`Order ${res.order_id} ${res.status} @ ${res.venue}.`);
@@ -307,10 +309,13 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
                       {approveMsg && <div className="text-[9px] text-emerald-300 mt-1">{approveMsg}</div>}
                       {approveErr && <div className="text-[9px] text-brand-300 mt-1">{approveErr}</div>}
                       {hasToken && (
-                        <button onClick={() => approveAgentOrder(ev)} disabled={approving}
+                        <>
+<input value={why} onChange={e => setWhy(e.target.value)} placeholder="Why do you place it?" aria-label="Reason" className="mt-1.5 w-full rounded border border-slate-600 bg-slate-950 px-2 py-1 text-xs text-slate-100" />
+<button onClick={() => approveAgentOrder(ev)} disabled={approving || why.trim().length < 3}
                           className="mt-1.5 flex items-center gap-1 px-1.5 py-0.5 rounded bg-brand-600/30 border border-brand-500/40 text-[9px] font-bold text-brand-300 hover:bg-brand-600/50 disabled:opacity-50">
                           {approving ? <Loader2 size={9} className="animate-spin" /> : <ShieldCheck size={9} />} Approve & execute (paper)
                         </button>
+</>
                       )}
                     </div>
                   );

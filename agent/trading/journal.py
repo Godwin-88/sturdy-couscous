@@ -1,7 +1,8 @@
 """The trade journal: what each order was expected to bring, and what it brought (plan SR9).
 
 One row is written with every order, before its outcome can be known. An order that the gate refused or a person declined is
-scored as if it had been taken: otherwise nobody learns whether saying no was right. Bets only; an exit or a hedge has no forecast.
+scored as if it had been taken: otherwise nobody learns whether saying no was right. Bets, and the sales a person made themselves
+(against having kept it, see `overrides`); any other exit or hedge has no forecast.
 
   result   signed quantity × (price at the end of the forecast's sessions − price of entry), less the expected way there and back.
            Entry is the average fill, or the far side of the quote in the decision. An option ends at its expiry, at its payoff.
@@ -20,7 +21,7 @@ from common import clock
 from common.db import connect
 from loguru import logger
 
-from . import cases, market, pricing_context as pc
+from . import cases, market, overrides, pricing_context as pc
 from ._compat import agent_module
 from .db import dict_cursor, jsonb
 
@@ -42,6 +43,7 @@ def write(conn, order: Mapping[str, Any]) -> None:
     p = order["payload"] or {}
     thesis, option = p.get("thesis"), pc.parse(order["symbol"]) if order["asset_class"] == "option" else None
     horizon = agent_module("agency.config").HORIZON_DAYS
+    own_exit = thesis == "exit" and order["agent_name"] == "manual"        # scored against keeping what was sold
     v = p.get("value") or {}
     if thesis != "bet":
         ends = {"exit": "It ends a holding.", "hedge": "When the delta is back inside its band.", "arbitrage": "At expiry."}.get(thesis, "Not stated.")
@@ -52,9 +54,10 @@ def write(conn, order: Mapping[str, Any]) -> None:
     with conn.cursor() as cur:
         cur.execute("""INSERT INTO trade_journal (client_order_id, written_at, thesis, horizon_days, win_prob, expected_edge, expected_cost, volatility, ends_when)
                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-                    (order["client_order_id"], datetime.fromtimestamp(clock.now(), timezone.utc), thesis, None if thesis != "bet" or option else horizon,
+                    (order["client_order_id"], datetime.fromtimestamp(clock.now(), timezone.utc), thesis, None if option or not (thesis == "bet" or own_exit) else horizon,
                      _number(p.get("win_prob")), _number(p.get("expected_edge")), _number(p.get("round_trip_cost")),
                      jsonb({"implied": v.get("implied"), "forecast": v.get("sigma"), "edge": v.get("edge"), "models": v.get("models")}) if v else None, ends))
+    overrides.own_order(conn, order, thesis)
 
 
 def _entry(conn, o: Mapping[str, Any]) -> Optional[float]:
@@ -78,7 +81,7 @@ def resolve(now: float) -> int:
         cur.execute("""SELECT o.client_order_id, o.symbol, o.side, o.asset_class, o.state, o.quantity::float8 AS quantity, o.filled_qty::float8 AS filled_qty,
                               o.avg_fill_price::float8 AS avg_fill_price, o.created_at, j.horizon_days, j.expected_edge, j.expected_cost
                        FROM trade_journal j JOIN orders o USING (client_order_id) LEFT JOIN journal_results r USING (client_order_id)
-                       WHERE r.client_order_id IS NULL AND j.thesis = 'bet' AND o.asset_class <> 'event' AND (o.state = ANY(%s) OR o.filled_qty > 0) ORDER BY o.created_at LIMIT 500""",
+                       WHERE r.client_order_id IS NULL AND (j.thesis = 'bet' OR j.thesis = 'exit' AND o.agent_name = 'manual' AND (o.asset_class = 'option' OR j.horizon_days IS NOT NULL)) AND o.asset_class <> 'event' AND (o.state = ANY(%s) OR o.filled_qty > 0) ORDER BY o.created_at LIMIT 500""",
                     (list(NOT_TAKEN) + list(OVER),))
         rows = [dict(r) for r in cur.fetchall()]
         due = []
@@ -202,7 +205,7 @@ def view(conn, limit: int = 300) -> Dict[str, Any]:
         cur.execute("""SELECT r.taken, count(*) AS n, avg(r.result / NULLIF(r.notional, 0)) AS mean, stddev_samp(r.result / NULLIF(r.notional, 0)) AS sd, sum(r.result) AS result, sum(r.expected) AS expected,
                               count(r.expected) AS foretold, avg((r.result > 0)::int)::float8 AS won, avg(j.win_prob) AS said,
                               avg(abs(r.result - r.expected) / NULLIF(r.notional, 0)) AS miss
-                       FROM journal_results r JOIN trade_journal j USING (client_order_id) GROUP BY r.taken""")
+                       FROM journal_results r JOIN trade_journal j USING (client_order_id) WHERE j.thesis = 'bet' GROUP BY r.taken""")
         groups = {("taken" if r["taken"] else "not_taken"): {"n": r["n"], "result": r["result"], "expected": r["expected"] if r["foretold"] else None, "mean": r["mean"],
                   "error": r["sd"] / r["n"] ** 0.5 if r["sd"] is not None and r["n"] > 1 else None, "won": r["won"], "said": r["said"], "miss": r["miss"]} for r in cur.fetchall()}
         cur.execute("SELECT DISTINCT ON (underlying, expiry) session, underlying, expiry, edge, closing, legs, propose, why FROM edge_checks ORDER BY underlying, expiry, session DESC")

@@ -1,6 +1,7 @@
 """What one trade costs. The only schedule: sizing, scored forecasts, paper fills and backtests all ask here (plan SR4).
 
     shares, crypto   half the spread + k·σ_d·√(Q/ADV) + fee, each side (Rust `risk::costs`)
+    event contracts  buy at the ask, and a fixed amount per contract; they are held to their end
     options          buy at the ask, sell at the bid, and a fee per contract; no two-sided quote, no trade
 
 Rates are in basis points of the value, each side. Half-spreads are used only when no quote is at hand.
@@ -22,6 +23,7 @@ SCHEDULE: Dict[str, Dict[str, float]] = {
     "equity": {"fee_bps": float(os.getenv("COST_SHARES_FEE_BPS", "0.5")), "default_half_spread_bps": float(os.getenv("COST_SHARES_HALF_SPREAD_BPS", "5"))},
     "crypto": {"fee_bps": float(os.getenv("COST_CRYPTO_FEE_BPS", "25")), "default_half_spread_bps": float(os.getenv("COST_CRYPTO_HALF_SPREAD_BPS", "10"))},
 }
+EVENT_FEE = float(os.getenv("COST_EVENT_FEE", "0.01"))        # $ per event contract: stands for fee and slippage, the venue states none
 OPTION_FEE = float(os.getenv("COST_OPTION_FEE", "0.65"))      # $ per contract and side; set your broker's own
 
 
@@ -63,4 +65,4 @@ def option(bid: float, ask: float, greeks: Dict[str, float], iv: float, sold: bo
                         hedge_every=hedge_every, fee=OPTION_FEE)
 
 
-__all__ = ["OPTION_FEE", "SCHEDULE", "fill", "inputs", "kind", "option", "trade"]
+__all__ = ["EVENT_FEE", "OPTION_FEE", "SCHEDULE", "fill", "inputs", "kind", "option", "trade"]
