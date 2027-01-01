@@ -5,11 +5,15 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
+import time
 import uuid
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
+from loguru import logger
 from psycopg2.extras import Json, RealDictCursor
 from pydantic import BaseModel, Field
 
@@ -68,7 +72,11 @@ def _one(cur, run_id: str) -> Dict[str, Any]:
 
 def wake() -> None:
     """Start the worker; it ends at once when another one is at work."""
-    subprocess.Popen([sys.executable, "-m", "backtest.run"], cwd=ROOT, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    _start("backtest.run")
+
+
+def _start(module: str) -> None:
+    subprocess.Popen([sys.executable, "-m", module], cwd=ROOT, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      env={**os.environ, "DB_PROGRAM": "backtest"}, preexec_fn=lambda: os.nice(10))
 
 
@@ -181,3 +189,62 @@ def remove(run_id: str):
             raise HTTPException(409, "this run opened the closed days and is kept as the proof")
         cur.execute("DELETE FROM backtest_runs WHERE run_id = %s", (run_id,))
     return {"removed": True}
+
+
+@router.get("/runs/{run_id}/export")
+def export(run_id: str):
+    """A test for others: after costs, with its error, called a test over the past and never an expectation (plan NR7)."""
+    from fastapi.responses import JSONResponse
+
+    from agent.trading import performance
+    with connect() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        r = _one(cur, run_id)
+    res = r["result"]
+    if r["state"] != "done" or not res:
+        raise HTTPException(409, "Not ready to be shown: the test has no result")
+    spec = r["spec"] or {}
+    why = "its signals were trusted from the start, so it proves nothing" if res.get("trusted") else "its costs were set below the usual" if min([*spec.get("vary", {}).get("cost", []), spec.get("params", {}).get("cost", 1.0)]) < 1 else None
+    try:
+        out = performance.claim("test over the past", res["record"], r["start_date"], r["end_date"], why_not=why)
+    except performance.Refused as exc:
+        raise HTTPException(409, f"Not ready to be shown: {exc}")
+    out.update(attempts=(res["search"] or {}).get("trials"), chance_it_is_real=(res["search"] or {}).get("dsr"), checks=[{"name": c["name"], "passed": c["passed"], "says": c["says"]} for c in res["checks"]], assumptions=res["assumptions"])
+    return JSONResponse(out, headers={"Content-Disposition": f"attachment; filename=graphalpha-test-{run_id[:8]}.json"})
+
+
+# ── Results → Live against backtest (plan CR3) ───────────────────────────────
+@router.get("/live")
+def live_days(limit: int = 250):
+    """Each session run again in the evening: what live and replay made, and the parts of the difference."""
+    from backtest import replay_day
+    with connect() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT session, live, replayed, parts, expected, problem, jsonb_array_length(found) AS found, jsonb_array_length(orders) AS orders
+                       FROM replay_days ORDER BY session DESC LIMIT %s""", (max(1, min(2000, limit)),))
+        days = [dict(r) for r in cur.fetchall()]
+        cur.execute("SELECT count(DISTINCT session) AS n FROM cycle_inputs c WHERE NOT EXISTS (SELECT 1 FROM replay_days r WHERE r.session = c.session)")
+        waiting = cur.fetchone()["n"]
+        agree, says = replay_day.fills_agree(conn)
+    return {"days": days, "waiting": waiting, "fills": {"agree": agree, "says": says}, "parts": list(replay_day.PARTS)}
+
+
+@router.get("/live/{session}")
+def live_day(session: date):
+    with connect() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM replay_days WHERE session = %s", (session,))
+        row = cur.fetchone()
+        if row is None:
+            raise HTTPException(404, "this day was not run again")
+        cur.execute("SELECT id FROM risk_cases WHERE kind = 'replay' AND evidence->>'session' = %s ORDER BY id DESC LIMIT 1", (str(session),))
+        case = cur.fetchone()
+    return {**row, "case": case["id"] if case else None}
+
+
+def evenings(stop: threading.Event, every: float = 900.0) -> None:
+    """Every quarter of an hour: is there a finished session that was not run again yet? The work has its own process."""
+    while not stop.wait(every):
+        try:
+            from backtest import replay_day
+            if replay_day.due(time.time()):
+                _start("backtest.replay_day")
+        except Exception as exc:
+            logger.warning(f"the evening's comparison could not be started: {type(exc).__name__}: {exc}")

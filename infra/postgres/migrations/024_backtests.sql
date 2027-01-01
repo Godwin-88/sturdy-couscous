@@ -96,6 +96,15 @@ CREATE TABLE IF NOT EXISTS loss_plans (
 );
 CREATE INDEX IF NOT EXISTS idx_loss_plans_source ON loss_plans (source, id DESC);
 
+-- What each live cycle decided on, so that its day can be run again (CR3). Older than 90 days: removed.
+CREATE TABLE IF NOT EXISTS cycle_inputs (
+    cycle_id   TEXT PRIMARY KEY,
+    at         TIMESTAMPTZ NOT NULL,
+    session    DATE NOT NULL,
+    inputs     JSONB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cycle_inputs_session ON cycle_inputs (session, at);
+
 -- Live against the same day run again (CR3), one row for each session.
 CREATE TABLE IF NOT EXISTS replay_days (
     session    DATE PRIMARY KEY,
@@ -103,7 +112,8 @@ CREATE TABLE IF NOT EXISTS replay_days (
     live       DOUBLE PRECISION,                    -- profit of the day, in dollars
     replayed   DOUBLE PRECISION,
     parts      JSONB NOT NULL,                      -- data, signal, size, gate, price, cost: they add up to live - replayed
-    expected   JSONB,
+    expected   JSONB,                               -- what costs should have been, and how far chance moves them
+    found      JSONB NOT NULL DEFAULT '[]',         -- differences that only a bug explains
     orders     JSONB NOT NULL,
     problem    TEXT
 );

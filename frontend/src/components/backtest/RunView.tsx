@@ -37,6 +37,7 @@ export function RunView({ id, view, line, go, changed }: { id: string; view?: st
     <div className="flex flex-wrap gap-2">
       <Link className={clsx(button, "inline-flex items-center")} to={`${sectionUrl("backtest", "new")}?from=${id}`}>Change and run again</Link>
       {(run.state === "running" || run.state === "waiting") && <button className={button} onClick={() => act(() => backtestApi.stop(id))}>Stop</button>}
+      {r && <button className={button} onClick={() => act(async () => { const a = document.createElement("a"), out = await backtestApi.export(id); a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2)], { type: "application/json" })); a.download = `graphalpha-test-${id.slice(0, 8)}.json`; a.click(); URL.revokeObjectURL(a.href); })}>Record for others</button>}
       {run.state !== "running" && run.state !== "waiting" && !r?.opened && <button className={button} onClick={() => act(() => backtestApi.remove(id), true)}>Remove</button>}
     </div>);
   return (
@@ -92,6 +93,10 @@ function Result({ run, r, days, error }: { run: Run; r: RunResult; days?: RunDay
           <p className="mt-2 text-xs text-slate-400">After all costs. SPY with its dividends. {run.summary && run.summary.variants > 1 && `The chosen one of ${run.summary.variants} variants.`}</p></>}
       </Block>
       {d && n > 1 && <Block title="Share of the book that was invested"><LineChart x={x} rest={n - 1} height={150} fmt={v => `${Math.round(v)}%`} fmtX={i => (Number.isInteger(i) ? when(i) : short(i))} label="Holdings, bought plus sold short, as a share of the worth" base={0} lines={[{ name: "Invested", y: d.invested.map((v, i) => 100 * v / d.worth[i]), hue: 0 }]} /></Block>}
+      {r.sources.length > 0 && <Block title="How far each signal came">
+        <Rows head={["Signal", "Past bets", "P(skill)", "Skill", "Halved and stopped at"]} rows={[...r.sources].sort((a, b) => b.chance - a.chance).map(x => ({ key: x.source, on: x.weight > 0, cells: [
+          <Link className="hover:underline" to={sectionUrl("controls", "strategies", x.source)}>{x.source.replace(/_/g, " ")}</Link>, x.bets, share(x.chance), x.ic.toFixed(3), r.plans[x.source] ? `${share(r.plans[x.source].halve_at, 1)}, ${share(r.plans[x.source].stop_at, 1)}` : "Too few bets"] }))} />
+        <p className="mt-3 text-slate-300">A signal gets money from 95% on. Its figures come from its forecasts in this test, whether or not they were traded.</p></Block>}
       <div className="grid gap-5 xl:grid-cols-3">
         <Block title="By year"><Rows head={["Year", "Days", "This test", "SPY"]} rows={r.years.map(p => part(p))} /></Block>
         <Block title="By market state"><Rows head={["State", "Days", "This test", "SPY"]} rows={r.regimes.map(p => part(p, REGIME[p.name] ?? p.name))} /></Block>

@@ -12,6 +12,7 @@ from common.db import connect
 from psycopg2.extras import Json
 
 from agent.agency import config, sessions
+from agent.trading import loss_plan
 from agent.trading.quant import alpha
 from quant_engine.risk import scenarios
 
@@ -82,8 +83,9 @@ def returns(days: Sequence[Mapping[str, Any]], capital: float, key: str = "worth
 
 
 def excess(days: Sequence[Mapping[str, Any]], capital: float, key: str = "worth") -> List[float]:
-    """Above three-month bills: money that lies still has shown nothing."""
-    return [r - b for r, b in zip(returns(days, capital, key), returns(days, capital, "bills"))]
+    """Above three-month bills: money that lies still has shown nothing. Rounded to a
+    trillionth: what the last digits of a cash balance leave is no result, and its ratio would be a large one."""
+    return [round(r - b, 12) + 0.0 for r, b in zip(returns(days, capital, key), returns(days, capital, "bills"))]
 
 
 def measure(days: Sequence[Mapping[str, Any]], capital: float, key: str = "worth") -> Dict[str, Any]:
@@ -126,8 +128,14 @@ def judge(variants: Sequence[Mapping[str, Any]], capital: float, family: str, se
     plan = scenarios.loss_plan(whole, YEAR, paths=PATHS, seed=seed) if n >= YEAR and traded else None
     r = measure(days, capital)
     tails = scenarios.tails(whole) if enough else None
-    return {"chosen": k, "search": found, "seen": dict(seen), "free": free, "record": r, "market": measure(days, capital, "benchmark"), "luck": chance, "loss_plan": plan, "tails": tails,
+    return {"chosen": k, "search": found, "seen": dict(seen), "free": free, "record": r, "market": measure(days, capital, "benchmark"), "luck": chance, "loss_plan": plan, "sources": out.get("sources") or [], "plans": plans(out, seed), "tails": tails,
             **groups(days, capital), "checks": checks(r, found, chance, tails, out, n, traded)}
+
+
+def plans(out: Mapping[str, Any], seed: int) -> Dict[str, Any]:
+    """Where each source would be halved and stopped (TUR4), from its own bets in this test."""
+    found = {s: loss_plan.suggest(x, config.HORIZON_DAYS, seed) for s, x in (out.get("records") or {}).items()}
+    return {s: p for s, p in found.items() if p}
 
 
 def checks(r: Mapping[str, Any], found: Optional[Mapping[str, Any]], chance: Optional[Mapping[str, Any]], tails: Optional[Mapping[str, Any]],

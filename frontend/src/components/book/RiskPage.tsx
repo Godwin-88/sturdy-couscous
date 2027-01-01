@@ -12,6 +12,7 @@ import { tradingApi, type Book, type BookRisk, type GridCell, type RiskRecord } 
 import { sectionUrl } from "@/lib/nav";
 import BookPage, { label, pct } from "./BookPage";
 import { RiskHead } from "./RiskHead";
+import { tail } from "@/components/results/PerformancePage";
 
 const { lin, T, INK, DIM, FOOT } = parts;
 const th = "px-2 py-1.5 text-right font-normal", first = "px-2 py-1.5 text-left font-normal", td = "px-2 py-2 text-right tabular-nums";
@@ -27,6 +28,7 @@ export default function RiskPage() {
   const { levels } = useDrillDown("risk");
   if (levels[0] === "moves") return <Moves />;
   if (levels[0] === "options") return <Options />;
+  if (levels[0] === "tails") return <Large />;
   if (levels[0] === "record") return <Record />;
   return <BookPage section="risk" />;
 }
@@ -194,6 +196,25 @@ function Chart({ rows, at, pick }: { rows: RiskRecord["rows"]; at: number; pick:
       </svg>}
     </div>);
 }
+
+/** How heavy the tails are: of each holding, and of all of them together (plan TFR6). */
+function Large() {
+  const { data: d, error } = usePolling(tradingApi.tails, 300_000);
+  if (error && !d) return <Failed what="The large days could not be read" error={error} />;
+  if (!d) return <Loading />;
+  const rows = [...(d.book && d.rows.length > 1 ? [d.book] : []), ...d.rows];
+  const list = (
+    <div className="space-y-6 text-sm"><RiskHead view="tails" />
+      <p className="max-w-3xl text-slate-300">A few days make most of the risk. The lower the tail index, the worse the days that have not come yet; 3 is usual for shares, and a normal curve would have far more.</p>
+      {!rows.length ? <p className="text-slate-300">{d.options ? "Only options are held. Their large days are under Large moves." : "No share or coin is held."}</p> : <div className="overflow-x-auto"><table className="w-full"><thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className={first}>Holding</th>
+        {["Days known", "Tail index of losses", "Tail index of gains", "Worst or best day", "Share of the largest day", "Bad days against the limit day", "Total return", "Without the best days", "Without the worst days"].map(h => <th key={h} scope="col" className={th}><Word>{h}</Word></th>)}</tr></thead>
+        <tbody>{rows.map(r => <tr key={r.name} className="border-b border-slate-800 text-slate-200"><td className="px-2 py-2 text-slate-100">{r === d.book ? r.name : <Link className="hover:underline" to={sectionUrl("assets", r.name)}>{r.name}</Link>}</td>
+          <td className={td}>{r.n}</td><td className={td}>{tail(r.falls)}</td><td className={td}>{tail(r.rises)}</td><td className={td}>{pct(r.largest_day)}</td><td className={td}>{pct(r.largest_day_share)}</td><td className={td}>{r.es_over_var.toFixed(2)}</td><td className={td}>{pct(r.total, 0)}</td><td className={td}>{pct(r.without_best, 0)}</td><td className={td}>{pct(r.without_worst, 0)}</td></tr>)}</tbody></table></div>}
+      <p className="text-xs text-slate-400">Up to ten years of days. "3, assumed" stands where fewer than 40 large days are known.{d.options > 0 && " Options are not in it."}{d.lost.length > 0 && ` Too little is known of ${d.lost.join(", ")}.`}</p>
+    </div>);
+  return <Split list={list} onClose={() => undefined} />;
+}
+const Word = ({ children }: { children: string }) => <Term>{children}</Term>;
 
 function Record() {
   const { data: d, error } = usePolling(tradingApi.riskRecord, 60_000);

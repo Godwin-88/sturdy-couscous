@@ -21,7 +21,7 @@ from routes.agent     import router as agent_router
 from routes.signals   import router as signals_router
 from routes.positions import router as positions_router
 from routes.graph     import router as graph_router
-from routes.backtest  import router as backtest_router
+from routes.backtest  import evenings, router as backtest_router
 from routes.market        import router as market_router
 from routes.intelligence  import router as intelligence_router
 from routes.research      import router as research_router
@@ -69,6 +69,7 @@ async def lifespan(app: FastAPI):
     stop = threading.Event()
     if os.getenv("ALARMS", "on") == "on":
         threading.Thread(target=alarms.run_forever, args=(stop,), name="alarms", daemon=True).start()
+        threading.Thread(target=evenings, args=(stop,), name="evenings", daemon=True).start()
     if _CREDITGRAPH_AVAILABLE:
         try:
             await creditgraph_init_neo4j()

@@ -13,6 +13,9 @@ z ≤ −Φ⁻¹(1 − α/m). Option sellers and records with rare large losses 
 the probabilistic Sharpe ratio with one imagined loss instead (TFR4). A trip demotes the strategy to shadow (it keeps being
 scored, it stops trading); the decision is stored and replays.
 
+Loss plan (TUR4). A strategy whose bets fall as far as its plan says is halved, then stopped (`loss_plan.py`); each opens a
+case. This looks at the depth of the fall, the test above at the average: a strategy can fail either.
+
 The false-alarm rate per cycle is at most α across all strategies
 (Bonferroni); a strategy needs `min_obs` resolved predictions before it can
 trip, so a new strategy cannot be stopped by a few unlucky draws.
@@ -22,12 +25,13 @@ from __future__ import annotations
 
 import os
 from typing import Any, Dict, Mapping, Optional
+from urllib.parse import quote
 
 from common import clock
 
 from loguru import logger
 
-from . import cases, controls, expiry, gate
+from . import cases, controls, expiry, gate, loss_plan
 from .quant import gateway
 
 ALPHA = float(os.getenv("STRATEGY_BREAKER_ALPHA", "0.01"))
@@ -76,6 +80,18 @@ def strategies(conn, who: str = "breaker") -> Dict[str, Any]:
             res = promotion.demote_by_breaker(conn, s, req, d, who)
             out["tripped"].append({"strategy": s, "reason": d["reason"], "decision_id": res["decision_id"]})
             logger.warning(f"strategy breaker: {s} demoted to shadow ({d['reason']})")
+            continue
+        plan = loss_plan.state(conn, s)
+        if plan["plan"] and plan["size"] < 1.0:
+            out.setdefault("held_back", []).append({"strategy": s, "size": plan["size"], "reason": plan["says"]})
+            if plan["size"] == 0.0:
+                req = loss_plan.stop_request(plan)
+                d = loss_plan.decide(req)
+                res = promotion.demote_by_breaker(conn, s, req, d, who)
+                out["tripped"].append({"strategy": s, "reason": d["reason"], "decision_id": res["decision_id"]})
+                logger.warning(f"loss plan: {s} demoted to shadow ({d['reason']})")
+            cases.note(conn, "strategy", f"{s}: {plan['says']}", "/research/signals/" + quote(s), clock.now(), key=s, urgent=plan["size"] == 0.0,
+                       evidence={"fall": plan["fall"], "bets": plan["bets"], "done": "Stopped; it goes on being scored without money." if plan["size"] == 0.0 else "Its share of each bet is halved."})
     return out
 
 

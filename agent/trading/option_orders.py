@@ -120,6 +120,9 @@ async def work(
                 cur.execute("UPDATE orders SET payload = payload || %s WHERE client_order_id = %s",
                             (jsonb({"attempts": n}), r["client_order_id"]))
 
+    from . import steps
+    seen, units = steps.OrderSteps(coid, prices, quantity, connect), 0.0
+    seen.note(rows, units, 0)
     try:
         for k in range(1, len(prices) + 1):
             await sleep(step_seconds)
@@ -140,6 +143,8 @@ async def work(
                 if float(info["filled_qty"] or 0) > 0:
                     book(conn, {**info, "status": "filled" if left <= 1e-9 else "partially_filled"})
                 halted = controls.get_kill_switch(conn).on
+            units = float(info["filled_qty"] or 0)
+            seen.note(rows, units, None if left <= 1e-9 or halted or k == len(prices) else k)
             if left <= 1e-9:
                 return "filled"
             if halted or k == len(prices):

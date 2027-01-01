@@ -4,7 +4,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import { Term } from "@/components/info/Info";
 import { Failed, Loading, Split } from "@/components/OperatePages";
 import { primary } from "@/components/options/query";
-import { useDrillDown } from "@/hooks/useDrillDown";
+import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
 import { usePolling } from "@/hooks/usePolling";
 import { backtestApi, type Run } from "@/lib/api";
 import { sectionUrl } from "@/lib/nav";
@@ -23,6 +23,7 @@ export const standing = (r: Run) => (r.summary ? { word: r.summary.verdict.word,
 export default function BacktestsPage() {
   const { levels, go } = useDrillDown("backtest"), { search } = useLocation(), id = levels[0];
   const { data, error, refresh } = usePolling(backtestApi.runs, 5_000);
+  useCrumbLabel(id === "new" ? sectionUrl("backtest", "new") : null, "New test");
   if (error && !data) return <Failed what="The tests could not be read" error={error} />;
   if (!data) return <Loading />;
   const open = id === "new" ? <ErrorBoundary name="The new test"><NewRun key={search} from={data.runs.find(r => r.run_id === new URLSearchParams(search).get("from"))} closed={new URLSearchParams(search).has("closed")} made={x => { refresh(); go(x); }} /></ErrorBoundary>

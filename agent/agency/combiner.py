@@ -113,11 +113,13 @@ def build_ensemble(
     news_sentiment: Optional[Mapping[str, float]] = None,
     regime_confidence: Optional[float] = None,
     state_weights: Optional[Mapping[str, float]] = None,
+    sizes: Optional[Mapping[str, float]] = None,
 ) -> List[Dict[str, Any]]:
     """Ensemble signals (one per ticker) ready for RiskAgent sizing.
 
     `state_weights`: how far each strategy takes part, the probability of the states it is made for. It moves
-    weight between sources; it does not change the size of a bet."""
+    weight between sources; it does not change the size of a bet. `sizes`: what the loss plan of a source leaves of
+    its size (.5 when halved); a bet shrinks by the share that such sources have in it (plan TUR4)."""
     alpha = _quant().alpha
     allowed = config.allowed_statuses(mode)
     template = {s["ticker"]: s for s in signals if s.get("ticker")}
@@ -156,7 +158,13 @@ def build_ensemble(
             "evidence": ev,
             "regime": regime,
         }
+        total = sum(c["weight"] for c in weighted)
+        held_back = {c["source"]: sizes[c["source"]] for c in weighted if c["weight"] > 0 and c["source"] in (sizes or {})}
+        if held_back:
+            sig["risk_weight"] = sum(c["weight"] * held_back.get(c["source"], 1.0) for c in weighted) / total
         sig["rationale"] = rationale(tk, regime, weighted, comb, p_win, ev["n"], regime_confidence)
+        if held_back:
+            sig["rationale"] += f" Size {sig['risk_weight']:.0%} of the usual: the loss plan holds back {', '.join(sorted(held_back))}."
         out.append(sig)
     return out
 

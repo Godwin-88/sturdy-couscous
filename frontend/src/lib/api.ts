@@ -1835,6 +1835,24 @@ export interface StrategySummary {
   dsr: number | null;
   min_track_record: number | null;
   n_trials: number;
+  record: (CurveRecord & { worst_over_average_win: number | null }) | null;
+  sells_options: boolean;
+  plan: null | { fall: number; size: number; says: string; since: string | null; bets: number; halve_at: number | null; stop_at: number | null; at?: string; reason?: string };
+}
+export interface TailIndex { alpha: number; error: number | null; days: number; fitted: boolean }
+export interface Tails { n: number; falls: TailIndex; rises: TailIndex; largest_day: number; largest_day_share: number; es_over_var: number; total: number; without_best: number; without_worst: number }
+export interface PerformanceReport {
+  label: string; days: { day: string; worth: number; flow: number; return: number | null }[]; n: number; least: number; enough: boolean; rare: boolean; options: boolean;
+  record: (CurveRecord & { worst_over_average_win: number | null }) | null; luck: { low: number[]; high: number[]; p_value: number } | null; tails: Tails | null; trades: number; fees: number;
+  claim: Record<string, unknown> | null; withheld: string[];
+}
+export interface BookTails { rows: (Tails & { name: string; value: number })[]; book: (Tails & { name: string; value: number }) | null; options: number; lost: string[] }
+export interface LossPlanSuggestion { halve_at: number; stop_at: number; years: number; bets: number; horizon_days: number }
+export interface LossPlanView {
+  plan: null | { id: number; at: string; halve_at: number; stop_at: number; reason: string; made_by: string; run_id: string | null };
+  fall: number; bets: number; since: string | null; size: number; says: string; returns: number[];
+  tests: { run_id: string; name: string; finished_at: string; trusted: boolean; plan: LossPlanSuggestion }[];
+  history: { id: number; at: string; halve_at: number; stop_at: number; made_by: string; reason: string }[];
 }
 
 export interface PromotionDecision {
@@ -1961,6 +1979,11 @@ export const tradingApi = {
     }),
   reconcile: () => adminFetch<Record<string, unknown>>("/trading/reconcile", { method: "POST" }),
   strategies: () => apiFetch<StrategySummary[]>("/trading/strategies"),
+  performance: () => apiFetch<PerformanceReport>("/trading/performance"),
+  tails: () => apiFetch<BookTails>("/trading/tails"),
+  lossPlan: (strategy: string) => apiFetch<LossPlanView>(`/trading/strategies/${encodeURIComponent(strategy)}/loss-plan`),
+  putLossPlan: (strategy: string, body: { halve_at: number; stop_at: number; reason: string; run_id?: string }) =>
+    adminFetch<LossPlanView>(`/trading/strategies/${encodeURIComponent(strategy)}/loss-plan`, { method: "PUT", body: JSON.stringify(body) }),
   calibration: () => apiFetch<CalibrationReport>("/trading/calibration"),
   promote: (strategy: string, requested: "shadow" | "paper" | "live") =>
     adminFetch<PromotionDecision>(`/trading/strategies/${encodeURIComponent(strategy)}/promote`, {
@@ -1982,7 +2005,7 @@ export interface Run {
 }
 export interface CurveRecord {
   n: number; years: number; sharpe: number | null; sharpe_error: number | null; annual_return: number | null; total_return: number; annual_vol: number; hit_rate: number | null; average_win: number | null; average_loss: number | null;
-  longest_losing_run: number; longest_losing_run_by_luck: number | null; drawdown: { depth: number; peak: string | null; trough: string | null; recovered: string | null; longest: number }; skew: number | null; worst: number | null;
+  time_in_profit: number; time_in_profit_by_luck: number | null; longest_losing_run: number; longest_losing_run_by_luck: number | null; drawdown: { depth: number; peak: string | null; trough: string | null; recovered: string | null; longest: number }; skew: number | null; worst: number | null;
 }
 export interface RunPart { name: string; days: number; total: number; market: number }
 export interface ClosedPart { days: number; sharpe: number | null; sharpe_error: number | null; total: number; fall: number }
@@ -1992,6 +2015,7 @@ export interface RunResult {
   luck: null | { p_value: number; sharpe_low: number; sharpe_high: number; end_low: number; end_high: number };
   loss_plan: null | { years: number; loss_median: number; loss_p90: number; under_median: number; under_p90: number }[];
   tails: null | { total: number; without_best: number; without_worst: number; largest_day: number; es_over_var: number };
+  sources: { source: string; bets: number; ic: number; chance: number; weight: number; sharpe: number | null }[]; plans: Record<string, LossPlanSuggestion>;
   years: RunPart[]; regimes: RunPart[]; checks: { name: string; passed: boolean | null; says: string }[];
   variants: { params: Record<string, number>; sharpe: number | null; total: number; fall: number; trades: number }[];
   locked: { first: string; last: string; opened: null | { run_id: string; at: string; result: { before?: ClosedPart; closed?: ClosedPart } } }; note: string | null; opened: boolean;
@@ -2008,7 +2032,18 @@ export interface RunOptions {
   names: string[]; lists: { name: string; names: string[] }[]; begins: string | null; first: string | null; most: number;
 }
 export interface RunCheck { ok: boolean; refused: string[]; first?: string; last?: string; days?: number; warmup?: number; note?: string | null; variants?: number; earlier?: number; families?: number; family?: string; locked?: RunResult["locked"] }
+export type LivePart = "data" | "signal" | "size" | "gate" | "price" | "cost";
+export interface LiveExpected { cost: number; chance: number; paid: number; cycles: number }
+export interface LiveDayLine { session: string; live: number | null; replayed: number | null; parts: Record<LivePart, number>; expected: LiveExpected | null; problem: string | null; found: number; orders: number }
+export interface LiveDay extends Omit<LiveDayLine, "found" | "orders"> {
+  case: number | null;
+  found: { cycle_id: string; part: string; what: string; more: number; settings: Record<string, [number, number]> }[];
+  orders: { cycle_id: string; at: number; symbol: string; replayed: number; live: number; arrival: number; price: number | null; close: number; cost: number; model: number; state: string | null; reason: string | null }[];
+}
 export const backtestApi = {
+  export: (id: string) => apiFetch<Record<string, unknown>>(`/backtest/runs/${id}/export`),
+  live: () => apiFetch<{ days: LiveDayLine[]; waiting: number; fills: { agree: boolean; says: string }; parts: LivePart[] }>("/backtest/live"),
+  liveDay: (session: string) => apiFetch<LiveDay>(`/backtest/live/${session}`),
   options: () => apiFetch<RunOptions>("/backtest/options"),
   runs: () => apiFetch<{ runs: Run[]; attempts: number }>("/backtest/runs"),
   check: (o: RunOrder) => apiFetch<RunCheck>("/backtest/check", { method: "POST", body: JSON.stringify(o) }),

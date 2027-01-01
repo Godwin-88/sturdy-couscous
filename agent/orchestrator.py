@@ -237,12 +237,14 @@ class Orchestrator:
             # one calibrated bet per instrument (agent/agency, Rust alpha layer).
             # Fail closed: if the agency store is unavailable nothing is sized.
             ensemble: list[dict] = []
+            weighed = None                  # what the weighing was given, kept for the replay of the day
             try:
                 with events.span("weighing", signals=len(signals)) as ev:
                     ensemble, agency_audit = await asyncio.to_thread(
                         self._agency_step, signals, regime, regime_result, cycle_id,
                         set(getattr(self.signal_agent, "failed", {})) | set(contracts.CARDS["NewsAgent"].sources))
                     ev.set(tradable=sum(e.get("direction") in ("buy", "sell") for e in ensemble))
+                weighed = agency_audit.pop("given", None)
                 audit["agency"] = agency_audit
                 audit["steps"].append({**agency_audit, **self._said("Agency", cycle_id, agency_audit)})
             except Exception as e:
@@ -273,6 +275,8 @@ class Orchestrator:
                 approved_orders = await risk_agent.run(signals=tradable, cycle_id=cycle_id, hold=quiet)
                 ev.set(sized=len(approved_orders))
             audit["sized_orders"] = approved_orders
+            if weighed is not None:
+                await asyncio.to_thread(self._keep_inputs, cycle_id, regime_result, names, signals, weighed, macro_result.get("pre_event_signals"), held, getattr(risk_agent, "given", None), approved_orders)
             audit["steps"].append({**self._said("RiskAgent", cycle_id, {"approved": len(approved_orders), "rejected": len(tradable) - len(approved_orders)}),
                                    **({"held_back": audit["held_back"]} if "held_back" in audit else {})})
             logger.info(f"Risk sizing: {len(approved_orders)}/{len(tradable)} ensemble signals sized")
@@ -323,6 +327,7 @@ class Orchestrator:
             hedge = await ask("HedgeAgent", self.hedge_agent, advice, lambda r: {"content": {"proposals": len(r[0].get("proposals") or [])}})
             if hedge is not None:
                 hedge_state, option_pnl = hedge
+                await asyncio.to_thread(self._keep_hedge_steps, hedge_state)
                 audit["hedge"] = {**{k: hedge_state.get(k) for k in ("regime", "needs_rebalance", "proposals", "greeks", "tail_sleeve")},
                                   **{k: option_pnl.get(k) for k in ("net_premium_usd", "net_option_pnl_usd", "contracts")}}
 
@@ -396,21 +401,8 @@ class Orchestrator:
         weight by (1 + m); Kelly sizing multiplies the fraction by it. (The old
         overlay edited a `signal_score` field the sizer never read.)
         """
-        if not pre_event_signals:
-            return signals
-        max_reduction = min(pre_event_signals.values())
-        if not (-1.0 < max_reduction < 0):
-            return signals
-        out = []
-        for sig in signals:
-            new_sig = dict(sig)
-            rw = sig.get("risk_weight")
-            base = float(rw) if isinstance(rw, (int, float)) and 0 < rw <= 1 else 1.0
-            new_sig["risk_weight"] = round(base * (1 + max_reduction), 6)
-            new_sig["macro_reduction"] = round(max_reduction, 3)
-            out.append(new_sig)
-        logger.info(f"MacroOverlay: {max_reduction:.0%} size reduction")
-        return out
+        from agency import step
+        return step.overlay(signals, pre_event_signals)
 
     def _said(self, name: str, cycle_id: str, content: dict | None = None, why: str | None = None) -> dict:
         """The step of an agent that runs in the loop itself, in the same form."""
@@ -425,6 +417,7 @@ class Orchestrator:
             await self.execution_agent.sync_open_orders()
         except Exception as exc:
             logger.error(f"fills not synced before the valuation: {exc}")
+        audit["booked"] = self._book_simulated()
         try:
             with events.span("valuation") as ev:
                 valuation = await self.execution_agent.mark_book()
@@ -448,6 +441,18 @@ class Orchestrator:
             logger.critical(f"the backups could not be checked: {exc}")
             audit["backups"] = {"error": str(exc)}
 
+    def _book_simulated(self) -> dict | None:
+        """Splits, dividends and interest of a book that only we keep (plan BR6), before it is valued: a split read
+        as a price would be a loss of half the position. An outside account books its own, so this stays out of it."""
+        try:
+            from trading import corporate
+
+            ex = self.execution_agent.executor
+            return None if ex.real_brokers(self.execution_agent.venue) else corporate.book(ex.connect)
+        except Exception as exc:
+            logger.exception(f"splits, dividends and interest not booked: {exc}")
+            return {"error": f"{type(exc).__name__}: {exc}"}
+
     def _run_breakers(self, valuation: dict | None = None) -> dict:
         try:
             from agent.trading import monitor
@@ -465,6 +470,25 @@ class Orchestrator:
             # gate, which checks drawdown and daily loss itself.
             logger.exception(f"breaker monitor failed: {exc}")
             return {"error": str(exc)}
+
+    def _keep_hedge_steps(self, state: dict) -> None:
+        """Hedge or wait, with its probability and what came of it (plan SBR1). Losing it changes nothing in the cycle."""
+        try:
+            from trading import market, steps
+            from trading.db import connect
+            if market.is_open(time.time()):
+                with connect() as conn:
+                    steps.hedges(conn, state)
+        except Exception as exc:
+            logger.warning(f"the hedge steps were not kept: {type(exc).__name__}: {exc}")
+
+    def _keep_inputs(self, cycle_id: str, regime: dict, names: list, signals: list, weighed: dict, pre_event, held: list, sizer: dict | None, orders: list) -> None:
+        """What this cycle decided on, for the evening's comparison with the backtest (plan CR3). Losing it loses the comparison, not the cycle."""
+        try:
+            from trading import cycle_inputs
+            cycle_inputs.keep(cycle_id, regime, names, signals, weighed, pre_event, held, sizer, orders)
+        except Exception as exc:
+            logger.error(f"the inputs of this cycle were not kept: {type(exc).__name__}: {exc}")
 
     def _agency_step(self, signals: list[dict], regime: str, regime_result: dict,
                      cycle_id: str, also: set[str] = frozenset()) -> tuple[list[dict], dict]:

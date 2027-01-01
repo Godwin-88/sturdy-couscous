@@ -6,10 +6,11 @@ import {
 } from "lucide-react";
 
 import { MarketState, MarketStateCard } from "@/components/MarketState";
-import PnLDashboard        from "@/components/PnLDashboard";
+import PerformancePage, { BookCard } from "@/components/results/PerformancePage";
 import GraphCanvas         from "@/components/GraphCanvas";
 import OrdersPage          from "@/components/orders/OrdersPage";
 import BacktestsPage       from "@/components/backtest/BacktestsPage";
+import LivePage            from "@/components/backtest/LivePage";
 import ContradictionsPanel from "@/components/ContradictionsPanel";
 import BookPage            from "@/components/book/BookPage";
 import RiskPage            from "@/components/book/RiskPage";
@@ -150,11 +151,11 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
   if (spot.place.planned) return <PlannedPage place={spot.place} />;
   const scroll = (page: JSX.Element) => <div className="h-full overflow-y-auto">{page}</div>;
   switch (spot.place.section) {
-    case "dashboard":    return spot.rest.length ? <NotFound /> : <Today overview={<DashboardTab onNavigate={onNavigate} />} />;
+    case "dashboard":    return spot.rest.length ? <NotFound /> : <Today overview={<DashboardTab />} />;
     case "workspace":    return <Workspace />;
     case "holdings":     return <BookPage key="holdings" section="holdings" />;
     case "agentwork":    return <TeamPage />;
-    case "account":      return scroll(<div className="p-4"><PnLDashboard onNavigate={onNavigate} /></div>);
+    case "account":      return scroll(<PerformancePage />);
     case "optionpnl":    return scroll(<div className="p-4"><OptionPnlPanel /></div>);
     case "cycles":       return <CyclesPage />;
     case "prices":       return <PricesPage />;
@@ -169,6 +170,7 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "risk":         return <RiskPage />;
     case "cases":        return <CasesPage />;
     case "backtest":     return <BacktestsPage />;
+    case "live":         return <LivePage />;
     case "marketstate":  return scroll(<MarketState />);
     case "analytics":    return scroll(<div className="p-3"><AnalyticsPanel /></div>);
     case "hypotheses":   return scroll(<div className="p-3"><HypothesisBoard key={spot.rest[0] === "new" ? "new" : "board"} initialMode={spot.rest[0] === "new" ? "create" : undefined} /></div>);
@@ -192,11 +194,11 @@ function NotFound() {
 }
 
 /** Below the answer on Today: the market's state and the account. */
-function DashboardTab({ onNavigate }: { onNavigate?: (tab: string) => void }) {
+function DashboardTab() {
   return (
     <div className="grid gap-4 xl:grid-cols-[340px_minmax(0,1fr)]">
       <div className="space-y-4"><ErrorBoundary name="The market state"><MarketStateCard /></ErrorBoundary><ErrorBoundary name="Contradictions"><ContradictionsPanel /></ErrorBoundary></div>
-      <div className="space-y-4 min-w-0"><ErrorBoundary name="The account"><PnLDashboard onNavigate={onNavigate} /></ErrorBoundary></div>
+      <div className="space-y-4 min-w-0"><ErrorBoundary name="The book"><BookCard /></ErrorBoundary></div>
     </div>
   );
 }

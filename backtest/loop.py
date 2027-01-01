@@ -96,11 +96,11 @@ def days_between(start: date, end: date) -> List[date]:
     return out
 
 
-def names_needed(names: Sequence[str]) -> List[str]:
+def names_needed(names: Sequence[str], graph: Any = None) -> List[str]:
     """Every price series that a cycle with these names reads."""
     s, r = agent_module("signal_agent"), agent_module("risk_agent")
     other = {x for _, more in s.NEEDS.values() for x in more}
-    targets = [r["t"] for r in get_db().execute_and_fetch("MATCH (s:Strategy) WHERE s.status = 'active' AND s.target_ticker IS NOT NULL RETURN DISTINCT s.target_ticker AS t")]
+    targets = [r["t"] for r in (graph or get_db()).execute_and_fetch("MATCH (s:Strategy) WHERE s.status = 'active' AND s.target_ticker IS NOT NULL RETURN DISTINCT s.target_ticker AS t")]
     return sorted({prices.canonical(x) for x in (*names, *targets, *other, *s.TICKER_MAP, *r.CORR_UNIVERSE, *market.SECTOR_FUND.values(), market.MARKET, vol.VIX)})
 
 
@@ -268,6 +268,8 @@ class Loop:
         self.worst_gap = 0.0
         self.weights: Dict[str, List[float]] = {}       # by name: share of the book held through each day, and
         self.moves: Dict[str, List[float]] = {}         # what the name returned on it, for the test against luck
+        self.records: Dict[str, List[float]] = {}
+        self.sources: List[Dict[str, Any]] = []
         self.gains: Dict[str, float] = {}               # profit by name, in dollars
     # ── set-up ──
     def _agents(self) -> None:
@@ -468,12 +470,17 @@ class Loop:
                 if i % 5 == 0:
                     self.tell((len(warm) + i) / total, f"{d}")
             self._read_orders()
+            with connect() as conn, conn.cursor() as cur:       # each source's own bets, as its live record counts them
+                cur.execute("SELECT DISTINCT source FROM signal_outcomes WHERE source <> 'ensemble' ORDER BY 1")
+                self.records = {s: store.track_record(conn, s) for s, in cur.fetchall()}
+                self.sources = [{"source": x["strategy"], "bets": x["observations"], "ic": x["skill"]["ic_post"], "chance": x["skill"]["prob_positive"], "weight": x["skill"]["weight"],
+                                 "sharpe": (x["record"] or {}).get("sharpe")} for x in agent_module("agency.promotion").summary(conn) if x["strategy"] != "ensemble"]
         for s, n in self.silence.items():
             if n > MOST_SILENT * max(self.spoke.get(s, 0), 1):
                 raise TestFailed(f"{s} had too few prices to speak on {n} of {self.spoke[s]} days: begin later or load older prices")
         self._beside(days)
         return {"days": self.rows, "orders": self.orders, "halted": self.halted, "stopped": stopped or [], "gap": self.worst_gap,
-                "weights": self.weights, "moves": self.moves, "gains": self.gains, "silence": {s: [n, self.spoke.get(s, 0)] for s, n in self.silence.items()}}
+                "weights": self.weights, "moves": self.moves, "gains": self.gains, "records": self.records, "sources": self.sources, "silence": {s: [n, self.spoke.get(s, 0)] for s, n in self.silence.items()}}
 
     def past_problems(self, first: date) -> None:
         """Before the long part: the prices that every cycle needs reach back far enough."""

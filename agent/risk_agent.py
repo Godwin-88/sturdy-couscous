@@ -110,6 +110,7 @@ def _marks():
 class RiskAgent:
     def __init__(self):
         self.last_returns_history: dict = {}
+        self.given: dict | None = None          # what the last run sized on: book, names and prices of the moment
 
     async def run(self, signals: list[dict], cycle_id: str = "", hold: bool = False) -> list[dict]:
         """Orders that bring the agent's own holdings to the size each bet is worth now.
@@ -126,6 +127,8 @@ class RiskAgent:
             t: [float(x) for x in ser.pct_change().dropna().tail(250)]
             for t, ser in prices_cache.items()
         }
+        self.given = {"book": portfolio, "allowed": sorted(allowed), "sectors": sectors,
+                      "last": {t: [str(x.index[-1])[:10], float(x.iloc[-1])] for t, x in prices_cache.items() if len(x)}}
         corr_breakdown = self._corr_breakdown(prices_cache)
         stress_mode = corr_breakdown >= CORR_BREAKDOWN_THRESHOLD
         sector_cap_pct = STRESS_SECTOR_CAP_PCT if stress_mode else MAX_SECTOR_PCT
@@ -317,11 +320,9 @@ class RiskAgent:
         book adds less than its stand-alone VaR, and a hedge can lower it.
         Names with under 20 returns use a 3% daily vol. Floored at zero.
         """
-        returns = {}
-        for t, series in prices.items():
-            r = series.pct_change().dropna().tail(60)
-            if len(r) >= 20:
-                returns[t] = [float(x) for x in r]
+        known = {t: s for t, s in prices.items() if len(s) > 20}
+        joined = pd.DataFrame(known).dropna().pct_change().dropna().tail(60) if known else pd.DataFrame()     # the same days for all: a coin also has weekends
+        returns = {t: [float(x) for x in joined[t]] for t in joined} if len(joined) >= 20 else {}
         book = {}
         for p in (positions or {}).values():
             sign = 1.0 if p.get("direction", "buy") == "buy" else -1.0

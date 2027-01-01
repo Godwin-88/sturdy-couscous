@@ -78,6 +78,10 @@ def method(strategy: dict) -> str | None:
     return "climate" if "Climate" in name or "Physical" in name else "momentum"
 
 
+class NoSignal(ValueError):
+    """There is not enough to say anything; the text says what is missing. Not the same as a score of 0 (plan CR1)."""
+
+
 class SignalAgent:
     def __init__(self):
         self.db = get_db()
@@ -97,7 +101,7 @@ class SignalAgent:
                 own, kind = strategy.get("ticker"), method(strategy)
                 if not own or kind is None:
                     continue
-                n = int(prices[own].notna().sum()) if own in prices else 0
+                n = int(prices[own].notna().sum()) if own in prices else 0       # its own days, not the coins' weekends
                 if n < NEEDS[kind][0]:
                     self.silent[strategy["name"]] = f"{own}: {n} days of prices; {NEEDS[kind][0]} are needed"
                     continue
@@ -130,6 +134,8 @@ class SignalAgent:
                 if score != 0.0:
                     signals.append(signal)
 
+            except NoSignal as e:
+                self.silent[strategy["name"]] = str(e)
             except Exception as e:
                 logger.error(f"Signal error for {strategy['name']}: {e}")
                 self.failed[strategy["name"]] = type(e).__name__
@@ -182,13 +188,20 @@ class SignalAgent:
                 "crisis_hedge": self._crisis_hedge_signal, "contagion": self._contagion_signal, "bn_macro": self._bn_signal,
                 "climate": self._climate_signal}[m](prices, ticker, threshold)
 
-    def _bn_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
-        asset = prices.get(ticker)
+    @staticmethod
+    def _own(prices: pd.DataFrame, ticker: str) -> pd.Series:
+        """The instrument's own days. The table also has the weekends of coins: counted in, 252 rows are eight months of a
+        fund and its volatility is too low (found by the first test over the past, 2027-01-01)."""
+        asset = prices[ticker].dropna() if ticker in prices else None
         if asset is None or asset.empty:
-            return {"ticker": ticker, "score": 0.0, "reasoning": f"No {ticker} data"}
+            raise NoSignal(f"{ticker}: no prices")
+        return asset
+
+    def _bn_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
+        asset = self._own(prices, ticker)
         vix_now = self._vix()
         if vix_now is None:
-            return {"ticker": ticker, "score": 0.0, "reasoning": "the VIX is not known"}
+            raise NoSignal("the VIX is not known")
         p_ir_high = min(0.95, 0.30 + vix_now / 100)
         p_sp_low  = 0.626 * p_ir_high
         score     = -(p_sp_low - threshold) / (1 - threshold)
@@ -214,9 +227,10 @@ class SignalAgent:
     def _contagion_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
         if ticker == "XLF":
             fin_data = provider.get_close_series_many(BANKS, days=90)
-            if fin_data.empty or len(fin_data.columns) < 2:
-                return {"ticker": ticker, "score": 0.0, "reasoning": "No data"}
-            avg_corr = fin_data.pct_change().corr().values
+            fin_data = fin_data.dropna()
+            if len(fin_data) < NEEDS["contagion"][1]["JPM"] or len(fin_data.columns) < 2:
+                raise NoSignal("prices of fewer than two banks")
+            avg_corr = fin_data.pct_change().corr().to_numpy(copy=True)
             np.fill_diagonal(avg_corr, np.nan)
             mean_corr = np.nanmean(avg_corr)
             score = -(mean_corr - 0.5) / 0.5
@@ -229,10 +243,13 @@ class SignalAgent:
 
     def _climate_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
         if ticker == "XLE":
-            data = provider.get_close_series_many(["XLE", "SPY"], days=90)
+            data = provider.get_close_series_many(["XLE", "SPY"], days=130)
             if data.empty or "XLE" not in data.columns or "SPY" not in data.columns:
-                return {"ticker": ticker, "score": 0.0, "reasoning": "No data"}
-            rel_perf = (data["XLE"] / data["SPY"]).pct_change(63).iloc[-1]
+                raise NoSignal("XLE and SPY: too few prices")
+            both     = (data["XLE"] / data["SPY"]).dropna()
+            if len(both) < 64:
+                raise NoSignal("XLE and SPY: too few prices")
+            rel_perf = float(both.iloc[-1] / both.iloc[-64] - 1)
             score    = float(np.clip(rel_perf * 5, -1, 1))
             return {
                 "ticker": ticker,
@@ -244,12 +261,10 @@ class SignalAgent:
     def _vol_zscore_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
         """Vol mean-reversion: z-score of short vol vs 130d long vol.
         Elevated vol z -> negative score (de-risk); compressed -> positive."""
-        asset = prices.get(ticker)
-        if asset is None or asset.empty:
-            return {"ticker": ticker, "score": 0.0, "reasoning": f"No {ticker} data"}
+        asset = self._own(prices, ticker)
         rets = asset.pct_change().dropna()
         if len(rets) < 130:
-            return {"ticker": ticker, "score": 0.0, "reasoning": "insufficient data"}
+            raise NoSignal(f"{ticker}: too few prices")
         short_vol = rets.rolling(10).std() * np.sqrt(252)
         long_vol = rets.rolling(130).std() * np.sqrt(252)
         if long_vol.std() < 1e-12:
@@ -265,15 +280,13 @@ class SignalAgent:
     def _value_mr_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
         """Value/mean-reversion: distance from 200d MA, gated by VR(21)<1 so we
         only fade when the tape actually mean-reverts (REF variance-ratio rule)."""
-        asset = prices.get(ticker)
-        if asset is None or asset.empty:
-            return {"ticker": ticker, "score": 0.0, "reasoning": f"No {ticker} data"}
+        asset = self._own(prices, ticker)
         closes = asset.dropna()
         if len(closes) < 220:
-            return {"ticker": ticker, "score": 0.0, "reasoning": "insufficient data"}
+            raise NoSignal(f"{ticker}: too few prices")
         ma200 = closes.rolling(200).mean().iloc[-1]
         if np.isnan(ma200) or ma200 <= 0:
-            return {"ticker": ticker, "score": 0.0, "reasoning": "no 200d MA"}
+            raise NoSignal(f"{ticker}: no average of 200 days")
         dist = closes.iloc[-1] / ma200 - 1.0
         logc = np.log(closes.replace(0.0, np.nan).dropna())
         r1 = logc.diff().iloc[-105:]
@@ -297,11 +310,11 @@ class SignalAgent:
             return self._momentum_signal(prices, ticker, threshold)
         data = provider.get_close_series_many(["GLD", "SPY"], days=130)
         if data.empty or "GLD" not in data.columns or "SPY" not in data.columns:
-            return {"ticker": ticker, "score": 0.0, "reasoning": "No data"}
+            raise NoSignal("GLD and SPY: too few prices")
         gld = data["GLD"].dropna()
         spy = data["SPY"].dropna()
         if len(gld) < 64 or len(spy) < 64:
-            return {"ticker": ticker, "score": 0.0, "reasoning": "insufficient data"}
+            raise NoSignal(f"{ticker}: too few prices")
         gld_ret_63 = gld.iloc[-1] / gld.iloc[-64] - 1.0
         spy_ret_63 = spy.iloc[-1] / spy.iloc[-64] - 1.0
         rel = gld_ret_63 - spy_ret_63
@@ -314,10 +327,10 @@ class SignalAgent:
         }
 
     def _momentum_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
-        asset = prices.get(ticker)
-        if asset is None or asset.empty:
-            return {"ticker": ticker, "score": 0.0, "reasoning": f"No {ticker} data"}
-        mom_12_1 = asset.pct_change(252).iloc[-1] - asset.pct_change(21).iloc[-1]
+        asset = self._own(prices, ticker)
+        if len(asset) < 253:
+            raise NoSignal(f"{ticker}: too few prices")
+        mom_12_1 = float(asset.iloc[-1] / asset.iloc[-253] - asset.iloc[-1] / asset.iloc[-22])
         score    = float(np.clip(mom_12_1 * 5, -1, 1))
         return {
             "ticker": ticker,

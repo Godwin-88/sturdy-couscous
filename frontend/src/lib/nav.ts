@@ -29,8 +29,9 @@ export const SECTIONS: Section[] = [
   { id: "workspace", label: "Workspace", entityNoun: "Chart" },
   { id: "holdings", label: "Holdings", entityNoun: "Holding" },
   { id: "agentwork", label: "Agents", entityNoun: "Agent" },
-  { id: "account", label: "Account" },
+  { id: "account", label: "Performance" },
   { id: "optionpnl", label: "Option income" },
+  { id: "live", label: "Live against backtest", entityNoun: "Day" },
   { id: "cycles", label: "Cycles", entityNoun: "Steps" },
   { id: "prices", label: "Prices", entityNoun: "Price" },
   { id: "assets", label: "Assets", entityNoun: "Asset" },
@@ -64,7 +65,7 @@ export const SECTIONS: Section[] = [
   },
   {
     id: "risk", label: "Risk", entityNoun: "Holding",
-    subviews: [{ id: "moves", label: "Large moves" }, { id: "options", label: "Options" }, { id: "record", label: "Track record" }],
+    subviews: [{ id: "moves", label: "Large moves" }, { id: "options", label: "Options" }, { id: "tails", label: "Large days" }, { id: "record", label: "Track record" }],
   },
   { id: "cases", label: "Cases", entityNoun: "Case" },
   {
@@ -122,7 +123,7 @@ export const SECTIONS: Section[] = [
       { id: "data", label: "Data" },
       { id: "alerts", label: "Alarms" },
       { id: "chains", label: "Blockchains" },
-      { id: "account", label: "Account" },
+      { id: "account", label: "Performance" },
     ],
   },
 ];
@@ -192,10 +193,10 @@ export const PLACES: Place[] = [
   { menu: "research", path: "research/experiments", label: "Experiments", section: "hypotheses" },
   { menu: "research", path: "research/graph", label: "Knowledge graph", section: "graph" },
 
-  { menu: "results", path: "results/account", label: "Account", section: "account" },
+  { menu: "results", path: "results/account", label: "Performance", section: "account" },
   { menu: "results", path: "results/options", label: "Option income", section: "optionpnl" },
-  planned("results", "days", "Days", { step: "11", answers: "What happened each day, which rule made or lost the money, and what you wrote about it?", meanwhile: { label: "See the account now", to: "/results/account" } }),
-  planned("results", "live", "Live against backtest", { step: "11", answers: "Do real fills and results match what the test promised?", meanwhile: { label: "See the signals' own record", to: "/research/signals" } }),
+  planned("results", "days", "Days", { step: "11", answers: "What happened each day, which rule made or lost the money, and what you wrote about it?", meanwhile: { label: "See the performance now", to: "/results/account" } }),
+  { menu: "results", path: "results/live", label: "Live against backtest", section: "live" },
 
   { menu: "operate", path: "operate/health", label: "Health", section: "health" },
   { menu: "operate", path: "operate/alarms", label: "Alarms", section: "alarms" },

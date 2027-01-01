@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from agent.trading import controls, gate, oms
-from agent.trading.db import connect
+from agent.trading.db import connect, dict_cursor
 from agent.trading import comparison
 from agent.trading.executor import Executor, list_pending
 from agent.trading.quant import engine_version, gateway
@@ -368,6 +368,76 @@ def promote(strategy: str, req: PromotionReq, who: str = Depends(require_admin))
         raise HTTPException(400, "the ensemble is not a strategy")
     with connect() as conn:
         return promotion.decide_and_apply(conn, strategy, req.requested, who, req.thresholds)
+
+
+@router.get("/performance")
+def performance_of_the_book() -> Dict[str, Any]:
+    """What the book earned, each figure with its error, and why it may not be shown to others yet."""
+    from agent.trading import performance
+    with connect() as conn:
+        return performance.report(conn, time.time())
+
+
+@router.get("/performance/export")
+def performance_export():
+    """The record for others; refused until it has costs, error band, period and label (plan NR7)."""
+    from fastapi.responses import JSONResponse
+
+    from agent.trading import performance
+    with connect() as conn:
+        r = performance.report(conn, time.time())
+    if r["claim"] is None:
+        raise HTTPException(409, "Not ready to be shown: " + "; ".join(r["withheld"]))
+    return JSONResponse(r["claim"], headers={"Content-Disposition": "attachment; filename=graphalpha-record.json"})
+
+
+@router.get("/tails")
+def tails_of_the_book() -> Dict[str, Any]:
+    from agent.trading import performance
+    with connect() as conn:
+        return performance.tails(conn, time.time())
+
+
+class LossPlanReq(BaseModel):
+    halve_at: float
+    stop_at: float
+    reason: str
+    run_id: Optional[str] = None
+
+
+@router.get("/strategies/{strategy}/loss-plan")
+def loss_plan_of(strategy: str) -> Dict[str, Any]:
+    """The plan, where the strategy stands against it, its bets, and what the tests over the past suggest."""
+    from agent.trading import loss_plan
+
+    with connect() as conn:
+        st = loss_plan.state(conn, strategy)
+        with dict_cursor(conn) as cur:
+            cur.execute("""SELECT run_id::text, name, finished_at, spec->'trust' <> '{}'::jsonb AS trusted, result->'plans'->%s AS plan FROM backtest_runs
+                           WHERE state = 'done' AND result->'plans' ? %s ORDER BY finished_at DESC LIMIT 5""", (strategy, strategy))
+            tests = [dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT id, at, halve_at, stop_at, made_by, reason FROM loss_plans WHERE source = %s ORDER BY id DESC LIMIT 20", (strategy,))
+            return {**st, "tests": tests, "history": [dict(r) for r in cur.fetchall()]}
+
+
+@router.put("/strategies/{strategy}/loss-plan")
+def put_loss_plan(strategy: str, req: LossPlanReq, who: str = Depends(require_admin)):
+    """Where it is halved and stopped. Tighter at any time; looser only when it is not in a loss."""
+    from agent.trading import loss_plan
+
+    with connect() as conn:
+        plan = None
+        if req.run_id:
+            with conn.cursor() as cur:
+                cur.execute("SELECT result->'plans'->%s FROM backtest_runs WHERE run_id::text = %s", (strategy, req.run_id))
+                row = cur.fetchone()
+            if not row or not row[0]:
+                raise HTTPException(404, "that test has no plan for this strategy")
+            plan = row[0]
+        try:
+            return loss_plan.write(conn, strategy, req.halve_at, req.stop_at, req.reason, who, plan, req.run_id)
+        except loss_plan.Refused as exc:
+            raise HTTPException(409, str(exc))
 
 
 @router.get("/strategies/promotions/{decision_id}/replay")

@@ -48,6 +48,7 @@ def test_a_run_is_worked_judged_and_counted(ready):
     assert sum(x["gain"] for x in r["names"]) + r["cash"]["other"] == pytest.approx(last - 100_000, abs=0.01)
     assert r["cash"]["other"] == pytest.approx(r["cash"]["interest"], abs=0.01)
     assert r["luck"] and 0 < r["luck"]["p_value"] <= 1 and r["trusted"] == {"Trend": 0.1}
+    assert {x["source"] for x in r["sources"]} >= {"Trend", "Value"} and all(0 <= x["chance"] <= 1 for x in r["sources"])
     assert r["expected"] == pytest.approx(r["record"]["sharpe"] / 2)
     assert judge.attempts("all") == {"earlier": 1, "families": 1}
     # A source nobody has paid for with real forecasts is never promoted by this: the attempts count against it.
@@ -148,3 +149,7 @@ def test_money_in_bills_has_no_sharpe_ratio_to_show():
     days = [{"day": date(2015, 1, 1) + timedelta(days=i), "worth": 1000 * 1.0001 ** (i + 1), "bills": 1000 * 1.0001 ** (i + 1)} for i in range(300)]
     r = judge.measure(days, 1000.0)
     assert r["total_return"] > 0.02 and not r["sharpe"]
+    # Found on real prices: cent fractions in the last digits gave an idle book a ratio of 0.47.
+    for i, d in enumerate(days):
+        d["worth"] *= 1 + (1e-15 if i % 3 else -1e-15)
+    assert not judge.measure(days, 1000.0)["sharpe"]

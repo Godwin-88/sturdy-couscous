@@ -102,10 +102,10 @@ def run(signals: List[dict], regime_result: Mapping[str, Any], cycle_id: str, *,
         resolved = store.resolve_due(conn, now, lambda tk: provider.get_close_series(tk, days=400))
         evidence = evidence_of(conn, sources, regime, now, states=states)
         statuses = store.statuses(conn)
-    ensemble = combiner.build_ensemble(
-        signals, regime, evidence=evidence, statuses=statuses, mode=mode, news_sentiment=news,
-        regime_confidence=regime_result.get("confidence"),
-        state_weights={s["name"]: s["state_weight"] for s in regime_result.get("active_strategies") or [] if "state_weight" in s})
+        sizes = _trading("loss_plan").sizes(conn, sources)
+    given = dict(evidence=evidence, statuses=statuses, mode=mode, news_sentiment=news, regime_confidence=regime_result.get("confidence"),
+                 state_weights={s["name"]: s["state_weight"] for s in regime_result.get("active_strategies") or [] if "state_weight" in s}, sizes=sizes)
+    ensemble = combiner.build_ensemble(signals, regime, **given)
     raw = [(c["source"], e["ticker"], c["score"]) for e in ensemble for c in e["components"]]
     with connect() as conn:
         recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, ref.price, cost=ref.cost)
@@ -118,7 +118,16 @@ def run(signals: List[dict], regime_result: Mapping[str, Any], cycle_id: str, *,
     for e in ensemble:
         logger.info(f"Ensemble {e['ticker']}: {e['rationale']}")
     return ensemble, {"tickers": len(tickers), "ensemble": len(ensemble), "resolved": resolved, "recorded": recorded,
-                      "kg_skills_written": written, "proven_sources": sorted(s for s, sk in skills.items() if sk["weight"] > 0)}
+                      "kg_skills_written": written, "proven_sources": sorted(s for s, sk in skills.items() if sk["weight"] > 0), "given": given}
+
+
+def overlay(signals: List[dict], pre_event: Optional[Mapping[str, float]]) -> List[dict]:
+    """Smaller bets ahead of an imminent event: the strictest modifier m in (-1, 0) scales each risk weight by 1 + m."""
+    m = min(pre_event.values()) if pre_event else 0.0
+    if not -1.0 < m < 0:
+        return signals
+    return [{**s, "risk_weight": round((s["risk_weight"] if isinstance(s.get("risk_weight"), (int, float)) and 0 < s["risk_weight"] <= 1 else 1.0) * (1 + m), 6),
+             "macro_reduction": round(m, 3)} for s in signals]
 
 
 def graph_states(regime_result: Mapping[str, Any]) -> Dict[str, float]:

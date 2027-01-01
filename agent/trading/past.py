@@ -56,14 +56,15 @@ class Past:
         return cls(out)
 
     @classmethod
-    def stored(cls, symbols: Iterable[str], start: date, now: float) -> "Past":
-        """Everything our store has of these names from `start` on. Call it before the clock is set back."""
-        got = prices.load(symbols, start, now=now, adjusted=False, held=True)
+    def stored(cls, symbols: Iterable[str], start: date, now: float, as_of: Optional[float] = None) -> "Past":
+        """Everything our store has of these names from `start` on, or had at `as_of`. Call it before the clock is set back."""
+        got = prices.load(symbols, start, now=now, as_of=as_of, adjusted=False, held=True)
+        known = "replaced_at IS NULL" if as_of is None else "known_at <= to_timestamp(%(t)s) AND (replaced_at IS NULL OR replaced_at > to_timestamp(%(t)s))"
         acts: Dict[str, List[Tuple[date, str, float]]] = {}
         with prices.connect() as conn, conn.cursor() as cur:
             for s, f in got.items():
-                cur.execute("SELECT ex_date, kind, value FROM corporate_actions WHERE symbol = %s AND source = %s AND replaced_at IS NULL ORDER BY ex_date",
-                            (prices.canonical(s), f.attrs["source"]))
+                cur.execute(f"SELECT ex_date, kind, value FROM corporate_actions WHERE symbol = %(s)s AND source = %(f)s AND {known} ORDER BY ex_date",
+                            {"s": prices.canonical(s), "f": f.attrs["source"], "t": as_of})
                 acts[s] = [(d, k, float(v)) for d, k, v in cur.fetchall()]
         return cls.of(got, acts)
 
