@@ -113,6 +113,7 @@ def db(database_url, monkeypatch):
     conn = psycopg2.connect(database_url)
     with conn.cursor() as cur:
         cur.execute("TRUNCATE price_bars, corporate_actions, price_loads, price_issues, price_confirmations, " + ", ".join(TABLES) + " RESTART IDENTITY CASCADE")
+        cur.execute("DELETE FROM assets WHERE source = 'test'")       # the register of an earlier test (past_world)
         cur.execute("UPDATE trading_controls SET kill_switch = FALSE, kill_switch_reason = NULL")
         cur.execute("INSERT INTO portfolio_state (cash_balance, nav) VALUES (1000000, 1000000)")
         cur.execute("INSERT INTO cash_entries (amount, reason) VALUES (1000000, 'opening')")
