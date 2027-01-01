@@ -1,9 +1,10 @@
 """
 Risk Agent
-Validates signals, sizes positions (half-Kelly on the proven net edge), checks VaR, enforces
-concentration limits, and returns only risk-approved orders.
+Every bet and every holding goes into one decision on the whole book (`trading/whole_book.py`): half-Kelly on the proven net
+edge, with what the names do together, under the gate's limits. The orders are the difference from what is held.
 """
 
+from common import clock
 from common.db import connect
 from common.schema_validator import get_order_schema, validate_order
 
@@ -26,8 +27,8 @@ MAX_POSITION_PCT   = float(os.getenv("AGENT_MAX_POSITION_PCT",  "0.20"))
 MAX_SECTOR_PCT     = float(os.getenv("RISK_MAX_SECTOR_PCT",     "0.40"))
 VAR_CONFIDENCE     = float(os.getenv("RISK_VAR_CONFIDENCE",     "0.99"))
 MAX_VAR_PCT        = float(os.getenv("RISK_MAX_VAR_PCT",        "0.05"))
-# A holding is changed only when the new target is this far from it, as a share of the larger of the two: small
-# corrections cost more than they bring (Sinclair, Volatility Trading, ch. 7, on no-trade bands).
+# How far prices alone may carry a holding over its limit before it is cut back, as a share of the limit. Whether a change is
+# worth its cost is decided by the solver.
 REBALANCE_BAND     = float(os.getenv("AGENT_REBALANCE_BAND",    "0.25"))
 
 AGENT_NAME         = os.getenv("EXECUTION_AGENT_NAME", "orchestrator")
@@ -73,6 +74,11 @@ def _agency_config():
     return config
 
 
+def _norm_ppf(p: float) -> float:
+    from statistics import NormalDist
+    return NormalDist().inv_cdf(p)
+
+
 def order_contract(order: dict) -> dict:
     """The approved-order schema's own fields of an order dict."""
     props = get_order_schema().get("properties", {})
@@ -97,6 +103,16 @@ def _vol():
     return vol
 
 
+def _trading(name: str):
+    import importlib
+    try:
+        return importlib.import_module(f"agent.trading.{name}")
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        return importlib.import_module(f"trading.{name}")
+
+
 def _marks():
     try:
         from agent.trading import marks
@@ -110,143 +126,170 @@ def _marks():
 class RiskAgent:
     def __init__(self):
         self.last_returns_history: dict = {}
+        self.plan: dict | None = None           # the last decision on the whole book, for `whole_book.store`
         self.given: dict | None = None          # what the last run sized on: book, names and prices of the moment
 
-    async def run(self, signals: list[dict], cycle_id: str = "", hold: bool = False) -> list[dict]:
-        """Orders that bring the agent's own holdings to the size each bet is worth now.
+    async def run(self, signals: list[dict], cycle_id: str = "", hold: bool = False, without: dict[str, list[dict]] | None = None) -> list[dict]:
+        """Orders that bring the agent's own holdings to what the whole book should be now.
 
-        A holding without a bet is sold, unless `hold`: the bets of this cycle are not known (a missing voice), which
-        says nothing about the holdings. What a person bought or adopted is never touched."""
+        A holding without a bet is sold. With `hold` nothing is done: the bets of this cycle are not known (a missing
+        voice), which says nothing about the holdings. What a person bought or adopted is never touched.
+        `without`: for each source, the bets as they would be without it; what it brings is then written in the plan."""
+        wb, name = _trading("whole_book"), _register().prices.canonical         # BTC-USD in a signal, BTC/USD in the book
         portfolio = await self.get_portfolio_state()
-        nav       = portfolio["nav"]
-        positions = portfolio["positions"]
-
+        nav, positions, self.plan = portfolio["nav"], portfolio["positions"], None
         allowed, sectors = self._names(signals, positions)
-        prices_cache = self._fetch_recent_prices(sorted({*allowed, *sectors, *CORR_UNIVERSE}))
-        self.last_returns_history = {
-            t: [float(x) for x in ser.pct_change().dropna().tail(250)]
-            for t, ser in prices_cache.items()
-        }
+        held_names = {p["ticker"] for p in positions.values() if self._own_price(p["ticker"])}
+        prices = self._fetch_recent_prices(sorted({*allowed, *sectors, *held_names, *CORR_UNIVERSE}))
+        self.last_returns_history = {t: [float(x) for x in ser.pct_change().dropna().tail(250)] for t, ser in prices.items()}
         self.given = {"book": portfolio, "allowed": sorted(allowed), "sectors": sectors,
-                      "last": {t: [str(x.index[-1])[:10], float(x.iloc[-1])] for t, x in prices_cache.items() if len(x)}}
-        corr_breakdown = self._corr_breakdown(prices_cache)
-        stress_mode = corr_breakdown >= CORR_BREAKDOWN_THRESHOLD
-        sector_cap_pct = STRESS_SECTOR_CAP_PCT if stress_mode else MAX_SECTOR_PCT
-        position_cap_pct = STRESS_POSITION_CAP_PCT if stress_mode else MAX_POSITION_PCT
-        if stress_mode:
-            logger.warning(
-                f"Correlation breakdown {corr_breakdown:.2f}>=0.70 — tightened "
-                f"sector cap to {sector_cap_pct:.0%}, position cap to {position_cap_pct:.0%}"
-            )
+                      "last": {t: [str(x.index[-1])[:10], float(x.iloc[-1])] for t, x in prices.items() if len(x)}}
+        if hold or not nav > 0:
+            return []
+        prices = {name(t): x for t, x in prices.items()}
+        sectors, allowed = {name(t): s for t, s in sectors.items()}, {name(t) for t in allowed}
+        corr = self._corr_breakdown(prices)
+        stress = corr >= CORR_BREAKDOWN_THRESHOLD
+        if stress:
+            logger.warning(f"correlations broke down ({corr:.2f}): smaller caps for a position and a sector")
+        given = portfolio.get("limits") or {}
+        limits = {"gross": given.get("max_gross_exposure_pct", 2.0), "var": min(MAX_VAR_PCT, given.get("var_limit_pct", MAX_VAR_PCT)), "short": given.get("allow_short", True),
+                  "z": -_norm_ppf(1 - max(VAR_CONFIDENCE, given.get("var_confidence", VAR_CONFIDENCE))),
+                  "name": min(STRESS_POSITION_CAP_PCT if stress else MAX_POSITION_PCT, given.get("max_concentration_pct", 1.0), given.get("max_position_notional", float("inf")) / nav),
+                  "sector": min(STRESS_SECTOR_CAP_PCT if stress else MAX_SECTOR_PCT, given.get("max_sector_pct") or 1.0)}
+
+        # What is held: the agent's part and everybody else's, as shares of net worth.
+        own_q, waiting = {name(t): q for t, q in portfolio.get("own", {}).items()}, {name(t) for t in portfolio.get("waiting", ())}
+        own, others = {}, {}
+        for p in positions.values():
+            t, px = name(p["ticker"]), self._get_price(name(p["ticker"]), prices)
+            total = (1.0 if p.get("direction", "buy") == "buy" else -1.0) * float(p.get("notional") or 0.0) / nav
+            mine = own_q.get(t, 0.0) * px / nav if px > 0 else 0.0
+            if t in own_q and px <= 0:
+                logger.warning(f"{t} is held and has no price: it stays as it is")
+            own[t] = mine
+            # The book's value of a holding is a few minutes old: what differs by less than 1% is no second owner.
+            others[t] = 0.0 if t in own_q and px > 0 and abs(total - mine) <= 0.01 * max(abs(total), abs(mine)) else total - mine
+        own = {t: w for t, w in {**{t: q * self._get_price(t, prices) / nav for t, q in own_q.items()}, **own}.items() if w}
+        others = {t: w for t, w in others.items() if w}
+
+        last = _trading("market").last_session(clock.now())
+        candidates = {name(s["ticker"]) for s in [*signals, *(s for more in (without or {}).values() for s in more)]} & allowed
+        shared = wb.joined(prices, sorted({*candidates, *own, *(t for t in others if t in prices)}), last)
+        cfg, costs = _agency_config(), {}
+
+        def bets_of(sigs: list[dict]) -> dict[str, dict]:
+            """By name: the gain after the round trip, in the form of `whole_book` (mean before the way in), and where it came from."""
+            out = {}
+            for sig in sigs:
+                t = name(sig["ticker"])
+                price = self._get_price(t, prices)
+                if t in waiting or t not in allowed or price <= 0 or t not in shared:
+                    if sigs is signals:
+                        logger.info(f"{t}: " + ("an order is on its way" if t in waiting else "not in the agent's universe" if t not in allowed else "no valid price" if price <= 0
+                                                else f"no {wb.DAYS} days that it shares with the rest of the book"))
+                    continue
+                key = (t, sig.get("direction"))
+                edge, costs[key] = self._edge(sig, nav, price, limits["name"], costs.get(key))
+                if edge["fraction"] <= 0:
+                    if sigs is signals:
+                        logger.info(f"No bet on {t}: {edge['reason']} (confidence {edge['confidence']:.0%})")
+                    continue
+                rw = sig.get("risk_weight")
+                one_way = costs[key].round_trip / 2
+                vol = self._daily_vol(sig["ticker"], cfg.HORIZON_DAYS)
+                mean = (rw if isinstance(rw, (int, float)) else 1.0) * edge["edge"] + one_way
+                out[t] = {"mean": -mean if sig.get("direction") == "sell" else mean, "cost": one_way, "vol": vol * (1 + edge["variance"]) ** 0.5, "edge": edge, "sig": sig, "paid": costs[key],
+                          "alone": max(0.0, min(edge["fraction"], limits["name"])) * (-1 if sig.get("direction") == "sell" else 1)}
+            return out
+
+        bets = bets_of(signals)
+        if not bets and not own:
+            logger.info(f"Risk: 0/{len(signals)} signals approved")
+            return []
+        b = portfolio.get("multiplier") or wb.START_B
+
+        def problem(chosen: dict[str, dict]) -> dict:
+            vols = {t: chosen[t]["vol"] if t in chosen else self._daily_vol(t, cfg.HORIZON_DAYS) if t in shared else None for t in {*chosen, *own, *others}}
+            return wb.request(chosen, own, others, waiting, shared, vols, sectors, limits, kelly=cfg.KELLY_MULTIPLIER, horizon=cfg.HORIZON_DAYS, b=b, drift=REBALANCE_BAND)
+
+        request, answer, why = problem(bets), None, None
+        try:
+            answer = wb.solve(request)
+            target = wb.weights(request, answer)
+        except ValueError as exc:       # no proof: only what has no bet any more is sold
+            why = str(exc)
+            logger.error(f"the book could not be solved, nothing is opened: {why}")
+            target = {t: (others.get(t, 0.0) if t not in bets and t not in waiting else others.get(t, 0.0) + own.get(t, 0.0)) for t in {*bets, *own, *others}}
+        self.plan = {"nav": nav, "status": answer["status"] if answer else "no proof", "why": why, "request": request, "answer": answer, "alone": {t: round(x["alone"], 6) for t, x in bets.items()},
+                     "volatility": answer["volatility"] / (b * cfg.HORIZON_DAYS ** 0.5) if answer else None, "without": self._without(wb, request, answer, without, bets_of, problem)}
         approved = []
-        name = _register().prices.canonical         # BTC-USD in a signal, BTC/USD in the book
-        own, waiting = {name(t): q for t, q in portfolio.get("own", {}).items()}, {name(t) for t in portfolio.get("waiting", ())}
-        bets = {name(s["ticker"]) for s in signals}
-        closing = [] if hold else [{"ticker": t, "strategy": "ensemble", "score": 0.0, "rationale": "no bet on it any more", "venue": "alpaca", "venue_symbol": t, "schema_version": 1,
-                                    "asset_class": "crypto" if "/" in t else "equity_xstock"} for t in sorted(own) if t not in bets]
-
-        for sig in [*signals, *closing]:
-            ticker = sig["ticker"]
-            held = own.get(name(ticker), 0.0)
-            if name(ticker) in waiting:       # the last order is still on its way or waits for approval
-                logger.info(f"{ticker}: an order is on its way")
+        for t in sorted({*bets, *own}):
+            price, have = self._get_price(t, prices), own.get(t, 0.0)
+            if price <= 0 or t in waiting:
                 continue
-            if ticker not in allowed and not held:
-                logger.info(f"Rejected {ticker}: not in the agent's universe")
+            want = target.get(t, 0.0) - others.get(t, 0.0)
+            qty = -own_q.get(t, 0.0) if t not in bets else (want - have) * nav / price
+            if abs(qty) * price < 1.0:            # a dollar
                 continue
-            price = self._get_price(ticker, prices_cache)
-            if price <= 0:
-                logger.warning(f"Rejected {ticker}: no valid price")
-                continue
-
-            # Half-Kelly on the edge the record supports, net of what the trade costs
-            # (spread, impact, fees, borrow) over its holding horizon.
-            edge, cost, kelly_fraction = {"win_prob": None, "confidence": 0.0, "edge": 0.0, "reason": "no bet"}, None, 0.0
-            if name(ticker) in bets and ticker in allowed:
-                edge, cost = self._edge(sig, nav, price, position_cap_pct)
-                kelly_fraction = max(0.0, min(edge["fraction"], position_cap_pct))
-                if kelly_fraction <= 0:
-                    logger.info(f"No bet on {ticker}: {edge['reason']} (confidence {edge['confidence']:.0%})")
-            target = nav * kelly_fraction / price * (-1 if sig.get("direction") == "sell" else 1)
-            change = target - held
-            if abs(change) < REBALANCE_BAND * max(abs(target), abs(held)) or abs(change) < 0.0001:
-                continue
-            sig = {**sig, "direction": "buy" if change > 0 else "sell", "opens_short": target < 0 and change < 0}
-            target_notional, more = abs(target) * price, abs(target) > abs(held) or target * held < 0
-
-            sector = sectors.get(ticker) or "unknown"
-            sector_exposure = sum(
-                p["notional"] for p in positions.values()
-                if (sectors.get(p["ticker"]) or "unknown") == sector and name(p["ticker"]) != name(ticker)
-            )
-            if more and sector_exposure + target_notional > nav * sector_cap_pct:
-                logger.warning(f"Rejected {ticker}: sector {sector} concentration limit")
-                continue
-
-            qty = abs(change)
-            var_contrib = self._marginal_var(ticker, qty * price, nav, prices_cache, positions, sig["direction"])
-            if more and var_contrib > nav * MAX_VAR_PCT:
-                logger.warning(f"Rejected {ticker}: VaR contribution {var_contrib:.2f} "
-                               f"> limit {nav * MAX_VAR_PCT:.2f}")
-                continue
-
-            decision = {
-                "action": "approve",
-                "quantity": round(qty, 6),
-                "notional_usd": round(qty * price, 2),
-                "kelly_fraction": round(kelly_fraction, 4),
-                "var_contribution_pct": round(var_contrib / max(nav, 1e-9), 4),
-                "price_estimate": round(price, 4),
-            }
-
-            order = {
-                **sig,
-                "order_id":        str(__import__("uuid").uuid4()),
-                "cycle_id":        sig.get("cycle_id", cycle_id),
-                "quantity":        decision["quantity"],
-                "notional_usd":    decision["notional_usd"],
-                "kelly_fraction":  decision["kelly_fraction"],
-                "win_prob":        edge["win_prob"],
-                "confidence":      round(edge["confidence"], 4),
-                "expected_edge":   round(edge["edge"], 6),
-                "round_trip_cost": round(cost.round_trip, 6) if cost is not None else None,
-                "cost_detail":     ({"half_spread": cost.half_spread, "impact": cost.impact, "fees": cost.fees,
-                                     "borrow": cost.borrow, "participation": cost.participation}
-                                    if cost is not None else None),
-                "var_contribution": round(var_contrib, 2),
-                "var_contribution_pct": decision["var_contribution_pct"],
-                "price_estimate":  decision["price_estimate"],
-                "risk_checks": {
-                    "position_pct_ok": sector_exposure + target_notional <= nav * sector_cap_pct,
-                    "sector_pct_ok": sector_exposure + target_notional <= nav * sector_cap_pct,
-                    "var_ok": var_contrib <= nav * MAX_VAR_PCT,
-                },
-                "mode": os.getenv("KRAKEN_TRADING_MODE", "paper"),
-            }
-            try:
-                # Validate the approved-order contract itself. The order dict also
-                # carries the signal's fields (strategy, score, rationale, ...) for
-                # the executor and audit; validating the whole dict against a
-                # schema with additionalProperties=false rejected every order.
-                validate_order(order_contract(order))
-            except ValueError as exc:
-                logger.error(f"order for {ticker} does not fit its contract: {exc}")
-                continue
-
-            approved.append(order)
-
-        logger.info(f"Risk: {len(approved)}/{len(signals)} signals approved")
+            order = self._order(t, qty, price, want, have, nav, bets.get(t), cycle_id, positions, prices, request)
+            if order is not None:
+                approved.append(order)
+        approved.sort(key=lambda o: o["direction"] != "sell")           # what is sold makes room first
+        logger.info(f"Risk: {len(approved)} orders from {len(signals)} signals ({self.plan['status']})")
         return approved
+
+    @staticmethod
+    def _own_price(ticker: str) -> bool:
+        """Shares and coins have a price record; an option or an event contract does not."""
+        return not str(ticker).startswith("EC:") and len(str(ticker)) <= 12
+
+    def _without(self, wb, request: dict, answer: dict | None, without: dict | None, bets_of, problem) -> dict:
+        """The book that each source is compared with: everything the same, its forecasts removed (MAR2)."""
+        out = {}
+        for source, sigs in (without or {}).items() if answer else ():
+            try:
+                less = problem(bets_of(sigs))
+                w = wb.weights(less, wb.solve(less))
+                out[source] = {"weights": w, **wb.worth(request, w)}
+            except ValueError as exc:
+                logger.warning(f"the book without {source} could not be solved: {exc}")
+        return out
+
+    def _order(self, t: str, qty: float, price: float, want: float, have: float, nav: float, bet: dict | None, cycle_id: str, positions: dict, prices: dict, request: dict) -> dict | None:
+        side, cost = ("buy" if qty > 0 else "sell"), bet["paid"] if bet else None
+        sig = bet["sig"] if bet else {"ticker": t, "strategy": "ensemble", "score": 0.0, "rationale": "no bet on it any more", "venue": "alpaca", "venue_symbol": t, "schema_version": 1,
+                                      "asset_class": "crypto" if "/" in t else "equity_xstock"}
+        edge = bet["edge"] if bet else {"win_prob": None, "confidence": 0.0, "edge": 0.0}
+        var = self._marginal_var(t, abs(qty) * price, nav, prices, positions, side)
+        less = abs(want) < abs(have) and want * have >= 0
+        order = {
+            **sig, "direction": side, "opens_short": want < 0 and qty < 0, "order_id": str(__import__("uuid").uuid4()), "cycle_id": sig.get("cycle_id", cycle_id), "thesis": "exit" if less else "bet",
+            "quantity": round(abs(qty), 6), "notional_usd": round(abs(qty) * price, 2), "kelly_fraction": round(abs(want), 4), "win_prob": edge["win_prob"], "confidence": round(edge["confidence"], 4),
+            "expected_edge": round(edge["edge"], 6), "round_trip_cost": round(cost.round_trip, 6) if cost is not None else None,
+            "cost_detail": {"half_spread": cost.half_spread, "impact": cost.impact, "fees": cost.fees, "borrow": cost.borrow, "participation": cost.participation} if cost is not None else None,
+            "var_contribution": round(var, 2), "var_contribution_pct": round(var / nav, 4), "price_estimate": round(price, 4),
+            # A proven answer holds every limit of the problem; without one only what has no bet is sold.
+            "risk_checks": {"position_pct_ok": True, "sector_pct_ok": True, "var_ok": True}, "mode": os.getenv("KRAKEN_TRADING_MODE", "paper"),
+        }
+        try:
+            # The order also carries the signal's fields for the executor and the audit; only its own are in the contract.
+            validate_order(order_contract(order))
+        except ValueError as exc:
+            logger.error(f"order for {t} does not fit its contract: {exc}")
+            return None
+        return order
 
     # ── Portfolio state ───────────────────────────────────────────────────────
     async def get_portfolio_state(self) -> dict:
         """Open positions and net worth at the last marks (shorts count negative, options times 100)."""
         # Raises when it cannot be read: an assumed net worth would size real orders.
         with connect() as conn:
-            return {**_marks().portfolio(conn), **_marks().opened_by(conn, AGENT_NAME)}
+            return {**_marks().portfolio(conn), **_marks().opened_by(conn, AGENT_NAME), "limits": _trading("controls").load_limits(conn).to_dict(),
+                    "multiplier": _trading("whole_book").multiplier(conn)}
 
     # ── Confidence and size ───────────────────────────────────────────────────
-    def _edge(self, signal: dict, nav: float, price: float, position_cap: float):
+    def _edge(self, signal: dict, nav: float, price: float, position_cap: float, cost=None):
         """Confidence, net edge and Kelly fraction of NAV (Rust `alpha.edge`), and the cost.
 
         σ is √H times the daily volatility forecast for the next H sessions (`trading/vol.py`), H the
@@ -257,8 +300,7 @@ class RiskAgent:
         ev = signal.get("evidence") or {}
         horizon = cfg.HORIZON_DAYS
         vol = self._daily_vol(signal.get("ticker"), horizon)
-        cost = None
-        if vol and nav > 0 and price > 0:
+        if cost is None and vol and nav > 0 and price > 0:
             short = signal.get("direction") == "sell"
             cost = _costs().trade(
                 signal.get("ticker"), price, nav * position_cap / price, "sell" if short else "buy",
@@ -337,11 +379,11 @@ class RiskAgent:
         """(names the agent may open, sector of every name concerned), from the asset register."""
         reg = _register()
         allowed = set(reg.agent_names())
-        held = {p["ticker"] for p in positions.values() if not str(p["ticker"]).startswith("EC:") and len(str(p["ticker"])) <= 12}
+        held = {p["ticker"] for p in positions.values() if self._own_price(p["ticker"])}
         return allowed, reg.sectors({*allowed, *held, *(s["ticker"] for s in signals)})
 
     def _fetch_recent_prices(self, tickers: list) -> dict:
-        close = provider.get_close_series_many(tickers, days=90, today=True)
+        close = provider.get_close_series_many(tickers, days=420, today=True)
         if close.empty:
             logger.warning("RiskAgent: no price data available")
             return {}

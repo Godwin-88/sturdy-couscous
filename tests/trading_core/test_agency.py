@@ -72,10 +72,28 @@ def test_proven_source_passes_through_and_the_least_tested_one_sets_the_evidence
     assert e["evidence"] == {"n": 2000.0, "z_bar": pytest.approx(0.3)}
     both = {**record("momentum"), **record("carry", n_bets=100.0)}
     [agree] = ensemble([sig("momentum", "SPY", 0.6), sig("carry", "SPY", 0.6)], evidence=both)
-    assert agree["evidence"]["n"] == 100.0 and agree["evidence"]["z_bar"] == pytest.approx(0.3)
-    [split] = ensemble([sig("momentum", "SPY", 0.9), sig("carry", "SPY", -0.1)], evidence=both)
+    # Never measured together: taken as .9 alike. At weights w the edge is Σw·Σwe/(wᵀRw), a little over one source's .3.
+    w = [c["weight"] / sum(c["weight"] for c in agree["components"]) for c in agree["components"]]
+    assert agree["evidence"]["n"] == 100.0 and agree["evidence"]["z_bar"] == pytest.approx(0.3 / (1 - 2 * 0.1 * w[0] * w[1]), rel=1e-9)
+    alike = {**record("momentum"), **record("carry")}
+    [split] = ensemble([sig("momentum", "SPY", 0.9), sig("carry", "SPY", -0.1)], evidence=alike)
     assert split["evidence"]["z_bar"] == pytest.approx(0.0, abs=1e-12)  # equal skill, opposite sides
 
+
+def test_copies_of_a_source_count_once_and_independent_ones_add():
+    """Plan DR6: three sources of one skill give ρ̄ = .9 until measured, √3 times one source when proven independent."""
+    names = ["a", "b", "c"]
+    known = {k: v for n in names for k, v in record(n, ic=0.05, z=0.05, n=1e6, n_bets=1e6).items()}
+    sigs = [sig(n, "SPY", 0.6) for n in names]
+
+    def edge(rho):
+        pairs = None if rho is None else {"pairs": [{"a": x, "b": y, "rho": rho, "days": 1e12} for i, x in enumerate(names) for y in names[:i]]}
+        [e] = combiner.build_ensemble(sigs, "Trending", evidence=known, statuses={}, alike=pairs)
+        assert sum(c["weight"] for c in e["components"]) == pytest.approx(3 * 0.05, rel=1e-3) and e["score"] == pytest.approx(0.6)
+        return e["evidence"]["z_bar"]
+
+    assert edge(0.0) == pytest.approx(3 * 0.05, rel=1e-6) and edge(1.0) == edge(0.9)      # a matrix that cannot be inverted: .9
+    assert edge(None) == edge(0.9) == pytest.approx(3 * 0.05 / (1 + 2 * 0.9), rel=1e-6)
 
 def test_skill_in_a_regime_uses_the_other_regimes_as_its_prior_only():
     """Regression (D7): the regime's own outcomes were also in the pooled prior."""
@@ -139,7 +157,7 @@ def test_risk_agent_orders_pass_schema_validation(monkeypatch):
     import numpy as np
 
     rng = np.random.default_rng(7)
-    prices = pd.Series(100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, 90))))  # σ_d ≈ 1%
+    prices = pd.Series(100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, 300))), index=pd.bdate_range(end="2026-12-30", periods=300))  # σ_d ≈ 1%
     monkeypatch.setattr(agent, "_adv", lambda t: 50_000_000.0)
     monkeypatch.setattr(agent, "get_portfolio_state", portfolio)
     monkeypatch.setattr(agent, "_names", lambda signals, positions: ({"SPY"}, {"SPY": "Broad market"}))

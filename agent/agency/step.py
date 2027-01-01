@@ -103,8 +103,10 @@ def run(signals: List[dict], regime_result: Mapping[str, Any], cycle_id: str, *,
         evidence = evidence_of(conn, sources, regime, now, states=states)
         statuses = store.statuses(conn)
         sizes = _trading("loss_plan").sizes(conn, sources)
+        proven = {s for s in sources if combiner.skill_for(evidence.get(s))["weight"] > 0}
+        pairs = store.correlations(conn, proven)
     given = dict(evidence=evidence, statuses=statuses, mode=mode, news_sentiment=news, regime_confidence=regime_result.get("confidence"),
-                 state_weights={s["name"]: s["state_weight"] for s in regime_result.get("active_strategies") or [] if "state_weight" in s}, sizes=sizes)
+                 state_weights={s["name"]: s["state_weight"] for s in regime_result.get("active_strategies") or [] if "state_weight" in s}, sizes=sizes, alike=pairs)
     ensemble = combiner.build_ensemble(signals, regime, **given)
     raw = [(c["source"], e["ticker"], c["score"]) for e in ensemble for c in e["components"]]
     with connect() as conn:
@@ -119,6 +121,16 @@ def run(signals: List[dict], regime_result: Mapping[str, Any], cycle_id: str, *,
         logger.info(f"Ensemble {e['ticker']}: {e['rationale']}")
     return ensemble, {"tickers": len(tickers), "ensemble": len(ensemble), "resolved": resolved, "recorded": recorded,
                       "kg_skills_written": written, "proven_sources": sorted(s for s, sk in skills.items() if sk["weight"] > 0), "given": given}
+
+
+def without(signals: List[dict], regime: str, given: Mapping[str, Any], sources: Iterable[str]) -> Dict[str, List[dict]]:
+    """For each source, the bets as they would be had it said nothing (plan MAR2)."""
+    out = {}
+    for src in sources:
+        less = {**given, "news_sentiment": {} if src == "news_sentiment" else given.get("news_sentiment")}
+        left = combiner.build_ensemble([s for s in signals if s.get("strategy") != src], regime, **less)
+        out[src] = [e for e in left if e["direction"] in ("buy", "sell")]
+    return out
 
 
 def overlay(signals: List[dict], pre_event: Optional[Mapping[str, float]]) -> List[dict]:

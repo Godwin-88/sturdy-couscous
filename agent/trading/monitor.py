@@ -6,19 +6,20 @@ ledger's equity series (`portfolio_state`), against the gate's limits. A trip
 new risk past a limit order by order, but a latch also stops everything after
 the book recovers a little, until a person has looked and turned it off.
 
-Strategy breaker. For every source trading on paper or live, a one-sided
-t-test of its net track record (sign·return − cost) against zero edge, with a
-Bonferroni correction across the m strategies monitored: trips when
-z ≤ −Φ⁻¹(1 − α/m). Option sellers and records with rare large losses are judged by
-the probabilistic Sharpe ratio with one imagined loss instead (TFR4). A trip demotes the strategy to shadow (it keeps being
-scored, it stops trading); the decision is stored and replays.
+Strategy breaker (DR5). For every source trading on paper or live, a test that may be looked at after every bet: the mixture
+sequential likelihood ratio of its net results in units of their known volatility (Robbins 1970). It trips at 1/alpha with a
+loss, and a source without an edge *ever* trips with a chance of at most alpha, however often this runs (Ville 1939); the
+t-test it replaces was repeated every cycle, so its 1% was 1% of each look. It is slower: at a true Sharpe ratio of -0.2 a bet
+half of them are caught in 245 bets, where the t-test took 92. The drawdown limit is the fast protection. Option sellers and
+records with rare large losses are judged by the probabilistic Sharpe ratio with one imagined loss instead (TFR4). A trip
+demotes the strategy to shadow (it keeps being scored, it stops trading); the decision is stored and replays.
+
+Contribution (MAR2). A source whose book was worse with it than without it, by more than one standard error over 120 sessions,
+goes to shadow too.
 
 Loss plan (TUR4). A strategy whose bets fall as far as its plan says is halved, then stopped (`loss_plan.py`); each opens a
 case. This looks at the depth of the fall, the test above at the average: a strategy can fail either.
 
-The false-alarm rate per cycle is at most α across all strategies
-(Bonferroni); a strategy needs `min_obs` resolved predictions before it can
-trip, so a new strategy cannot be stopped by a few unlucky draws.
 """
 
 from __future__ import annotations
@@ -31,11 +32,25 @@ from common import clock
 
 from loguru import logger
 
-from . import cases, controls, expiry, gate, loss_plan
+from . import cases, controls, expiry, gate, loss_plan, quant, whole_book
 from .quant import gateway
 
 ALPHA = float(os.getenv("STRATEGY_BREAKER_ALPHA", "0.01"))
+TAU = 0.2                   # spread of true edges a bet, in units of its volatility, that the ratio is averaged over
+LEAST_SESSIONS = 120
 MIN_OBS = int(os.getenv("STRATEGY_BREAKER_MIN_OBS", "30"))
+
+
+def decide(req: Mapping[str, Any]) -> Dict[str, Any]:
+    """The decision of one strategy breaker, from its request alone, so that it replays."""
+    if "results" in req:
+        r = gateway.sequential_breaker(req["results"], req["tau"], req["alpha"])
+        return {**r, "reason": f"its {r['n']} bets lost money: odds of {r['worst']:,.0f} to 1 that it has an edge below zero (limit {r['limit']:,.0f})" if r["trip"] else "no proof of a loss"}
+    if "contribution" in req:
+        c = req["contribution"]
+        trip = c["error"] is not None and c["mean"] + c["error"] < 0
+        return {"trip": trip, **c, "reason": f"over {c['n']} sessions the book was worse with it: {c['mean']:+.3%} ± {c['error']:.3%} a session" if trip else "no proof that it takes away"}
+    return gateway.strategy_breaker(req["returns"], **req["params"])
 
 
 def portfolio(conn, valuation: Optional[Mapping[str, Any]] = None, now: Optional[float] = None) -> Dict[str, Any]:
@@ -70,12 +85,20 @@ def strategies(conn, who: str = "breaker") -> Dict[str, Any]:
     default = store.config.DEFAULT_STATUS
     trading = [s for s in sources if statuses.get(s, default) in ("paper", "live")]
     m = max(1, len(trading))
+    brings = {r["source"]: r for r in whole_book.contributions(conn)["sources"]}
     out: Dict[str, Any] = {"monitored": len(trading), "tripped": []}
     for s in trading:
-        req = {"returns": store.track_record(conn, s),
-               "params": {"alpha": ALPHA, "n_strategies": m, "min_obs": MIN_OBS, "expected_edge": 0.0,
-                          "rules": 2, "sells_options": s in store.config.OPTION_SELLERS}}
-        d = gateway.strategy_breaker(req["returns"], **req["params"])
+        returns = store.track_record(conn, s)
+        seller = s in store.config.OPTION_SELLERS
+        if seller or quant.alpha.rare_loss(returns)["applies"]:
+            req = {"returns": returns, "params": {"alpha": ALPHA, "n_strategies": m, "min_obs": MIN_OBS, "expected_edge": 0.0, "rules": 2, "sells_options": seller}}
+        else:
+            req = {"results": store.standard_record(conn, s), "tau": TAU, "alpha": ALPHA}
+        d = decide(req)
+        if not d["trip"] and (c := brings.get(s)) and c["n"] >= LEAST_SESSIONS:
+            less = {"contribution": {k: c[k] for k in ("mean", "error", "n")}}
+            if decide(less)["trip"]:
+                req, d = less, decide(less)
         if d["trip"]:
             res = promotion.demote_by_breaker(conn, s, req, d, who)
             out["tripped"].append({"strategy": s, "reason": d["reason"], "decision_id": res["decision_id"]})

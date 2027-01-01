@@ -54,6 +54,7 @@ def run(coro):
 
 
 def intent(agent="manual", symbol="AAPL", side="buy", qty=10, cycle="cyc1", n=0, **kw):
+    kw = {"thesis": "bet", "meta": {"evidence": {"n": 100.0, "z_bar": 0.1}}, **kw}
     return OrderIntent(agent, symbol, side, qty, cycle_id=cycle, client_order_id=oms.client_order_id(cycle, symbol, n),
                        **kw)
 
@@ -227,7 +228,7 @@ def test_injected_news_instruction_cannot_size_past_the_gate(db):
     db.commit()
     broker = RecordingBroker()
     ex = executor(broker)
-    huge = intent(agent="news_agent", qty=1e7, meta={"headline": headline})
+    huge = intent(agent="news_agent", qty=1e7, meta={"headline": headline, "rationale": headline})
     r = run(ex.submit(huge))
     assert r.state == "risk_rejected" and broker.calls == []
     assert {"order_notional", "position_notional", "concentration"} <= {

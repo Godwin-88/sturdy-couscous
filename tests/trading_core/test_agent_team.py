@@ -131,7 +131,7 @@ def loop(db, monkeypatch):
             return [{"client_order_id": "x", "state": "accepted"}]
 
     class Risk:
-        async def run(self, signals, cycle_id, hold=False): return list(signals)
+        async def run(self, signals, cycle_id, hold=False, without=None): return list(signals)
 
     me.execution_agent = Execution()
     monkeypatch.setattr(risk_agent, "RiskAgent", Risk)

@@ -34,7 +34,7 @@ async def quotes(need):
 
 def submit(broker, **order):
     ex = Executor(broker=broker, quote_fn=quotes, mode="paper", evidence=lambda k, p: None, clock=lambda: NOW)
-    base = {"ticker": "SPY", "direction": "buy", "quantity": 10, "asset_class": "equity_xstock"}
+    base = {"ticker": "SPY", "direction": "buy", "quantity": 10, "asset_class": "equity_xstock", "thesis": "bet", "evidence": {"n": 100.0, "z_bar": 0.1}}
     [res] = asyncio.run(ExecutionAgent(mode="paper", executor=ex).run([{**base, **order}], cycle_id="c1"))
     return res
 

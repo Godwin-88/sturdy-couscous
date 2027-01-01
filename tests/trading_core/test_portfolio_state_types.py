@@ -30,7 +30,7 @@ def test_risk_agent_sizes_from_the_postgres_nav(db, database_url, monkeypatch):
     _assert_floats(asyncio.run(agent.get_portfolio_state()))
 
     rng = np.random.default_rng(7)
-    prices = {t: pd.Series(100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, 90)))) for t in ("SPY", "QQQ")}
+    prices = {t: pd.Series(100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, 90))), index=pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=90)) for t in ("SPY", "QQQ")}
     monkeypatch.setattr(agent, "_adv", lambda t: 50_000_000.0)
     monkeypatch.setattr(agent, "_fetch_recent_prices", lambda names: prices)
     sig = {"ticker": "SPY", "direction": "buy", "strategy": "momentum", "score": 0.7,

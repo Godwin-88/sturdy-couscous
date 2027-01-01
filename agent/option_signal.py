@@ -33,12 +33,13 @@ except ImportError:  # pragma: no cover
     from option_utils import build_contract_symbol, parse_contract_symbol  # type: ignore
 
 try:
-    from agent.trading import agenda, marks, option_view as view, vol
+    from agent.trading import agenda, marks, option_edge as edges, option_view as view, vol
 except ModuleNotFoundError as e:
     if e.name not in ("agent", "agent.trading"):
         raise
-    from trading import agenda, marks, option_view as view, vol  # type: ignore
+    from trading import agenda, marks, option_edge as edges, option_view as view, vol  # type: ignore
 
+from common import clock
 from common.db import connect
 from common.graph import get_db
 
@@ -49,12 +50,6 @@ _regime_cache: dict = {"at": 0.0, "regime": "Unknown", "confidence": 0.0}
 
 MULT = 100
 
-# ── Loss-aversion (Kahneman–Tversky / Taleb) ranking knobs ─────────────────────
-# lambda_ penalises max_loss as a FRACTION of NAV in the ranking. A trade with
-# max loss 5% of NAV loses lambda*5 points off its raw score; a 15% max-loss
-# tail risk gets crushed unless it is a *defined-risk* hedge.
-LOSS_AVERSION_LAMBDA = float(os.getenv("OPTION_LOSS_AVERSION_LAMBDA", "2.25"))
-LOSS_AVERSION_LAMBDA_DEFENSIVE = float(os.getenv("OPTION_LOSS_AVERSION_LAMBDA_DEFENSIVE", "3.5"))
 # Hard gates: max_loss as % of NAV above these caps is EXCLUDED before ranking.
 MAX_LOSS_CAP_PCT_AVERAGE = float(os.getenv("OPTION_MAX_LOSS_CAP_PCT_AVERAGE", "10.0"))
 MAX_LOSS_CAP_PCT_DEFENSIVE = float(os.getenv("OPTION_MAX_LOSS_CAP_PCT_DEFENSIVE", "5.0"))
@@ -363,16 +358,6 @@ def _spot(rows: list[dict]) -> float | None:
     return next((float(r["spot"]) for r in rows if r.get("spot")), None)
 
 
-def _iv_rank(underlying: str) -> float | None:
-    """Implied volatility against its own last year (plan HR5); None until 60 days are stored. The place of one
-    strike among the others of the same day says nothing about dear or cheap: that is only the smile."""
-    try:
-        return vol.iv_rank(underlying)
-    except Exception as exc:
-        logger.warning(f"no implied-volatility history of {underlying}: {type(exc).__name__}")
-        return None
-
-
 def _liquidity(row: dict) -> bool:
     spread_pct = row.get("spread_pct")
     if spread_pct is not None and float(spread_pct) > 0.05:
@@ -385,7 +370,7 @@ def _liquidity(row: dict) -> bool:
 
 def _card(name: str, method: str, weight: float, budget_pct: float, regime: str,
           confidence: float, concepts: list[str], legs: list[dict], max_loss: float,
-          max_profit: float | None, score: float, notes: list[str],
+          max_profit: float | None, notes: list[str],
           nav: float | None = None) -> dict:
     roi = None
     if max_loss > 0 and max_profit is not None:
@@ -404,51 +389,42 @@ def _card(name: str, method: str, weight: float, budget_pct: float, regime: str,
         "max_loss": round(max_loss, 2),
         "max_loss_pct_nav": max_loss_pct_nav,
         "risk_reward_pct": round(roi, 1) if roi is not None else None,
-        "score": round(score, 1),
         "notes": notes,
         "budget_pct": budget_pct,
         "liquidity_ok": all(_liquidity(l) for l in legs),
     }
 
 
-def _score(method: str, row: dict | None, regime_weight: float, iv_rank: float | None,
-           dte: int, liquidity: bool) -> float:
-    """Composite 0-100 score: regime fit + liquidity + IV edge + time edge."""
-    s = 0.0
-    s += min(regime_weight * 40.0, 40.0)
-    s += 25.0 if liquidity else 0.0
-    if iv_rank is not None:
-        # Hull Ch11 BS11.2: market prices already embed views → buy vol when
-        # *cheap* (low IV rank), sell/premium-harvest when *rich* (high IV rank).
-        long_vol = {"long_straddle", "long_strangle", "protective_put", "put_spread_hedge",
-                    "butterfly", "strip", "strap", "reverse_calendar"}
-        if method in SELLS_VOLATILITY:
-            s += min(20.0, iv_rank * 20.0)
-        elif method in long_vol:
-            s += min(20.0, (1.0 - iv_rank) * 15.0 + (iv_rank * 5.0))
-        else:
-            s += 10.0
-    if row and method in ("covered_call", "cash_secured_put", "put_credit_spread"):
-        g = row.get("greeks") or {}
-        theta = g.get("theta")
-        if theta is not None and dte > 0:
-            pct_per_day = abs(float(theta)) / max(_mid(row), 1e-9) / dte
-            s += min(15.0, pct_per_day * 200.0)
-    return float(np.clip(s, 0.0, 100.0))
+def _valued(underlying: str, expiration: str) -> dict:
+    """What the structures of one expiry are weighed with: our volatility up to it, the forecast of the agents, one surface."""
+    now, out = clock.now(), {"now": clock.now(), "sigma": None, "why": None, "opinion": None, "surface": None}
+    try:
+        out["sigma"] = vol.forecast(underlying, edges.sessions_to(date.fromisoformat(expiration), now), now)["vol"]
+    except (ValueError, LookupError) as exc:
+        out["why"] = f"no volatility forecast: {exc}"
+        return out
+    with connect() as conn:
+        out["opinion"] = edges.view(conn, underlying)
+    try:
+        out["surface"] = vol.surface(underlying, now)
+    except Exception as exc:      # the models cannot be compared, and the card says so
+        logger.info(f"{underlying}: no surface ({exc})")
+    return out
 
 
-def _loss_aversion_score(raw_score: float, max_loss: float, nav: float | None,
-                         lambda_: float = LOSS_AVERSION_LAMBDA) -> float:
-    """Penalise raw score by lambda * max_loss(%NAV) — the leave-a-hamster
-    lens: an un-hedged 15%-of-NAV max loss gets crushed even with decent RR,
-    while defined-risk spreads (small max loss) keep most of their raw score.
-
-    Loss-aversion score = raw_score − lambda·(max_loss/NAV)·100  (points).
-    """
-    if nav is None or nav <= 0 or max_loss <= 0:
-        return float(raw_score)
-    loss_pct_nav = max_loss / nav
-    return float(np.clip(raw_score - lambda_ * 100.0 * loss_pct_nav, 0.0, 100.0))
+def _edge(method: str, legs: list[dict], rows: dict, seen: dict, cost: float, max_loss: float, nav: float) -> dict:
+    """Plan BR8: expected payoff under our view, less price, costs and what two models disagree about. Never raises: no value is a reason."""
+    try:
+        if seen["sigma"] is None:
+            raise ValueError(seen["why"])
+        mine = [(l["symbol"], int(l.get("contracts") or 1) * (1 if str(l["side"]).startswith("buy") else -1), rows[l["symbol"]]) for l in legs]
+        if bad := next((w for _, _, r in mine if (w := view.usable(r))), None):
+            raise ValueError(bad)
+        got = edges.value(mine, seen["now"], seen["sigma"], cost, opinion=seen["opinion"], s=seen["surface"], shares=MULT if method in _WITH_SHARES else 0.0, risk=max_loss, nav=nav)
+        implied = [float(r["implied_volatility"]) for _, _, r in mine]
+        return {**got, "implied": sum(implied) / len(implied)}
+    except (ValueError, LookupError, KeyError) as exc:
+        return {"edge": None, "why_not": f"it cannot be valued: {exc}"}
 
 
 def _hedge_requirement(method: str, legs: list[dict], regime: str) -> dict:
@@ -753,8 +729,7 @@ def payoff(method: str, legs: list[dict], spot: float | None, expiration: str) -
 def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
                  underlying: str, expiration: str, contract_type: str,
                  regime: str, confidence: float, dte: int,
-                 nav: float, max_loss_cap_pct: float, lambda_: float,
-                 lens: str) -> tuple[list[dict], list[dict]]:
+                 nav: float, max_loss_cap_pct: float, lens: str) -> tuple[list[dict], list[dict]]:
     """Run the KG strategy library against a single chain.
 
     Returns (cards, rejected). Each card is tagged with the expiration /
@@ -764,7 +739,7 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
     cards: list[dict] = []
     rejected: list[dict] = []
     chain_label = f"{dte}DTE/{contract_type}"
-    spot, iv_rank = _spot(rows_c + rows_p), _iv_rank(underlying)
+    spot, seen, quoted = _spot(rows_c + rows_p), None, {r.get("symbol"): r for r in rows_c + rows_p}
 
     for strat in kg:
         method = strat["method"]
@@ -815,8 +790,6 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
         max_profit = None if best is None else best - cost / 2
         if unlimited:
             notes.append(f"Unlimited loss; {max_loss:.0f} if the price doubles")
-        raw_score = _score(method, legs[0], strat["weight"], iv_rank,
-                           dte, all(_liquidity(l) for l in legs))
         # ── Loss-aversion hard gate (leave the account, not the strategy) ─────
         max_loss_pct_nav = (max_loss / nav) * 100.0 if nav > 0 and max_loss > 0 else 0.0
         if max_loss_pct_nav > max_loss_cap_pct:
@@ -831,9 +804,10 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
             continue
         card = _card(strat["name"], method, strat["weight"], strat["budget_pct"],
                      regime, confidence, strat["concepts"], legs,
-                     max_loss, max_profit, raw_score, notes, nav=nav)
-        card["loss_aversion_score"] = round(
-            _loss_aversion_score(raw_score, max_loss, nav, lambda_), 1)
+                     max_loss, max_profit, notes, nav=nav)
+        seen = seen or _valued(underlying, expiration)
+        card["value"] = _edge(method, legs, quoted, seen, cost, max_loss, nav)
+        card["worth_it"] = card["value"]["why_not"] is None
         card["lens"] = lens
         card["loss_unlimited"] = unlimited
         card["round_trip"] = round(cost, 2)
@@ -877,13 +851,19 @@ def _nearby_expirations(underlying: str, primary: str, n: int = 2) -> list[str]:
     return [e for _, e in out[:n]]
 
 
+def _rank(c: dict) -> tuple:
+    """Those worth their price first, then by edge for each dollar at risk; what cannot be valued comes last."""
+    e = (c.get("value") or {}).get("edge")
+    return (not c.get("worth_it"), e is None, -(e or 0.0) / max(float(c.get("max_loss") or 0), 1.0))
+
+
 def _dedupe_cards(cards: list[dict]) -> list[dict]:
     """Drop duplicate (strategy, expiration, contract_type) cards, keep best."""
     best: dict[tuple[str, str, str], dict] = {}
     for c in cards:
         key = (c.get("strategy", ""), c.get("expiration", ""), c.get("contract_type", ""))
         prev = best.get(key)
-        if prev is None or c.get("loss_aversion_score", 0) > prev.get("loss_aversion_score", 0):
+        if prev is None or _rank(c) < _rank(prev):
             best[key] = c
     return list(best.values())
 
@@ -896,8 +876,9 @@ def compute_suggestions(underlying: str, expiration: str | None,
     """Ranked, KG-grounded option strategy suggestions for the selected chain.
 
     `lens` selects the ranking lens:
-      - "average"   — K&T lambda=2.25, hard cap max_loss <= 10% NAV.
-      - "defensive" — K&T lambda=3.5,  hard cap max_loss <= 5% NAV (loss-averse).
+      - "average"   — at most 10% of the account can be lost with one set.
+      - "defensive" — at most 5%.
+    Every card carries its `value`: the edge after costs, where it comes from, and why it is not worth it if it is not.
     `nav` is the account equity used to express max_loss as %NAV.
     """
     cache_key = "|".join([
@@ -916,7 +897,6 @@ def compute_suggestions(underlying: str, expiration: str | None,
         with connect() as conn:
             nav = marks.net_worth(conn)
     nav = float(nav)
-    lambda_ = LOSS_AVERSION_LAMBDA_DEFENSIVE if lens == "defensive" else LOSS_AVERSION_LAMBDA
     max_loss_cap_pct = MAX_LOSS_CAP_PCT_DEFENSIVE if lens == "defensive" else MAX_LOSS_CAP_PCT_AVERAGE
 
     underlying = str(underlying or "").strip().upper()
@@ -1008,7 +988,7 @@ def compute_suggestions(underlying: str, expiration: str | None,
 
     cards, rejected = _build_cards(
         rows_c, rows_p, kg, underlying, expiration or "", primary_ct,
-        regime, confidence, dte, nav, max_loss_cap_pct, lambda_, lens,
+        regime, confidence, dte, nav, max_loss_cap_pct, lens,
     )
 
     # ── Nearby-strike + nearby-expiry expansion ────────────────────────────────
@@ -1031,7 +1011,7 @@ def compute_suggestions(underlying: str, expiration: str | None,
         alt_dte = _dte(alt_exp)
         alt_cards, alt_rej = _build_cards(
             alt_c, alt_p, kg, underlying, alt_exp, primary_ct,
-            regime, confidence, alt_dte, nav, max_loss_cap_pct, lambda_, lens,
+            regime, confidence, alt_dte, nav, max_loss_cap_pct, lens,
         )
         for c in alt_cards:
             c["chain_source"] = f"alt_expiry_{alt_idx}"
@@ -1052,7 +1032,7 @@ def compute_suggestions(underlying: str, expiration: str | None,
         opp_p = [r for r in opp_rows if (r.get("contract_type") or "").lower() == "put"]
         opp_cards, opp_rej = _build_cards(
             opp_c, opp_p, kg, underlying, expiration or "", opposite_ct,
-            regime, confidence, dte, nav, max_loss_cap_pct, lambda_, lens,
+            regime, confidence, dte, nav, max_loss_cap_pct, lens,
         )
         for c in opp_cards:
             c["chain_source"] = "alt_type"
@@ -1063,18 +1043,12 @@ def compute_suggestions(underlying: str, expiration: str | None,
     cards = _dedupe_cards(cards)
     primary_idx = len(cards)
 
-    # ── Rank by the LOSS-AVERSION lens, not raw EV ─────────────────────────────
-    # Primary-chain cards float to the top, then alt-expiry, then alt-type.
-    _source_rank = {"primary": 0, "alt_expiry_1": 1, "alt_expiry_2": 2, "alt_type": 3}
-    cards.sort(key=lambda c: (
-        _source_rank.get(c.get("chain_source", "primary"), 9),
-        -float(c.get("loss_aversion_score", 0)),
-    ))
+    # Plan BR8: ranked by what each is worth to us after costs, whatever expiry or side it came from.
+    cards.sort(key=_rank)
     for i, c in enumerate(cards, start=1):
         c["rank"] = i
 
     # Cap to the top MAX_SUGGESTIONS so the UI doesn't get a wall of cards.
-    # Primary chain always shows; alternates compete on loss-aversion score.
     MAX_SUGGESTIONS = int(os.getenv("OPTION_MAX_SUGGESTIONS", "10"))
     primary_count = sum(1 for c in cards if c.get("chain_source") == "primary")
     truncated = cards[:MAX_SUGGESTIONS]

@@ -51,7 +51,7 @@ _n = iter(range(10_000))
 
 def send(symbol, side, qty, asset_class="equity", ex=None, **kw):
     return run((ex or executor()).submit(OrderIntent("manual", symbol, side, qty, asset_class, cycle_id="s2",
-                                                     client_order_id=f"s2:{next(_n)}", **kw)))
+                                                     client_order_id=f"s2:{next(_n)}", thesis="bet", **kw)))
 
 
 def hold(db, symbol, qty, asset_class="equity", price=1.0):
@@ -112,7 +112,7 @@ def test_thirty_straddles_are_refused_from_every_entry_point(db, monkeypatch):
     cli = Options()
     out = run(packages.place(executor(), cli, agent_name="manual", pkg="p1", symbol=CALL, side="sell", qty=30,
                              order_type="market", limit_price=None, position_intent="sell_to_open",
-                             order_class="mleg", legs=STRADDLES))
+                             order_class="mleg", legs=STRADDLES, thesis="bet"))
     assert out["state"] == "risk_rejected" and "var_budget" in out["reason"], out
 
     async def q(need, broker):
@@ -424,7 +424,7 @@ def test_the_class_is_read_from_the_symbol():
     kinds = {"AAPL": "equity", "BRK.B": "equity", "BTC-USD": "crypto", "ETH/USD": "crypto", CALL: "option",
              "EC:0123456789ab:U": "event"}
     assert {s: assets.classify(s)[0] for s in kinds} == kinds
-    it = OrderIntent("manual", "BTC-USD", "buy", 1, "equity")
+    it = OrderIntent("manual", "BTC-USD", "buy", 1, "equity", thesis="bet")
     assert it.problems() == [] and it.asset_class == "crypto"
     assert "is option" in OrderIntent("manual", CALL, "buy", 1, "equity").problems()[0]
 

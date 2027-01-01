@@ -823,7 +823,7 @@ It is a real premium and also a payment for disaster: the worst drawdown took fo
 - *Change:* Any price that is not a direct quote is computed in two models fitted to the same surface: SVI-implied Black-Scholes and stochastic volatility with jumps.
 - *Spec:* SVJ characteristic function = Heston × exp{T·λ_J[e^(iuα − u²δ²/2) − 1 − iu(e^(α + δ²/2) − 1)]}, priced by Lewis (5.6). Edge must exceed costs **plus** the difference between models.
 - *Files:* engine `src/heston.rs`, `src/svj.rs` (new).
-- *Accept:* λ_J = 0 equals Heston and ξ → 0 equals Merton's series, both to 1e-6. Table 5.3 skews −.133, −.135, −.133. Table 5.5 parameters give a steeper 1-month skew than Heston.
+- *Accept:* λ_J = 0 equals Heston and ξ → 0 equals Merton's series, both to 1e-6. Table 5.3 skews −.133, −.135, −.133. At 21 sessions, table 5.5 against Heston's fit in table 3.2: the skew from the money to two deviations below is steeper (−.166 against −.132; the market −.160). At the money it is not (−.127 against −.134): *corrected in step 9, this plan first said that it was.*
 
 **Priority C**
 

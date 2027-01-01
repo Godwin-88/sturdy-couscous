@@ -56,7 +56,7 @@ def submit(client, coid, side="buy"):
     async def quotes(need):
         return {s: gateway.Quote(499.95, 500.05, ts=NOW - 1) for s in need}
     ex = Executor(broker=AlpacaBroker(client), quote_fn=quotes, mode="paper", evidence=None, clock=lambda: NOW)
-    return asyncio.run(ex.submit(OrderIntent("manual", "SPY", side, 1, client_order_id=coid)))
+    return asyncio.run(ex.submit(OrderIntent("manual", "SPY", side, 1, client_order_id=coid, thesis="bet")))
 
 
 def row(db, coid):

@@ -60,7 +60,7 @@ def test_autonomy_and_approval_flow(client, db):
         return {s: gateway.Quote(199.95, 200.05, ts=1_795_014_000.0) for s in need}
 
     ex = Executor(quote_fn=quotes, mode="paper", evidence=None, clock=lambda: 1_795_014_000.0)
-    r = asyncio.run(ex.submit(OrderIntent("momentum", "AAPL", "buy", 5, cycle_id="c", client_order_id="c:AAPL:0")))
+    r = asyncio.run(ex.submit(OrderIntent("momentum", "AAPL", "buy", 5, cycle_id="c", client_order_id="c:AAPL:0", thesis="bet", meta={"rationale": "one source"})))
     assert r.state == "pending_approval"
     pend = client.get("/trading/approvals").json()
     assert [p["client_order_id"] for p in pend] == ["c:AAPL:0"]

@@ -54,7 +54,7 @@ async def quotes(need):
 
 def order(broker, side="buy", qty=1, coid="c:SPY:0"):
     ex = Executor(broker=broker, quote_fn=quotes, mode="paper", evidence=None, clock=lambda: NOW)
-    return asyncio.run(ex.submit(OrderIntent("manual", "SPY", side, qty, client_order_id=coid)))
+    return asyncio.run(ex.submit(OrderIntent("manual", "SPY", side, qty, client_order_id=coid, thesis="bet")))
 
 
 def hold(db, qty=100, venue="alpaca"):

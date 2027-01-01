@@ -8,8 +8,10 @@ Per instrument:
      source's posterior IC in this regime (its record in the other regimes is the prior,
      itself shrunk towards no skill), and 0 until P(IC > 0) reaches MIN_SKILL_PROB or
      while the source's status is not tradable in this mode;
-  2. Rust `alpha.combine` → skill-weighted score and agreement (Bates & Granger 1969);
-  3. the evidence behind the bet: the weighted sources' edge per bet, drift removed.
+  2. Rust `alpha.weigh` → weights IC'·R⁻¹ of the proven sources (Bates & Granger 1969), R their correlation, taken as .9
+     until they have been measured together, and moved towards equal weights while evidence is short (plan DR6, FR3):
+     three copies of one source count as one; `alpha.combine` gives the score and the agreement at these weights;
+  3. the evidence behind the bet: what the weighted sources earn together per bet, drift removed.
      The sizer turns it into a confidence and a Kelly fraction net of costs
      (Rust `alpha.edge`). Without evidence there is no bet.
 """
@@ -62,13 +64,39 @@ def skill_for(evidence: Optional[Mapping[str, Any]]) -> dict:
     return skill
 
 
+def known_pairs(names: List[str], pairs: Optional[Mapping[str, Any]]) -> Tuple[Optional[List[List[float]]], float]:
+    """(correlation matrix, days that the least known pair shares) from `store.correlations`. A pair never seen together: none."""
+    if len(names) < 2 or not pairs:
+        return None, 0.0
+    got = {frozenset((p["a"], p["b"])): p for p in pairs.get("pairs", ())}
+    each = [got.get(frozenset((a, b))) for i, a in enumerate(names) for b in names[:i]]
+    if any(p is None for p in each):
+        return None, 0.0
+    return [[1.0 if a == b else got[frozenset((a, b))]["rho"] for b in names] for a in names], min(p["days"] for p in each)
+
+
+def reweigh(components: List[dict], pairs: Optional[Mapping[str, Any]]) -> None:
+    """The weights of DR6 and FR3 in place of skill alone. The state of the market and a loss plan that stops a source have
+    had their say already: what has no weight keeps none, and a source that takes part by half gets half."""
+    used = [c for c in components if c["weight"] > 0]
+    if len(used) < 2:
+        return
+    rho, days = known_pairs([c["source"] for c in used], pairs)
+    got = _quant().alpha.weigh([{"source": c["source"], "z": c["score"], "ic": c["ic_post"], "n": c["n_eff"]} for c in used], rho, days)
+    part = [c["weight"] / c["ic_post"] for c in used]
+    total = sum(c["weight"] for c in used)
+    raw = [max(0.0, w) * p for w, p in zip(got["weights"], part)]
+    for c, w in zip(used, raw):
+        c["weight"] = round(total * w / sum(raw), 12) if sum(raw) > 0 else 0.0         # equal sources stay equal to the last digit
+
+
 def bet_evidence(components: Iterable[Mapping[str, Any]], score: float,
-                 evidence: Mapping[str, Mapping[str, Any]]) -> dict:
+                 evidence: Mapping[str, Mapping[str, Any]], pairs: Optional[Mapping[str, Any]] = None) -> dict:
     """What the record says about a bet in the direction of `score`.
 
-    `z_bar` is the skill-weighted mean of the sources' edge per bet (a source that points
-    the other way counts against it); `n` is the *smallest* effective sample among them,
-    so a bet is never trusted more than its least-tested source.
+    `z_bar` is the edge per bet of the sources together, in units of the outcome's volatility: Σwₛeₛ/√(wᵀRw) (DR6), eₛ being
+    each one's own edge (a source that points the other way counts against it). `n` is the *smallest* effective sample among
+    them, so a bet is never trusted more than its least-tested source.
     """
     used = [c for c in components if c["weight"] > 0]
     if not used or score == 0:
@@ -76,6 +104,10 @@ def bet_evidence(components: Iterable[Mapping[str, Any]], score: float,
     timing = [(c, evidence[c["source"]]["timing"]) for c in used]
     total = sum(c["weight"] for c in used)
     z = sum(c["weight"] * t["estimate"] * (1.0 if c["score"] * score > 0 else -1.0) for c, t in timing) / total
+    if len(used) > 1:
+        rho, days = known_pairs([c["source"] for c in used], pairs)
+        z = _quant().alpha.weigh([{"source": c["source"], "z": 1.0 if c["score"] * score > 0 else -1.0, "ic": min(t["estimate"], 0.99), "n": t["n_eff"]} for c, t in timing], rho, days,
+                                 [c["weight"] for c in used])["edge"]
     return {"n": min(t["n_eff"] for _, t in timing), "z_bar": z}
 
 
@@ -114,12 +146,13 @@ def build_ensemble(
     regime_confidence: Optional[float] = None,
     state_weights: Optional[Mapping[str, float]] = None,
     sizes: Optional[Mapping[str, float]] = None,
+    alike: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Ensemble signals (one per ticker) ready for RiskAgent sizing.
 
     `state_weights`: how far each strategy takes part, the probability of the states it is made for. It moves
     weight between sources; it does not change the size of a bet. `sizes`: what the loss plan of a source leaves of
-    its size (.5 when halved); a bet shrinks by the share that such sources have in it (plan TUR4)."""
+    its size (.5 when halved); a bet shrinks by the share that such sources have in it (plan TUR4). `alike`: how alike the sources' forecasts were (`store.correlations`)."""
     alpha = _quant().alpha
     allowed = config.allowed_statuses(mode)
     template = {s["ticker"]: s for s in signals if s.get("ticker")}
@@ -137,13 +170,14 @@ def build_ensemble(
                              "tradable": status in allowed,
                              "ic_post": skills[src]["ic_post"], "n_eff": skills[src]["n_eff"],
                              "prob_skill": skills[src]["prob_positive"]})
+        reweigh(weighted, alike)
         comb = alpha.combine(weighted)
         score = comb["score"]
         if abs(score) < config.ENTRY_THRESHOLD:
             direction = "hold"
         else:
             direction = "buy" if score > 0 else "sell"
-        ev = bet_evidence(weighted, score, evidence)
+        ev = bet_evidence(weighted, score, evidence, alike)
         # P(win) does not depend on cost or volatility; the sizer adds those.
         p_win = alpha.edge(ev["n"], ev["z_bar"], 1.0, 0.0, config.EDGE_SPREAD)["win_prob"]
         base = dict(template[tk])

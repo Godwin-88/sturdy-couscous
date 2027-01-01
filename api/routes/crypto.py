@@ -9,6 +9,8 @@ from datetime import datetime, timedelta
 
 import redis
 from fastapi import APIRouter, HTTPException
+from typing import Literal
+
 from pydantic import BaseModel
 from loguru import logger
 import pandas as pd
@@ -136,6 +138,7 @@ class ConfirmRequest(BaseModel):
     qty: float
     order_type: str = "market"
     limit_price: float | None = None
+    thesis: Literal["bet", "exit", "hedge", "arbitrage"] = "bet"
     proposal_token: str
 
 
@@ -153,7 +156,7 @@ async def confirm(req: ConfirmRequest):
     r.delete(key)
     try:
         from agent.alpaca_client import alpaca
-        result = await alpaca.place_crypto_order(req.pair, req.side, req.qty, req.order_type, req.limit_price)
+        result = await alpaca.place_crypto_order(req.pair, req.side, req.qty, req.order_type, req.limit_price, thesis=req.thesis)
     except Exception as e:
         logger.exception(f"crypto confirm order failed {req.pair}: {e}")
         raise HTTPException(status_code=502, detail=str(e))

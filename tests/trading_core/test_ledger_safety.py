@@ -55,7 +55,7 @@ class Desk:
     def order(self, symbol, side, qty, coid=None):
         self.n += 1
         return run(self.ex.submit(OrderIntent("manual", symbol, side, qty, cycle_id="t",
-                                              client_order_id=coid or f"t:{symbol}:{self.n}")))
+                                              client_order_id=coid or f"t:{symbol}:{self.n}", thesis="bet")))
 
     def mark(self, conn, after=0.0):
         self.now += after
