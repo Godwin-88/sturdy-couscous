@@ -13,16 +13,21 @@ weight only through its track record.
 """
 
 import os
-import time
 from datetime import timedelta
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from alpaca_data import provider
+from common import clock
 from common.graph import get_db
 from loguru import logger
 
+try:
+    from alpaca_data import provider
+except ModuleNotFoundError as exc:          # the API loads this file as a package
+    if exc.name != "alpaca_data":
+        raise
+    from agent.alpaca_data import provider
 try:
     from trading import market, prices
 except ModuleNotFoundError as exc:          # the API loads this file as a package
@@ -42,6 +47,36 @@ TICKER_MAP = {
     "ETH":  "XETHZUSD",
 }
 
+BANKS = ("JPM", "BAC", "GS", "MS", "C")
+
+# What each method needs before its number means anything: finished days of its own instrument, and other instruments
+# with theirs (plan CR1). A method without an entry does not run; `tests/test_time_honesty.py` holds each to its entry.
+NEEDS: dict[str, tuple[int, dict[str, int]]] = {
+    "momentum": (253, {}),
+    "vol_zscore": (132, {}),
+    "value_mr": (220, {}),
+    "crisis_hedge": (64, {"GLD": 64, "SPY": 64}),
+    "contagion": (253, {b: 22 for b in BANKS}),
+    "bn_macro": (1, {"^VIX": 1}),
+    "climate": (253, {"XLE": 64, "SPY": 64}),
+    "garch_vol": (0, {}),
+}
+
+
+def method(strategy: dict) -> str | None:
+    """The strategy's method in the graph; old nodes without one are read by name, as they always were. None for a method
+    that says nothing of a price's direction here: the option and coin strategies have their own pages."""
+    m, name = str(strategy.get("signal_method") or "").lower(), str(strategy.get("name") or "")
+    if m:
+        return m if m in NEEDS else None
+    if "GARCH" in name:
+        return "garch_vol"
+    if "Bayesian" in name or "BN" in name:
+        return "bn_macro"
+    if "DYNOTEARS" in name or "Contagion" in name:
+        return "contagion"
+    return "climate" if "Climate" in name or "Physical" in name else "momentum"
+
 
 class SignalAgent:
     def __init__(self):
@@ -49,17 +84,27 @@ class SignalAgent:
 
     async def run(self, regime: str, active_strategies: list[dict]) -> list[dict]:
         self.failed: dict[str, str] = {}         # strategies that could not be worked out: a missing voice, not a quiet one
+        self.silent: dict[str, str] = {}         # strategies without enough history, with the reason
         if not active_strategies:
             return []
-        prices = self._fetch_prices(list(TICKER_MAP.keys()))
+        prices = self._fetch_prices(sorted({*TICKER_MAP, *(s["ticker"] for s in active_strategies if s.get("ticker"))}))
         if prices.empty:
             raise RuntimeError("no prices")
         signals = []
 
         for strategy in active_strategies:
             try:
+                own, kind = strategy.get("ticker"), method(strategy)
+                if not own or kind is None:
+                    continue
+                n = int(prices[own].notna().sum()) if own in prices else 0
+                if n < NEEDS[kind][0]:
+                    self.silent[strategy["name"]] = f"{own}: {n} days of prices; {NEEDS[kind][0]} are needed"
+                    continue
                 formula = self._get_strategy_formula(strategy["name"])
                 quant   = self._compute_quant_signal(strategy, prices, formula)
+                if not np.isfinite(quant["score"]):
+                    raise ValueError("the score is not a number")
                 score   = float(np.clip(quant["score"], -1.0, 1.0))
 
                 # Pull CONTRADICTED_BY edges — if contradicted, block signal
@@ -72,8 +117,8 @@ class SignalAgent:
                 signal = {
                     "strategy":         strategy["name"],
                     "ticker":           quant["ticker"],
-                    "direction":        "sell" if score < -ENTRY_THRESHOLD else
-                                        "buy"  if score > ENTRY_THRESHOLD else "hold",
+                    "direction":        "sell" if score <= -ENTRY_THRESHOLD else
+                                        "buy"  if score >= ENTRY_THRESHOLD else "hold",
                     "score":            score,
                     "quant_score":      quant["score"],
                     "sentiment_score":  0.0,
@@ -129,39 +174,13 @@ class SignalAgent:
     # ── Quantitative signal ───────────────────────────────────────────────────
     def _compute_quant_signal(self, strategy: dict, prices: pd.DataFrame,
                                formula: dict) -> dict:
-        name = strategy["name"]
-        ticker = strategy.get("ticker", "SPY")
-        sell_threshold = strategy.get("sell_threshold") or 0.35
-        signal_method = str(strategy.get("signal_method", "")).lower()
-
-        # New dispatch contract: route on the graph signal_method (single source
-        # of truth in Neo4j). Legacy name-based fallback kept for robustness.
-        if signal_method == "momentum":
-            return self._momentum_signal(prices, ticker, sell_threshold)
-        if signal_method == "vol_zscore":
-            return self._vol_zscore_signal(prices, ticker, sell_threshold)
-        if signal_method == "value_mr":
-            return self._value_mr_signal(prices, ticker, sell_threshold)
-        if signal_method == "crisis_hedge":
-            return self._crisis_hedge_signal(prices, ticker, sell_threshold)
-        if signal_method == "contagion":
-            return self._contagion_signal(prices, ticker, sell_threshold)
-        if signal_method == "bn_macro":
-            return self._bn_signal(prices, ticker, sell_threshold)
-        if signal_method == "climate":
-            return self._climate_signal(prices, ticker, sell_threshold)
-        if signal_method == "garch_vol" or "GARCH" in name:
+        ticker, threshold, m = strategy.get("ticker") or "SPY", strategy.get("sell_threshold") or 0.35, method(strategy)
+        if m == "garch_vol":
             # A volatility says how far a price moves, not where to (plan HR7): it is used for sizes (trading/vol.py).
             return {"ticker": ticker, "score": 0.0, "reasoning": "a volatility is not a direction"}
-
-        # Legacy name-based fallback (pre-migration nodes / unknown methods)
-        if "Bayesian" in name or "BN" in name:
-            return self._bn_signal(prices, ticker, sell_threshold)
-        if "DYNOTEARS" in name or "Contagion" in name:
-            return self._contagion_signal(prices, ticker, sell_threshold)
-        if "Climate" in name or "Physical" in name:
-            return self._climate_signal(prices, ticker, sell_threshold)
-        return self._momentum_signal(prices, ticker, sell_threshold)
+        return {"momentum": self._momentum_signal, "vol_zscore": self._vol_zscore_signal, "value_mr": self._value_mr_signal,
+                "crisis_hedge": self._crisis_hedge_signal, "contagion": self._contagion_signal, "bn_macro": self._bn_signal,
+                "climate": self._climate_signal}[m](prices, ticker, threshold)
 
     def _bn_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
         asset = prices.get(ticker)
@@ -182,7 +201,7 @@ class SignalAgent:
     @staticmethod
     def _vix() -> float | None:
         """The published VIX of the last session, the same series that the backtest reads; None when it is missing or old."""
-        now = time.time()
+        now = clock.now()
         try:
             f = prices.load(["^VIX"], market.last_session(now) - timedelta(days=10), now=now).get("^VIX")
         except Exception as e:
@@ -194,8 +213,7 @@ class SignalAgent:
 
     def _contagion_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
         if ticker == "XLF":
-            fin_tickers = ["JPM", "BAC", "GS", "MS", "C"]
-            fin_data = provider.get_close_series_many(fin_tickers, days=90)
+            fin_data = provider.get_close_series_many(BANKS, days=90)
             if fin_data.empty or len(fin_data.columns) < 2:
                 return {"ticker": ticker, "score": 0.0, "reasoning": "No data"}
             avg_corr = fin_data.pct_change().corr().values

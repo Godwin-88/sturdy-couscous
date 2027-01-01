@@ -150,15 +150,13 @@ def test_a_new_member_is_priced_and_sized_without_a_code_change(reg, db, monkeyp
     monkeypatch.setattr(provider, "get_close_series_many", many)
     monkeypatch.setattr(a, "_adv", lambda t: 5e7)
     monkeypatch.setattr(a, "_marginal_var", lambda *x, **k: 0.0)
-    skipped = []
-    monkeypatch.setattr(a, "_write_shadow", lambda cid, sig, d, nav: skipped.append(d.get("reason")))
     sig = {"schema_version": 1, "cycle_id": "c", "timestamp": "t", "venue": "alpaca", "venue_symbol": "AAPL", "asset_class": "equity", "ticker": "AAPL", "direction": "buy", "strategy": "m", "score": 0.8, "regime": "Neutral", "evidence": {"n": 400.0, "z_bar": 0.2}}
-    assert asyncio.run(a.run([sig], "c1")) == [] and skipped == ["not_in_universe"]
+    assert asyncio.run(a.run([sig], "c1")) == []
     register.ensure(["AAPL"], NOW)
     register.set_member(db, "Agent", "AAPL", True, "owner", date(2026, 12, 31))
     db.commit()
     orders = asyncio.run(a.run([sig], "c2"))
-    assert len(orders) == 1, skipped
+    assert len(orders) == 1
     [order] = orders
     assert order["ticker"] == "AAPL" and order["quantity"] > 0 and "AAPL" in asked[-1]
     assert register.sectors(["AAPL", "BTC-USD"]) == {"AAPL": "Technology", "BTC-USD": "Crypto"}
@@ -221,7 +219,7 @@ def test_there_is_one_list():
     import re
     from pathlib import Path
     root = Path(__file__).resolve().parents[2]
-    for p in ("agent/risk_agent.py", "agent/orchestrator.py", "backtest/universe.py", "backtest/risk_sim.py", "api/routes/analytics.py"):
+    for p in ("agent/risk_agent.py", "agent/orchestrator.py", "backtest/loop.py", "backtest/run.py", "api/routes/analytics.py"):
         assert not re.search(r"KG_SIGNAL_TICKERS|^(SECTOR_MAP|_GICS_SECTORS|AVAILABLE_TICKERS)[^\n]*[\[{]$", (root / p).read_text(), re.M), p
 
 

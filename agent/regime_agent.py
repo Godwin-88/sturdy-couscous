@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 from datetime import timedelta
 from typing import Any
 
 import numpy as np
+from common import clock
 from common.graph import get_db
 from loguru import logger
 
@@ -58,7 +58,7 @@ class RegimeAgent:
 
     async def run(self) -> dict:
         try:
-            return await asyncio.to_thread(self._judge, time.time())
+            return await asyncio.to_thread(self._judge, clock.now())
         except regimes.NoRegime as exc:
             why = str(exc)
         except Exception as exc:

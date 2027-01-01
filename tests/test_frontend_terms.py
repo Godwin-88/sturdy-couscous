@@ -35,7 +35,7 @@ def test_every_page_says_what_it_is_for():
 
 def test_known_words_carry_their_explanation():
     """A heading or column whose word is in the glossary is wrapped in <Term>; pages still to be reworked are listed."""
-    old = {"BacktestWorkspace.tsx", "AnalyticsPanel.tsx", "CreditDashboard.tsx", "PortfolioTab.tsx", "StressTab.tsx", "GovernanceTab.tsx"}
+    old = {"AnalyticsPanel.tsx", "CreditDashboard.tsx", "PortfolioTab.tsx", "StressTab.tsx", "GovernanceTab.tsx"}
     bare = [f"{f.name}: {w}" for f in (SRC / "components").rglob("*.tsx") if f.name not in old
             for _, w in re.findall(r"<(th|dt|h2|h3)\b[^<]*>([^<>{}]+)</\1>", f.read_text()) if w.strip().lower() in KNOWN]
     assert not bare, bare

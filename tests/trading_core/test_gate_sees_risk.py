@@ -393,18 +393,18 @@ def test_after_expiry_shares_are_possible_and_new_risk_waits(db):
 
 def test_reconciliation_waits_for_the_assignment(db, monkeypatch):
     hold(db, "SPY261117P00500000", -2, "option")
-    monkeypatch.setattr(reconcile.time, "time", lambda: NOW)
+    monkeypatch.setattr(reconcile.clock, "now", lambda: NOW)
     r = reconcile.run(db, [])  # the broker dropped the option; no notice yet
     assert r["ok"] and r["awaiting_assignment"][0]["assigned"] is False
     r = reconcile.run(db, [{"symbol": "SPY", "qty": 200}])
     assert r["ok"] and r["awaiting_assignment"][0]["assigned"] is True
-    monkeypatch.setattr(reconcile.time, "time", lambda: at(20, 12))  # three sessions later it is a break
+    monkeypatch.setattr(reconcile.clock, "now", lambda: at(20, 12))  # three sessions later it is a break
     assert not reconcile.run(db, [])["ok"]
 
 
 def test_shares_an_assignment_cannot_explain_are_a_break(db, monkeypatch):
     hold(db, "SPY261117P00500000", -2, "option")
-    monkeypatch.setattr(reconcile.time, "time", lambda: NOW)
+    monkeypatch.setattr(reconcile.clock, "now", lambda: NOW)
     assert not reconcile.run(db, [{"symbol": "SPY", "qty": 150}])["ok"]
 
 

@@ -9,7 +9,7 @@ import { MarketState, MarketStateCard } from "@/components/MarketState";
 import PnLDashboard        from "@/components/PnLDashboard";
 import GraphCanvas         from "@/components/GraphCanvas";
 import OrdersPage          from "@/components/orders/OrdersPage";
-import BacktestWorkspace   from "@/components/BacktestWorkspace";
+import BacktestsPage       from "@/components/backtest/BacktestsPage";
 import ContradictionsPanel from "@/components/ContradictionsPanel";
 import BookPage            from "@/components/book/BookPage";
 import RiskPage            from "@/components/book/RiskPage";
@@ -168,7 +168,7 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "controls":     return <TradingControls />;
     case "risk":         return <RiskPage />;
     case "cases":        return <CasesPage />;
-    case "backtest":     return <div className="h-full overflow-hidden"><BacktestWorkspace /></div>;
+    case "backtest":     return <BacktestsPage />;
     case "marketstate":  return scroll(<MarketState />);
     case "analytics":    return scroll(<div className="p-3"><AnalyticsPanel /></div>);
     case "hypotheses":   return scroll(<div className="p-3"><HypothesisBoard key={spot.rest[0] === "new" ? "new" : "board"} initialMode={spot.rest[0] === "new" ? "create" : undefined} /></div>);

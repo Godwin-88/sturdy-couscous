@@ -21,8 +21,9 @@ trip, so a new strategy cannot be stopped by a few unlucky draws.
 from __future__ import annotations
 
 import os
-import time
 from typing import Any, Dict, Mapping, Optional
+
+from common import clock
 
 from loguru import logger
 
@@ -84,7 +85,7 @@ def run(conn, valuation: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     try:
         out["expiry"] = expiry.report(conn)
         for p in out["expiry"]["proposals"]:
-            cases.note(conn, "expiry", f"{p['underlying']}, {p['expiry']}: a sold option {p['reason']}", "/protect/risk/options", time.time(),
+            cases.note(conn, "expiry", f"{p['underlying']}, {p['expiry']}: a sold option {p['reason']}", "/protect/risk/options", clock.now(),
                        key=f"{p['underlying']} {p['expiry']}", urgent=True, evidence={"legs": p["legs"]})
     except Exception as exc:  # advice only: it must not undo the breakers above
         logger.exception(f"expiry report failed: {exc}")

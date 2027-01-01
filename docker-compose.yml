@@ -142,7 +142,7 @@ services:
     volumes:
       - ./api:/app                  # hot-reload in dev
       - ./agent:/app/agent          # agents importable from api
-      - ./backtest:/app/backtest    # backtest engine accessible from api
+      - ./backtest:/app/backtest    # tests over the past: python -m backtest.run
       - ./common:/app/common        # shared graph helper
       - ./tests:/app/tests          # pytest runs inside the container
       - ./schemas:/app/schemas      # JSON schema contracts (signal/order v1)
@@ -175,31 +175,9 @@ services:
     volumes:
       - ./agent:/app
       - ./common:/app/common
-      - ./backtest:/app/backtest
       - ./schemas:/app/schemas      # validate_signal / validate_order contracts
     command: python3 orchestrator.py
     restart: unless-stopped
-
-  # ── Backtesting (on-demand, not always running) ───────────────────────────────
-  backtest:
-    build:
-      context: .
-      dockerfile: backtest/Dockerfile
-    container_name: graphalpha-backtest
-    <<: *logs
-    depends_on:
-      neo4j:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-    env_file: .env
-    environment:
-      - POSTGRES_USER=ga_app
-      - POSTGRES_PASSWORD=${POSTGRES_APP_PASSWORD:-}
-    volumes:
-      - ./backtest:/app/backtest
-      - backtest_results:/app/backtest/results
-    profiles: ["backtest"]
 
   # ── Interactive Brokers Gateway (paper trading) ────────────────────────────
   ib-gateway:
@@ -390,5 +368,4 @@ volumes:
   redis_data:
   prometheus_data:
   grafana_data:
-  backtest_results:
   ibgateway_data:

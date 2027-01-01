@@ -32,6 +32,7 @@ import numpy as np
 from loguru import logger
 from psycopg2.extras import RealDictCursor, execute_values
 
+from common import clock
 from common.connectors import values
 from common.db import connect
 
@@ -304,7 +305,7 @@ def _run(type_: str, now: datetime, work: Callable[[], str], every: float = WEEK
 
 def refresh(now: Optional[datetime] = None) -> None:
     """What is due. Downloads happen outside a transaction."""
-    now = now or datetime.now(timezone.utc)
+    now = now or clock.utc()
     funds: Dict[str, Tuple[date, Dict[str, float]]] = {}
 
     def scope() -> List[str]:

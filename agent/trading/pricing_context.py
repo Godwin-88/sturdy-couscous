@@ -14,14 +14,15 @@ the reason is on the quote (`Quote.problem`). The gate then refuses new risk in 
 
 from __future__ import annotations
 
-import time as _time
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from loguru import logger
+from psycopg2.extras import execute_values
 
+from common import clock
 from common import treasury
 from common.db import connect
 
@@ -83,7 +84,7 @@ def _download(now: float) -> None:
 
 def curve(now: Optional[float] = None) -> Tuple[date, List[Tuple[float, float]]]:
     """(day, [(years, percent)]) of the last published curve; NoRate when it is over 3 sessions old."""
-    now = _time.time() if now is None else now
+    now = clock.now() if now is None else now
     s, last = market._sessions(), market.last_session(now)
     if _curve["day"] is None or _curve["day"] < last:
         _curve["day"], _curve["points"] = _stored(now)
@@ -104,8 +105,30 @@ def curve(now: Optional[float] = None) -> Tuple[date, List[Tuple[float, float]]]
 
 def rate(expiry: date, now: Optional[float] = None) -> float:
     """Continuous rate for an option's own maturity."""
-    now = _time.time() if now is None else now
+    now = clock.now() if now is None else now
     return options.curve_rate(curve(now)[1], years(expiry, now))
+
+
+def bill_rate(now: Optional[float] = None) -> float:
+    """What cash earns: the continuous rate of a three-month bill."""
+    return options.curve_rate(curve(now)[1], 0.25)
+
+
+def past_rates(first: date) -> int:
+    """Store the curves from the year of `first` on that we do not have, for a test over the past. Returns the days added;
+    raises when the Treasury does not answer, because a test without an interest rate means nothing."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT extract(year FROM day)::int, count(DISTINCT day) FROM yield_curve GROUP BY 1")
+        have = dict(cur.fetchall())
+    this, added = market.today(clock.now()).year, 0
+    for y in range(first.year, this):
+        if have.get(y, 0) >= 245:           # a year has about 250 published days
+            continue
+        rows = [(d, k, treasury.TERMS[k][1], v, clock.utc()) for d, ys in sorted(treasury.year(y).items()) for k, v in ys.items()]
+        with connect() as conn, conn.cursor() as cur:
+            execute_values(cur, "INSERT INTO yield_curve (day, term, years, percent, known_at) VALUES %s ON CONFLICT DO NOTHING", rows, page_size=1000)
+        added += len({r[0] for r in rows})
+    return added
 
 
 # ── dividends ────────────────────────────────────────────────────────────────

@@ -1,28 +1,10 @@
-"""P8 tests — Ablation study, parity evidence, and documentation."""
+"""P8 tests: the documents that go with the platform."""
 import unittest
 from pathlib import Path
-
-from backtest.cli import _run_full_ablation
-from backtest.metrics_breakdown import breakdown_by_overlay_config
 
 
 # Repo root, works on host AND inside the API container (/app).
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-class FullAblationTest(unittest.TestCase):
-    def test_ablate_overlays_exists(self):
-        from backtest.cli import _parse_args
-        args = _parse_args(["--ablate-full", "--start", "2023-01-01", "--end", "2023-01-31"])
-        self.assertTrue(args.ablate_full)
-
-    def test_ablation_configs_count(self):
-        from backtest.cli import _parse_args
-        args = _parse_args(["--ablate-full", "--start", "2023-01-01", "--end", "2023-01-31"])
-        expected = [
-            "grounded_baseline", "grounded_news_off", "grounded_macro_off", "grounded_both_off",
-            "ungrounded_baseline", "ungrounded_news_off", "ungrounded_macro_off", "ungrounded_both_off",
-        ]
-        self.assertTrue(hasattr(args, "ablate_full"))
 
 
 class ParityEvidenceTest(unittest.TestCase):
@@ -31,11 +13,6 @@ class ParityEvidenceTest(unittest.TestCase):
         self.assertIn("P3 — Unit Parity Test Suite", doc)
         self.assertIn("P5 — Shadow Mode Discrepancy Log", doc)
         self.assertIn("P7 — Live-Mode Parity Validation", doc)
-
-    def test_parity_table_exists(self):
-        sql = (REPO_ROOT / "infra/postgres/init.sql").read_text()
-        self.assertIn("shadow_comparison", sql)
-        self.assertIn("live_validation_discrepancy", sql)
 
 
 class ArchitectureWriteupTest(unittest.TestCase):
@@ -65,20 +42,3 @@ class PackagingAssessmentTest(unittest.TestCase):
         doc = (REPO_ROOT / "docs/p8_packaging_assessment.md").read_text()
         self.assertIn("Backtest Engine as Research Tool", doc)
         self.assertIn("Execution Stack as Managed Strategy", doc)
-
-
-class FullAblationCLIIntegrationTest(unittest.TestCase):
-    def test_ablate_full_config_structure(self):
-        from backtest.cli import _run_full_ablation
-        import argparse
-        args = argparse.Namespace(
-            start="2023-01-01",
-            end="2023-01-31",
-            capital=10000.0,
-            rebal_freq=5,
-            fee_pct=None,
-            slip_pct=None,
-            interval="1d",
-            output=None,
-        )
-        self.assertIsNotNone(_run_full_ablation)

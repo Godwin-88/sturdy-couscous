@@ -12,11 +12,10 @@ from __future__ import annotations
 import asyncio
 import math
 import os
-import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 
-from common import events
+from common import clock, events
 from loguru import logger
 
 from . import assets, comparison, controls, gate, market, marks, oms, option_orders, pricing_context, routes
@@ -194,7 +193,7 @@ class Executor:
         conn_factory=connect,
         mode: Optional[str] = None,
         evidence: Optional[EvidenceFn] = evidence_chain_recorder,
-        clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] = clock.now,
     ):
         self.mode = mode or trading_mode()
         self._broker = broker

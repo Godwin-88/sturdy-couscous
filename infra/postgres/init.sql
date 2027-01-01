@@ -103,57 +103,6 @@ CREATE TABLE IF NOT EXISTS agent_cycle_log (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS shadow_comparison (
-    id              SERIAL PRIMARY KEY,
-    cycle_id        UUID NOT NULL,
-    ticker          VARCHAR(20) NOT NULL,
-    strategy        VARCHAR(255),
-    signal          JSONB NOT NULL,
-    python_decision JSONB,
-    cpp_decision    JSONB,
-    raw_discrepancy JSONB,
-    discrepancy     BOOLEAN GENERATED ALWAYS AS (
-                       (python_decision IS NULL AND cpp_decision IS NULL)
-                       OR (
-                         python_decision->>'action' IS NOT DISTINCT FROM cpp_decision->>'action'
-                         AND (
-                           python_decision->>'kelly_fraction' IS NULL
-                           OR cpp_decision->>'kelly_fraction' IS NULL
-                           OR ABS((python_decision->>'kelly_fraction')::float - (cpp_decision->>'kelly_fraction')::float) <= 1e-6
-                         )
-                         AND (
-                           python_decision->>'notional_usd' IS NULL
-                           OR cpp_decision->>'notional_usd' IS NULL
-                           OR ABS((python_decision->>'notional_usd')::float - (cpp_decision->>'notional_usd')::float) <= 1e-6
-                         )
-                       )
-                     ) STORED,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(cycle_id, ticker, strategy)
-);
-
-CREATE INDEX IF NOT EXISTS idx_shadow_cycle ON shadow_comparison(cycle_id);
-CREATE INDEX IF NOT EXISTS idx_shadow_discrepancy ON shadow_comparison(discrepancy) WHERE discrepancy = false;
-
--- P7 live validation discrepancy log
-CREATE TABLE IF NOT EXISTS live_validation_discrepancy (
-    id              SERIAL PRIMARY KEY,
-    cycle_id        UUID NOT NULL,
-    ticker          VARCHAR(20) NOT NULL,
-    strategy        VARCHAR(255),
-    paper_price     NUMERIC(18,8),
-    live_price      NUMERIC(18,8),
-    paper_fee       NUMERIC(12,4),
-    live_fee        NUMERIC(12,4),
-    paper_slippage  NUMERIC(12,4),
-    live_slippage   NUMERIC(12,4),
-    discrepancy_type VARCHAR(50),
-    detail          JSONB,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_live_val_cycle ON live_validation_discrepancy(cycle_id);
-CREATE INDEX IF NOT EXISTS idx_live_val_ticker ON live_validation_discrepancy(ticker);
 
 -- ResearchAgent edge weight history
 CREATE TABLE IF NOT EXISTS kg_edge_snapshots (
@@ -207,13 +156,6 @@ CREATE TABLE IF NOT EXISTS agent_cycle_audit (
 CREATE INDEX IF NOT EXISTS idx_agent_cycle_audit_cycle ON agent_cycle_audit(cycle_id);
 CREATE INDEX IF NOT EXISTS idx_agent_cycle_audit_timestamp ON agent_cycle_audit(timestamp DESC);
 
--- Backtest config templates
-CREATE TABLE IF NOT EXISTS backtest_templates (
-    id         SERIAL PRIMARY KEY,
-    name       TEXT NOT NULL,
-    params     JSONB NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
-);
 
 -- Durable signal archive for export
 CREATE TABLE IF NOT EXISTS signal_archive (
@@ -390,4 +332,5 @@ CREATE TABLE IF NOT EXISTS user_risk_prefs (
 \ir migrations/021_volatility.sql
 \ir migrations/022_calendar.sql
 \ir migrations/023_risk_record.sql
+\ir migrations/024_backtests.sql
 \ir migrations/roles.sql

@@ -14,7 +14,8 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from typing import Dict, Iterator, List, Optional, Tuple
+from contextvars import ContextVar
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 import psycopg2
 import psycopg2.extensions
@@ -111,12 +112,35 @@ def _pool() -> Pool:
         return _pools[key]
 
 
+# A test over the past works on its own copy of the ledger (`agent/trading/sandbox.py`): every connection of its process
+# is prepared with this first, and what belongs to the platform is written inside `outside()`.
+_prepare: Optional[Callable[["psycopg2.extensions.connection"], None]] = None
+_outside: ContextVar[bool] = ContextVar("outside_sandbox", default=False)
+
+
+def sandbox(prepare: Optional[Callable[["psycopg2.extensions.connection"], None]]) -> None:
+    global _prepare
+    _prepare = prepare
+
+
+@contextmanager
+def outside() -> Iterator[None]:
+    token = _outside.set(True)
+    try:
+        yield
+    finally:
+        _outside.reset(token)
+
+
 @contextmanager
 def connect(statement_seconds: Optional[float] = None) -> Iterator["psycopg2.extensions.connection"]:
     """One transaction: commit on success, roll back on any error."""
     pool = _pool()
     conn = pool.get()
     try:
+        if _prepare is not None and not _outside.get():
+            _prepare(conn)
+            conn.commit()       # a later rollback must not take the preparation with it
         if statement_seconds is not None:
             limit_statements(conn, statement_seconds)
         yield conn

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import math
 import os
-import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
@@ -29,6 +28,7 @@ import pandas as pd
 from loguru import logger
 from psycopg2.extras import execute_values
 
+from common import clock
 from common.db import connect
 
 from . import assets
@@ -353,7 +353,9 @@ def _compare(conn, symbol: str, start: date, now: float) -> None:
 # ── loading ──────────────────────────────────────────────────────────────────
 def refresh(symbols: Iterable[str], start: date, now: Optional[float] = None) -> Dict[str, str]:
     """Bring the store up to date from `start`. Returns the symbols that no source answered, with the reason."""
-    now = time.time() if now is None else now
+    if clock.feed is not None:
+        return {}
+    now = clock.now() if now is None else now
     names = sorted({canonical(s) for s in symbols})
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT symbol, source, from_date, to_date, EXTRACT(EPOCH FROM full_at), EXTRACT(EPOCH FROM loaded_at) FROM price_loads WHERE symbol = ANY(%s)", (names,))
@@ -432,6 +434,8 @@ def dividends(symbols: Iterable[str], start: date, now: float, fetch: bool = Tru
 
     A name that no source knows is left out: that is not the same as a name that pays nothing."""
     asked, today = list(dict.fromkeys(symbols)), datetime.fromtimestamp(now, tz=timezone.utc).date()
+    if clock.feed is not None:
+        return clock.feed.dividends(asked, start, now)
     if fetch:
         refresh(asked, start, now)
     out: Dict[str, List[Tuple[date, float]]] = {}
@@ -448,6 +452,21 @@ def dividends(symbols: Iterable[str], start: date, now: float, fetch: bool = Tru
             rows = cur.fetchall()
             splits = [(d, v) for d, k, v in rows if k == "split" and d <= today]
             out[name] = [(d, v / math.prod(x for e, x in splits if e > d)) for d, k, v in rows if k == "dividend"]
+    return out
+
+
+def actions(symbols: Iterable[str], after: date, until: date) -> Dict[str, List[Tuple[date, str, float]]]:
+    """Splits and dividends as announced, with an ex-date after `after` and up to `until`, from the source in use."""
+    out: Dict[str, List[Tuple[date, str, float]]] = {}
+    with connect() as conn, conn.cursor() as cur:
+        for name in dict.fromkeys(symbols):
+            s = canonical(name)
+            cur.execute("SELECT source FROM price_loads WHERE symbol = %s", (s,))
+            known = {r[0] for r in cur.fetchall()}
+            source = next((x for x in dict.fromkeys([*_order(s), *SOURCES]) if x in known), None)
+            cur.execute("SELECT ex_date, kind, value FROM corporate_actions WHERE symbol = %s AND source = %s AND ex_date > %s AND ex_date <= %s AND replaced_at IS NULL "
+                        "ORDER BY ex_date", (s, source, after, until))
+            out[name] = [(d, k, float(v)) for d, k, v in cur.fetchall()]
     return out
 
 
@@ -472,14 +491,17 @@ def adjust(f: pd.DataFrame, actions: Iterable[Tuple[date, str, float]]) -> pd.Da
 
 
 def load(symbols: Iterable[str], start: date, end: Optional[date] = None, now: Optional[float] = None, as_of: Optional[float] = None,
-         fetch: bool = True, adjusted: bool = True, today: bool = False) -> Dict[str, pd.DataFrame]:
+         fetch: bool = True, adjusted: bool = True, today: bool = False, held: bool = False) -> Dict[str, pd.DataFrame]:
     """Daily bars by date under the names asked for; a name without prices is left out.
 
     `attrs`: `source`, `held` (day → reason) and `missing` (sessions between the first and last bar that
     have no price). With `as_of` nothing is downloaded: the past does not change. `today` adds the running,
-    unfinished day where the source has one: for a price now, never for a test or a forecast."""
-    now = time.time() if now is None else now
+    unfinished day where the source has one: for a price now, never for a test or a forecast. `held` keeps the days
+    that are held back (for `past.py`, which leaves them out itself)."""
+    now = clock.now() if now is None else now
     asked = list(dict.fromkeys(symbols))
+    if clock.feed is not None:          # a test over the past: the same days, as they stood then
+        return clock.feed.load(asked, start, end, now, adjusted=adjusted, today=today)
     if fetch and as_of is None:
         refresh(asked, start, now)
     out: Dict[str, pd.DataFrame] = {}
@@ -487,7 +509,7 @@ def load(symbols: Iterable[str], start: date, end: Optional[date] = None, now: O
         for name in asked:
             s, best = canonical(name), None
             for source in dict.fromkeys([*_order(s), *SOURCES]):
-                f = _read(conn, s, source, start, end or date.max, as_of, adjusted=adjusted)
+                f = _read(conn, s, source, start, end or date.max, as_of, held=held, adjusted=adjusted)
                 # One source for the whole series: two never make one return. The first that reaches back far
                 # enough and is as recent as any.
                 if f is not None and len(f) and (best is None or f.index[0] < best.index[0] - timedelta(days=10)

@@ -173,3 +173,20 @@ def portfolio(conn) -> Dict[str, Any]:
     signed = sum(p["notional"] * (1 if p["direction"] == "buy" else -1) for p in positions.values())
     return {"nav": balance + signed, "cash": balance, "positions": positions,
             "unrealised_pnl_usd": sum(p["pnl"] for p in positions.values())}
+
+
+def opened_by(conn, agent: str) -> Dict[str, Any]:
+    """`own`: what an agent's own fills left open, signed, never more than the book holds (a person may have sold some).
+    `waiting`: names with an order of the agent that is not finished. After a split the book's share count is right and
+    the sum of the fills is not, so the agent's part is its share of all fills of the open position."""
+    with dict_cursor(conn) as cur:
+        cur.execute(
+            f"""WITH p AS (SELECT ticker, quantity * {SIGN_SQL} AS qty, opened_at FROM positions WHERE status = 'open'),
+                     f AS (SELECT o.symbol, SUM(CASE WHEN o.side = 'buy' THEN o.filled_qty ELSE -o.filled_qty END) AS total,
+                                  SUM(CASE WHEN o.agent_name = %(a)s THEN CASE WHEN o.side = 'buy' THEN o.filled_qty ELSE -o.filled_qty END ELSE 0 END) AS own
+                           FROM orders o JOIN p ON p.ticker = o.symbol AND o.updated_at >= p.opened_at - INTERVAL '1 minute'
+                           WHERE o.filled_qty > 0 GROUP BY 1)
+                SELECT p.ticker, (p.qty * LEAST(1, GREATEST(0, f.own / NULLIF(f.total, 0))))::float8 AS own FROM p JOIN f ON f.symbol = p.ticker""", {"a": agent})
+        own = {r["ticker"]: r["own"] for r in cur.fetchall() if r["own"]}
+        cur.execute("SELECT DISTINCT symbol FROM orders WHERE agent_name = %s AND state IN ('proposed', 'pending_approval', 'accepted', 'submitted', 'partially_filled', 'unknown')", (agent,))
+        return {"own": own, "waiting": {r["symbol"] for r in cur.fetchall()}}

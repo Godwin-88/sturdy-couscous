@@ -68,15 +68,7 @@ export const SECTIONS: Section[] = [
   },
   { id: "cases", label: "Cases", entityNoun: "Case" },
   {
-    id: "backtest", label: "Backtest",
-    subviews: [
-      { id: "run", label: "Run" },
-      { id: "results", label: "Results" },
-      { id: "optimize", label: "Optimize" },
-      { id: "compare", label: "Compare" },
-      { id: "ablation", label: "Ablation" },
-      { id: "templates", label: "Templates" },
-    ],
+    id: "backtest", label: "Backtests", entityNoun: "Test",
   },
   { id: "marketstate", label: "Market state", subviews: [{ id: "history", label: "History" }, { id: "model", label: "Model" }] },
   { id: "analytics", label: "Analytics" },
@@ -271,7 +263,7 @@ const OLD = new Set(["dashboard", "orders", "signals", "options", "crypto", "con
   "hypotheses", "intelligence", "graph", "kg", "dreamdex", "defi", "credit", "settings"]);
 
 /** Pages that went into another one. */
-const MOVED: Record<string, string> = { "protect/exposure": "/protect/risk/moves", "protect/scenarios": "/protect/risk/moves", "operate/engine": "/operate/health", "risk/options": "/protect/risk", "risk/overview": "/protect/risk",
+const MOVED: Record<string, string> = { "protect/exposure": "/protect/risk/moves", "protect/scenarios": "/protect/risk/moves", "operate/engine": "/operate/health", "backtest/run": "/research/backtests/new", "backtest/results": "/research/backtests", "backtest/optimize": "/research/backtests", "backtest/compare": "/research/backtests", "backtest/ablation": "/research/backtests", "backtest/templates": "/research/backtests", "risk/options": "/protect/risk", "risk/overview": "/protect/risk",
   "risk/stress": "/protect/risk/moves", "risk/rebalance": "/invest/portfolios", "risk/agents": "/operate/agents", "risk/parity": "/operate/health" };
 
 /** Where an address without a place leads: a menu to its first place, an old address to its new one. */

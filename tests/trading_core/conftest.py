@@ -99,6 +99,7 @@ TABLES = [
     "position_marks", "cash_entries", "pending_fills", "backup_runs",
     "connector_settings", "connector_choices", "connector_log", "users", "news_items", "news_feeds", "graph_edges", "graph_edge_runs",
     "agent_cycle_audit", "risk_results", "risk_forecasts", "risk_cases", "regime_models", "regime_states", "iv_surface", "calendar_events", "calendar_loads",
+    "backtest_runs", "backtest_days", "backtest_orders", "trial_log", "locked_looks", "loss_plans", "replay_days", "decision_steps", "decision_results",
 ]
 
 

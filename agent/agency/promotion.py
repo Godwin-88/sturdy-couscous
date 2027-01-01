@@ -3,7 +3,7 @@
 López de Prado (AFML ch. 14), Bailey & López de Prado (2014): a track record
 earns autonomy only if its Sharpe survives deflation for every trial ever run.
 The trial count is every distinct signal source ever scored plus every logged
-hypothesis test (`hypothesis_test_log`), so testing many ideas raises the bar
+hypothesis test (`hypothesis_test_log`) plus every variant of a backtest (`trial_log`), so testing many ideas raises the bar
 for each of them. The request and decision are stored; replay must agree.
 """
 
@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
+
+from common import clock
 
 from . import config, store
 from .combiner import _quant
@@ -26,7 +28,9 @@ def n_trials(conn) -> int:
         if cur.fetchone()[0]:
             cur.execute("SELECT COUNT(*) FROM hypothesis_test_log")
             tests = cur.fetchone()[0] or 0
-    return max(1, int(sources) + int(tests))
+        cur.execute("SELECT count(*) FROM trial_log")          # every variant ever tested on the past, the abandoned ones too (CR2)
+        variants = cur.fetchone()[0]
+    return max(1, int(sources) + int(tests) + int(variants))
 
 
 def current_status(conn, strategy: str) -> str:
@@ -142,7 +146,7 @@ def summary(conn) -> list:
         sources = [r[0] for r in cur.fetchall()]
     statuses = store.statuses(conn)
     trials = n_trials(conn)
-    evidence = store.evidence(conn, sources, "*", datetime.now(timezone.utc))
+    evidence = store.evidence(conn, sources, "*", clock.utc())
     out = []
     for s in sources:
         r = store.track_record(conn, s)

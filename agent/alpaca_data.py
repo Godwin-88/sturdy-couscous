@@ -19,11 +19,11 @@ the supplier here. Never raises out into the agent loop.
 from __future__ import annotations
 
 import os
-import time
 from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd
+from common import clock
 from common.connectors import alpaca_keys, env
 from loguru import logger
 
@@ -155,7 +155,7 @@ class AlpacaDataProvider:
     def get_ohlcv(self, symbol, days=400, today=False):
         """Adjusted daily bars from our own price store (trading/prices.py), finished days only;
         `today=True` adds the running day, for a price now. Nothing stored and nothing found: empty."""
-        end = datetime.utcnow().date()
+        end = clock.utc().replace(tzinfo=None).date()
         return self._daily(symbol, end - timedelta(days=days + 5), None, today)
 
     @staticmethod
@@ -173,6 +173,7 @@ class AlpacaDataProvider:
             return pd.DataFrame()
         df = df.copy()
         df.index = pd.DatetimeIndex(df.index)
+        df.attrs = {}           # notes of the store; pandas copies them with every column
         return df
 
     def get_close_series_many(self, symbols, days=400, today=False):
@@ -198,7 +199,7 @@ class AlpacaDataProvider:
         if interval == "1d":
             return self._daily(symbol, pd.Timestamp(start_date).date(), pd.Timestamp(end_date).date())
         key = ("range", symbol.upper(), start_date, end_date, interval)
-        now = time.time()
+        now = clock.now()
         if key in self._cache and now - self._cache[key][0] < DATA_CACHE_TTL_SECONDS:
             return self._cache[key][1]
         df = None
@@ -222,8 +223,8 @@ class AlpacaDataProvider:
             start = pd.Timestamp(start_date).to_pydatetime()
             end = pd.Timestamp(end_date).to_pydatetime() + timedelta(days=1)
         except Exception:
-            start = datetime.utcnow() - timedelta(days=400)
-            end = datetime.utcnow() + timedelta(days=1)
+            start = clock.utc().replace(tzinfo=None) - timedelta(days=400)
+            end = clock.utc().replace(tzinfo=None) + timedelta(days=1)
         try:
             if kind == "crypto":
                 req = CryptoBarsRequest(symbol_or_symbols=sym, timeframe=tf, start=start, end=end)

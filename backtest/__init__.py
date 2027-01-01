@@ -1,5 +1,1 @@
-from __future__ import annotations
-
-from .config import BacktestConfig
-
-cfg = BacktestConfig()
+"""Tests over the past with the live code (`loop.py`), the worker (`run.py`) and the judgement (`judge.py`)."""

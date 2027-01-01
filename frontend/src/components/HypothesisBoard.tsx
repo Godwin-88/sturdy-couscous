@@ -9,6 +9,7 @@ import {
   AlertTriangle, BarChart2, Activity, TrendingUp, ShieldAlert,
   ExternalLink, RefreshCw, ChevronDown, ChevronRight,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import { hypothesisApi, type Hypothesis, type HypothesisTestLog } from "@/lib/api";
 import { fmtN, fmtPct } from "@/lib/utils";
 import { sectionUrl } from "@/lib/nav";
@@ -121,16 +122,6 @@ export default function HypothesisBoard({ initialMode = "view" }: Props) {
     }
   };
 
-  const handleDeployToBacktest = async (id: string) => {
-    try {
-      const result = await hypothesisApi.deployToBacktest(id);
-      alert(`Deployed to backtest: ${result.backtest_run_id}`);
-      load();
-    } catch (e) {
-      alert("Failed to deploy to backtest");
-    }
-  };
-
   const handleDeployToPaper = async (id: string) => {
     if (!confirm("Deploy this hypothesis as a live paper-trading signal weight?")) return;
     try {
@@ -240,7 +231,6 @@ export default function HypothesisBoard({ initialMode = "view" }: Props) {
             hypothesis={selected}
             onStatusTransition={handleStatusTransition}
             onDelete={handleDelete}
-            onDeployToBacktest={handleDeployToBacktest}
             onDeployToPaper={handleDeployToPaper}
             onRefresh={() => {
               hypothesisApi.get(selected.hypothesis_id).then(setSelected);
@@ -352,14 +342,12 @@ function HypothesisDetail({
   hypothesis,
   onStatusTransition,
   onDelete,
-  onDeployToBacktest,
   onDeployToPaper,
   onRefresh,
 }: {
   hypothesis: Hypothesis;
   onStatusTransition: (id: string, status: string) => void;
   onDelete: (id: string) => void;
-  onDeployToBacktest: (id: string) => void;
   onDeployToPaper: (id: string) => void;
   onRefresh: () => void;
 }) {
@@ -420,10 +408,10 @@ function HypothesisDetail({
         )}
         {h.status === "VALIDATED" && (
           <>
-            <button onClick={() => onDeployToBacktest(h.hypothesis_id)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono rounded-lg bg-brand-600/20 text-brand-400 hover:bg-brand-600/30 border border-brand-500/30">
-              <BarChart2 size={12} /> Deploy to Backtest
-            </button>
+            <Link to={sectionUrl("backtest", "new")}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-brand-600/20 text-brand-400 hover:bg-brand-600/30 border border-brand-500/30">
+              <BarChart2 size={12} /> New backtest
+            </Link>
             <button onClick={() => onDeployToPaper(h.hypothesis_id)}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono rounded-lg bg-brand-600/20 text-brand-400 hover:bg-brand-600/30 border border-brand-500/30">
               <Send size={12} /> Deploy to Paper

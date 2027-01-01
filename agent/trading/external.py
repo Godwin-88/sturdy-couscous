@@ -18,9 +18,10 @@ an `external` payload naming who did it and why, and an EvidenceChain entry.
 from __future__ import annotations
 
 import math
-import time
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional
+
+from common import clock
 
 from loguru import logger
 
@@ -86,7 +87,7 @@ def adopt(conn, broker_raw: Iterable[Mapping[str, Any]], who: str, venue: str = 
         plan.append(item)
     if dry_run:
         return {"dry_run": True, "plan": plan}
-    stamp = int(time.time() * 1000)
+    stamp = int(clock.now() * 1000)
     for item in plan:
         if "skipped" in item or item["book_qty"] == 0:
             continue
@@ -125,7 +126,7 @@ def settle(conn, symbol: str, price: float, who: str, reason: str) -> Dict[str, 
         raise KeyError(symbol)
     qty = float(pos["quantity"])
     side = "sell" if pos["direction"] == "buy" else "buy"
-    coid = f"settle:{symbol}:{int(time.time() * 1000)}"
+    coid = f"settle:{symbol}:{int(clock.now() * 1000)}"
     row = _book(conn, coid, who, "settle", symbol, side, qty, float(price), pos["asset_class"] or ac,
                 pos["venue"] or "alpaca", {"reason": reason, "settlement_price": float(price)},
                 settlement=True)

@@ -11,6 +11,8 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from common import clock
+
 from .db import GATE, LEDGER, dict_cursor, lock
 
 STOCKS = ("simulated", "alpaca", "tradier")
@@ -84,7 +86,7 @@ def choose(conn, stocks: str, crypto: str, baselines: Dict[str, Dict[str, float]
     value: Dict[str, Any] = {**new, "baseline": {}, "since": {}}
     for k in new:
         kept = new[k] == before[k] and k in (old.get("since") or {})
-        value["since"][k] = old["since"][k] if kept else datetime.now(timezone.utc).isoformat()
+        value["since"][k] = old["since"][k] if kept else clock.utc().isoformat()
         value["baseline"][k] = old["baseline"][k] if kept else baselines.get(k, {})
     store.set_choice(conn, "orders", value, who)
     return value
@@ -96,5 +98,5 @@ def renew(conn, which: str, baseline: Dict[str, float], who: str) -> None:
 
     value = current(conn)
     if value:
-        value["baseline"][which], value["since"][which] = baseline, datetime.now(timezone.utc).isoformat()
+        value["baseline"][which], value["since"][which] = baseline, clock.utc().isoformat()
         store.set_choice(conn, "orders", value, who)
