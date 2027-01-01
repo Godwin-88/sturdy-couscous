@@ -120,7 +120,7 @@ class NewsAgent:
         return {
             "ticker_sentiment": {k.replace("/", "-"): v["score"] for k, v in scored.items()},
             "concept_sentiment": {k: round(sum(v) / len(v), 3) for k, v in sorted(by_concept.items())},
-            "articles": len(rows), "new": len(stored), "reader_failed": failed, "feeds_down": sorted(problems),
+            "articles": len(rows), "new": len(stored), "reader_failed": failed, "feeds_down": sorted(problems), "all_down": bool(feeds) and len(problems) == len(feeds),
             "top_headlines": [r["title"] for r in rows if not r["copy_of"]][:5],
         }
 

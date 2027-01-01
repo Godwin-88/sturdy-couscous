@@ -438,7 +438,7 @@ def test_decisions_carry_their_rules_and_old_ones_still_replay(db):
         cur.execute("SELECT id, request FROM risk_decisions")
         rows = cur.fetchall()
     for i, request in rows:
-        assert request["context"]["rules"] == 4
+        assert request["context"]["rules"] == 5
         assert gate.replay(db, i)["identical"]
     # A decision from before the new rules has no context and none of the new limits.
     old = json.loads(json.dumps(rows[1][1]))

@@ -23,14 +23,15 @@ from typing import Any, Callable, Dict, List, Optional
 from common.connectors import configured, values
 from loguru import logger
 
-from . import backups, comparison, controls, health, market, promises
+from . import backups, cases, comparison, controls, health, market, promises
 from ._compat import agent_module
 from .db import connect, dict_cursor, jsonb
 
 AGAIN = timedelta(hours=4)
 RETRY = timedelta(minutes=10)
 GRACE_S = {"backup": 600.0, "agent": 0.0}   # a computer that was off makes its backup in the first minutes
-ALWAYS = ("kill_switch", "backup", "disk")  # also outside market hours
+ALWAYS = ("kill_switch", "backup", "disk", "risk_model")  # also outside market hours
+OWN_CASE = ("risk_model", "expiry")       # their case came first, the alarm follows it
 WATCH_LOCK = 0x614C41524D
 _first: Dict[str, float] = {}
 Send = Callable[[str, str], None]
@@ -54,10 +55,16 @@ def wrong(conn, now: float) -> Dict[str, Any]:
         out.append(_alarm("backup", True, f"Backups: {b['says']}", "/operate/backups"))
     if (used := health.disk()) >= health.DISK_FULL:
         out.append(_alarm("disk", used > 0.95, f"The disk is {used:.0%} full", "/operate/health"))
+    if m := cases.open_case(conn, "risk_model"):
+        raised = float(m["evidence"].get("charge", 1)) > 1
+        out.append(_alarm("risk_model", m["urgent"], m["what"], f"/operate/cases/{m['id']}",
+                          "New orders are charged half as much risk again until the case is closed." if raised else None))
     measured = promises.measure(conn, now)
     promises.store(conn, now, measured)
     if not is_open:
         return {"alarms": out, "over": over, "open": False}
+    if n := cases.fresh(conn, "expiry", now):
+        out.append(_alarm("expiry", True, f"{n} sold option position{'s' if n > 1 else ''} should be closed before expiry", "/operate/cases", "Nothing is sent without you."))
     c = health.last_cycle(conn)
     opened = datetime.fromtimestamp(now, tz=timezone.utc).astimezone(agent_module("agency.sessions").NEW_YORK)
     since_open = (opened - opened.replace(hour=9, minute=30, second=0, microsecond=0)).total_seconds()
@@ -120,6 +127,9 @@ def update(conn, now: float) -> List[Dict[str, Any]]:
                 cur.execute("INSERT INTO alarms (code, urgent, what, done, link, detail, opened_at, seen_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
                             (code, a["urgent"], a["what"], a["done"], a["link"], jsonb(a["detail"]), at, at))
                 due.append({"kind": "alarm", "alarm": dict(cur.fetchone())})
+        for code, a in found.items():
+            if code not in OWN_CASE:
+                cases.note(conn, code, a["what"], a["link"], now, urgent=a["urgent"], evidence={**a["detail"], "done": a["done"]})
         for code, row in open_.items():
             # What is only watched while the market is open is not over because it has closed.
             if code in found or code in state["over"] or not (state["open"] or code in ALWAYS):

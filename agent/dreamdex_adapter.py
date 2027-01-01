@@ -45,14 +45,20 @@ def relay_status() -> dict[str, Any]:
         return {"mode": "paper", "network": "unknown", "reachable": False}
 
 
+last_problem: str | None = None      # why the last get_markets() came back empty-handed; None when the relay answered
+
+
 def get_markets() -> list[dict[str, Any]]:
     """All open Event Contract markets from the relay's on-chain-gated snapshot."""
+    global last_problem
+    last_problem = None
     try:
         r = httpx.get(f"{RELAY_BASE}/markets", headers=_headers(), timeout=TIMEOUT)
         r.raise_for_status()
         return r.json().get("markets", [])
     except Exception as e:
         logger.warning(f"[DreamDEX] relay /markets failed: {e}")
+        last_problem = f"the relay did not give its markets ({type(e).__name__})"
         return []
 
 

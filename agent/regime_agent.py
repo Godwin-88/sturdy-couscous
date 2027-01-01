@@ -48,6 +48,10 @@ def direction(closes) -> tuple[str, dict]:
     return ("Recovery" if month > 0 > away else "Neutral"), f
 
 
+def unknown_regime(why: str) -> dict:
+    return {"regime": UNKNOWN, "confidence": None, "probabilities": {}, "direction": None, "features": {}, "why": why, "active_strategies": []}
+
+
 class RegimeAgent:
     def __init__(self):
         self.db = get_db()
@@ -60,7 +64,7 @@ class RegimeAgent:
         except Exception as exc:
             logger.warning(f"RegimeAgent failed: {type(exc).__name__}: {exc}")
             why = f"the regime could not be computed ({type(exc).__name__})"
-        return {"regime": UNKNOWN, "confidence": None, "probabilities": {}, "direction": None, "features": {}, "why": why, "active_strategies": []}
+        return unknown_regime(why)
 
     def _judge(self, now: float) -> dict:
         regimes.refresh(now)

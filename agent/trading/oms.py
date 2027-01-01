@@ -362,6 +362,19 @@ def list_orders(conn, states: Optional[Iterable[str]] = None, limit: int = 100) 
         return [dict(r) for r in cur.fetchall()]
 
 
+def order_steps(conn, coid: str) -> List[Dict[str, Any]]:
+    """What was done for an order and how long each step took, oldest first (plan OER5): its own events and the ones
+    made inside them, such as asking for its quote."""
+    with dict_cursor(conn) as cur:
+        cur.execute("""WITH own AS (SELECT * FROM system_events WHERE body ->> 'client_order_id' = %s)
+                       SELECT at, name, duration_ms, outcome, reason, body FROM own
+                       UNION ALL SELECT e.at, e.name, e.duration_ms, e.outcome, e.reason, e.body FROM system_events e
+                       WHERE e.parent_id IN (SELECT span_id FROM own) AND e.trace_id IN (SELECT trace_id FROM own)
+                         AND e.body ->> 'client_order_id' IS NULL
+                       ORDER BY at LIMIT 200""", (coid,))
+        return [dict(r) for r in cur.fetchall() if r["name"] != "order"]
+
+
 def order_history(conn, coid: str) -> Dict[str, Any]:
     with dict_cursor(conn) as cur:
         cur.execute("SELECT * FROM order_events WHERE client_order_id = %s ORDER BY id", (coid,))

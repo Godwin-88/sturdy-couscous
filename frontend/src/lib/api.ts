@@ -1816,6 +1816,9 @@ export interface TradingOrderHistory {
   events: { id: number; from_state: string | null; to_state: string; detail: Record<string, unknown>; created_at: string }[];
   fills: { id: number; fill_id: string; quantity: number; price: number; fee: number; filled_at: string }[];
   risk_decisions: { id: number; approved: boolean; reason: string | null; engine_version: string; created_at: string }[];
+  steps: { at: string; name: string; duration_ms: number | null; outcome: "ok" | "refused" | "failed" | "unknown"; reason: string | null; body: Record<string, unknown> }[] | null;
+  /** The check that refused the order, or the one closest to its limit when all passed. */
+  deciding: { name: string; passed: boolean; value: number | null; limit: number | null; detail: string; unit: "share" | "USD" | "s" | "bp" | "sessions" | "orders" | null } | null;
 }
 
 export interface AgentAutonomy {
@@ -1891,8 +1894,26 @@ export interface BookPosition {
   greeks: { delta: number; gamma: number; theta: number; vega: number } | null; why: string | null; sessions: number | null;
 }
 export interface Book {
-  worth: number | null; cash: number; at: string; positions: BookPosition[]; limits: { id: "drawdown" | "day" | "var" | "gross"; used: number | null; limit: number }[];
+  worth: number | null; cash: number; at: string; positions: BookPosition[]; limits: { id: "drawdown" | "day" | "var" | "gross" | "scenario" | "correlation" | "vega" | "options"; used: number | null; limit: number }[];
   largest_name: number; names: Record<string, number>; gross: number; net: number; var: number | null; var_method: string | null; confidence: number; extremes: PositionExtremes["underlyings"]; unknown: string[]; stopped: string | null;
+  /** What the gate multiplies the loss on a bad day by; above 1 while past figures were too low. */
+  charge: number; risk: BookRisk | null;
+}
+export interface GridCell { move: { sd?: number; pct?: number }; points: number; days: number }
+/** The gate's calculation for the whole book (engine `risk::book`). Losses are positive. */
+export interface BookRisk {
+  var: { plain: number; scaled: number; shortfall: number; shrunk: number; uncertain: number }; simulated: { var: number; es: number; var_se: number } | null; because: string; es: number;
+  worst: { loss: number; what: string }; grid: [GridCell, number][]; alone: Record<string, { loss: number; what: string }>; failing: [number, number];
+  weighted_vega: number; vega_buckets: number[]; vega_risk: number; option_loss: number | null; gamma: Record<string, [number[], number]>; daily_vol: Record<string, number>;
+  stability: Record<string, { later: [number, number, number][]; delta_vol: [number, number]; vega: number; vega_far: number; flips: boolean }>;
+}
+export interface RiskRecord {
+  rows: { session: string; worth: number; var: number; es: number; because: string | null; loss: number | null; traded: boolean | null }[];
+  score: { n: number; breaks: number; coverage_lr: number; cluster_lr: number; z2: number; verdict: "short" | "ok" | "watch" | "bad"; charge: number }; charge: number; case: number | null; not_scored: number;
+}
+export interface CaseRow {
+  id: number; kind: string; key: string; urgent: boolean; what: string; link: string; evidence: Record<string, unknown>; opened_at: string; seen_at: string; times: number;
+  closed_at: string | null; closed_by: string | null; reason: string | null;
 }
 
 export interface ExpiryReport {
@@ -1951,6 +1972,13 @@ export interface SystemEvent {
   id: number; at: string; trace_id: string; span_id: string; parent_id: string | null; service: string; name: string; duration_ms: number | null;
   outcome: "ok" | "refused" | "failed" | "unknown"; reason: string | null; cause: string | null; body: Record<string, unknown>;
 }
+export type AnswerStatus = "ok" | "nothing to say" | "failed" | "late";
+export interface AgentSaid { status: AnswerStatus; version: string; data_at: number; valid_until: number; content: Record<string, number>; units: Record<string, string>; why: string | null; took_s: number | null }
+export interface AgentCard {
+  name: string; title: string; purpose: string; inputs: string; outputs: Record<string, string>; tools: string; rights: string; limit_s: number; valid_s: number; without: string;
+  bets: "always" | "proven" | "none"; level: number | null; level_name: string | null;
+}
+export interface AgentInTeam extends AgentCard { last?: { at: string; cycle_id: string; said: AgentSaid } | null; counts: Partial<Record<AnswerStatus, number>> }
 export interface EventCause { name: string; outcome: SystemEvent["outcome"]; cause: string | null; n: number; first: string; last: string }
 interface AlarmMessage { kind: string; at: string; sent: boolean; error: string | null }
 interface AlarmBase { id: number; code: string; urgent: boolean; what: string; done: string | null; link: string; opened_at: string; closed_at: string | null }
@@ -1998,6 +2026,10 @@ export const operateApi = {
   confirmPrice: (symbol: string, session: string, reason: string) =>
     adminFetch<{ confirmed: boolean }>("/operate/prices/confirm", { method: "POST", body: JSON.stringify({ symbol, session, reason }) }),
   trace: (id: string) => apiFetch<SystemEvent[]>(`/operate/traces/${encodeURIComponent(id)}`),
+  team: () => apiFetch<AgentInTeam[]>("/operate/team"),
+  agent: (name: string) => apiFetch<AgentCard & { messages: { at: string; cycle_id: string; said: AgentSaid }[] }>(`/operate/team/${encodeURIComponent(name)}`),
+  cases: () => apiFetch<CaseRow[]>("/operate/cases"),
+  closeCase: (id: number, reason: string) => adminFetch<CaseRow>(`/operate/cases/${id}/close`, { method: "POST", body: JSON.stringify({ reason }) }),
   alarms: () => apiFetch<{ alarms: AlarmRow[]; email: boolean; last_well: { session: string; at: string; sent: boolean; error: string | null } | null }>("/operate/alarms"),
   alarm: (id: string) => apiFetch<AlarmBase & { messages: AlarmMessage[] }>(`/operate/alarms/${encodeURIComponent(id)}`),
 };
@@ -2022,6 +2054,8 @@ export const tradingApi = {
   setSetting: (name: string, value: unknown, reason: string) =>
     adminFetch<{ name: string }>(`/trading/settings/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify({ value, reason }) }),
   book: () => apiFetch<Book>("/trading/book"),
+  defaultLimits: () => apiFetch<Record<string, unknown>>("/trading/limits/defaults"),
+  riskRecord: () => apiFetch<RiskRecord>("/trading/risk/record"),
   extremes: () => apiFetch<PositionExtremes>("/trading/positions/extremes"),
   expiry: () => apiFetch<ExpiryReport>("/trading/expiry"),
   setAutonomy: (agent: string, level: number, max_auto_notional: number | null, enabled = true) =>

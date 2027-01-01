@@ -42,9 +42,11 @@ from loguru import logger
 from common.graph import get_db, label as graph_label
 
 try:
+    from agent import dreamdex_adapter
     from agent.dreamdex_adapter import get_markets  # cwd = /app (api)
     from agent.crypto_signal import suggest_crypto  # KG crypto belief engine
 except ImportError:  # cwd = agent/ (agent-worker)
+    import dreamdex_adapter  # type: ignore
     from dreamdex_adapter import get_markets  # type: ignore
     from crypto_signal import suggest_crypto  # type: ignore
 
@@ -112,6 +114,8 @@ class DeFiAgent:
         markets = get_markets()
         if not markets and not governor.get("paused_evm"):
             logger.warning("[DeFi] No markets + no breaker → 0 candidates this cycle")
+            if dreamdex_adapter.last_problem:
+                raise RuntimeError(dreamdex_adapter.last_problem)
             return []
 
         candidates: list[dict] = []

@@ -71,7 +71,7 @@ DECLARE t TEXT;
 BEGIN
     FOREACH t IN ARRAY ARRAY['risk_decisions', 'order_events', 'fills', 'reconciliation_runs', 'evidence_entries', 'evidence_checks',
                              'evidence_store', 'cash_entries', 'trading_control_log', 'connector_log', 'system_events', 'system_event_days', 'yield_curve', 'news_items',
-                             'regime_models', 'regime_states', 'iv_surface']
+                             'regime_models', 'regime_states', 'iv_surface', 'risk_forecasts', 'risk_results']
     LOOP
         IF to_regclass('public.' || t) IS NOT NULL THEN
             EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON public.%I FROM ga_app', t);

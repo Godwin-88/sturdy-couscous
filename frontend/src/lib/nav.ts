@@ -28,7 +28,7 @@ export const SECTIONS: Section[] = [
   { id: "dashboard", label: "Today" },
   { id: "workspace", label: "Workspace", entityNoun: "Chart" },
   { id: "holdings", label: "Holdings", entityNoun: "Holding" },
-  { id: "agentwork", label: "Agent steps" },
+  { id: "agentwork", label: "Agents", entityNoun: "Agent" },
   { id: "account", label: "Account" },
   { id: "optionpnl", label: "Option income" },
   { id: "cycles", label: "Cycles", entityNoun: "Steps" },
@@ -59,11 +59,14 @@ export const SECTIONS: Section[] = [
       { id: "strategies", label: "Strategies" },
       { id: "limits", label: "Risk limits" },
       { id: "settings", label: "Owner settings" },
-      { id: "extremes", label: "Extremes & expiry" },
       { id: "agents", label: "Agent autonomy" },
     ],
   },
-  { id: "risk", label: "Risk", entityNoun: "Holding" },
+  {
+    id: "risk", label: "Risk", entityNoun: "Holding",
+    subviews: [{ id: "moves", label: "Large moves" }, { id: "options", label: "Options" }, { id: "record", label: "Track record" }],
+  },
+  { id: "cases", label: "Cases", entityNoun: "Case" },
   {
     id: "backtest", label: "Backtest",
     subviews: [
@@ -185,7 +188,6 @@ export const PLACES: Place[] = [
 
   { menu: "protect", path: "protect/risk", label: "Risk", section: "risk" },
   { menu: "protect", path: "protect/limits", label: "Limits", section: "controls", sub: "limits" },
-  { menu: "protect", path: "protect/scenarios", label: "Large moves and expiry", section: "controls", sub: "extremes" },
   { menu: "protect", path: "protect/checks", label: "Order checks", section: "controls", sub: "orders" },
   { menu: "protect", path: "protect/switch", label: "Trading switch", section: "controls", sub: "overview" },
   planned("protect", "overrides", "Overrides", { step: "13", answers: "When you overrule the platform, was that better or worse than leaving it alone?" }),
@@ -205,14 +207,14 @@ export const PLACES: Place[] = [
 
   { menu: "operate", path: "operate/health", label: "Health", section: "health" },
   { menu: "operate", path: "operate/alarms", label: "Alarms", section: "alarms" },
+  { menu: "operate", path: "operate/cases", label: "Cases", section: "cases" },
   { menu: "operate", path: "operate/cycles", label: "Cycles", section: "cycles" },
   { menu: "operate", path: "operate/prices", label: "Prices", section: "prices" },
   { menu: "operate", path: "operate/backups", label: "Backups", section: "backups" },
-  { menu: "operate", path: "operate/agents", label: "Agent steps", section: "agentwork" },
-  planned("operate", "cases", "Cases", { step: "7", answers: "Which problems are still open, and who closes them?" }),
+  { menu: "operate", path: "operate/agents", label: "Agents", section: "agentwork" },
 
   { menu: "settings", path: "settings/connections", label: "Connections", section: "settings" },
-  { menu: "settings", path: "settings/agents", label: "Agents", section: "controls", sub: "agents" },
+  { menu: "settings", path: "settings/agents", label: "Agent rights", section: "controls", sub: "agents" },
   { menu: "settings", path: "settings/preferences", label: "Preferences", section: "controls", sub: "settings" },
   { menu: "settings", path: "settings/account", label: "Account", section: "settings", sub: "account" },
 ];
@@ -269,8 +271,8 @@ const OLD = new Set(["dashboard", "orders", "signals", "options", "crypto", "con
   "hypotheses", "intelligence", "graph", "kg", "dreamdex", "defi", "credit", "settings"]);
 
 /** Pages that went into another one. */
-const MOVED: Record<string, string> = { "protect/exposure": "/protect/scenarios", "operate/engine": "/operate/health", "risk/options": "/protect/risk", "risk/overview": "/protect/risk",
-  "risk/stress": "/protect/scenarios", "risk/rebalance": "/invest/portfolios", "risk/agents": "/operate/agents", "risk/parity": "/operate/health" };
+const MOVED: Record<string, string> = { "protect/exposure": "/protect/risk/moves", "protect/scenarios": "/protect/risk/moves", "operate/engine": "/operate/health", "risk/options": "/protect/risk", "risk/overview": "/protect/risk",
+  "risk/stress": "/protect/risk/moves", "risk/rebalance": "/invest/portfolios", "risk/agents": "/operate/agents", "risk/parity": "/operate/health" };
 
 /** Where an address without a place leads: a menu to its first place, an old address to its new one. */
 export function redirectFor(pathname: string): string | undefined {

@@ -21,7 +21,7 @@ from typing import Any, Dict, Mapping, Optional, Sequence
 
 from loguru import logger
 
-from . import comparison, controls, market, marks, oms
+from . import comparison, controls, market, marks, oms, scores
 from .db import GATE, ORDER_SECONDS, Busy, dict_cursor, jsonb, limit_statements, lock
 from .quant import engine_version, gateway
 
@@ -154,6 +154,7 @@ def check(
         compared = comparison.last(conn, venue, now) if venue else None
         snap.value_unknown = comparison.book_unknown(valuation["unknown"], compared)
         limits = controls.load_limits(conn)
+        charge = scores.charge(conn)
     except Busy as exc:
         with conn.cursor() as cur:
             cur.execute("ROLLBACK TO SAVEPOINT gate_check")
@@ -166,6 +167,7 @@ def check(
     # The gate looks up history, volume and open interest itself: no caller can leave a risk out.
     snap.returns_history, context = market.context(
         [order, *legs], [*snap.holdings, *snap.open_orders], now, limits, fetch=not loaded)
+    context["charge"] = charge
     request = gateway.build_request(order, snap, quotes, limits, now, legs=list(legs), context=context)
     request["valuation"] = valuation["request"]
     if compared:
@@ -202,3 +204,23 @@ def replay(conn, decision_id: int) -> Dict[str, Any]:
         "recorded": row["decision"],
         "replayed": again,
     }
+
+
+# What the figures of a check are in; a check that is not here is shown with its own words only.
+UNITS = {**dict.fromkeys(("gross_exposure", "concentration", "var_budget", "drawdown_breaker", "daily_loss_breaker", "scenario", "correlation_stress",
+                          "vega_by_maturity", "option_loss"), "share"),
+         **dict.fromkeys(("order_notional", "position_notional", "dollar_delta", "vega", "dollar_gamma"), "USD"),
+         "quote_fresh": "s", "spread": "bp", "exit_days": "sessions", "order_rate": "orders"}
+
+
+def deciding(conn, client_order_id: str) -> Optional[Dict[str, Any]]:
+    """The check that decided the last time: the first that refused, or when all passed the one closest to its limit."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT decision -> 'checks' FROM risk_decisions WHERE client_order_id = %s ORDER BY id DESC LIMIT 1", (client_order_id,))
+        row = cur.fetchone()
+    checks = (row and row[0]) or []
+    near = lambda c: c["value"] / c["limit"] if c.get("value") is not None and c.get("limit") else -1.0               # noqa: E731
+    c = next((c for c in checks if not c["passed"]), None) or max(checks, key=near, default=None)
+    if c is None or (c["passed"] and near(c) < 0):
+        return None
+    return {**{k: c.get(k) for k in ("name", "passed", "value", "limit", "detail")}, "unit": UNITS.get(c["name"])}

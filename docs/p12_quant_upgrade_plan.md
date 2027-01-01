@@ -1991,6 +1991,19 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **The expected event move.** Sinclair's example is reproduced: 45% at 18 days and 35% at 46 give 26.7% between and a move of 6.4%. Cards that sell volatility over results need an expected move above the median of at least eight past ones plus costs; with an unknown date there is no such card. A verdict inside a month with results uses the volatility without the event.
 - *Left for later:* days with results are not yet taken out of the forecast's inputs (SR1); surfaces need weights by quote width.
 
+### 14.14 Step 7 as built: TFR1, TFR2, FPR1, HR3, GR5, HR8, TDR2, TDR3, TDR6, TDR8, QMR5, TFR3, TFR5, NR5, OER5, MAR3
+
+- **Loss on a bad day** (engine 0.5.0, `risk::tail`). The gate takes the largest of its methods: as before, history at today's volatility, expected shortfall, the calmer and the more uncertain correlation matrix, and the simulation. Each name is scaled by its own volatility: on real prices that passed the tests for number and grouping of breaks on all six test books (SPY 1.07% of days), while scaling the whole book failed the grouping test on five funds.
+- **Large moves** (`risk::scenario`). One function prices the whole book on the grid: 0 to 3 usual days and 10% together, 20% for one name alone, now and a day later, with four volatility moves. *Changed from the plan:* the falls of 30% and 50% are charged to one single company at a time, not to all at once. All companies halving together would forbid any portfolio, and the 10% move of everything already stands for a crash day. The usual day is the larger of the filter's and the sample's volatility.
+- **Limits:** 10% of the account for a sudden move and for correlations that fail, .5% for one point of 3-month volatility, 10% for all options going wrong. They are suggestions; the owner changes them under Protect, Limits.
+- **Volatility moves** are seeded from public index data of 2017 to 2026: a usual day is 1.35 points at three months. Short maturities move more.
+- **Corrected:** the simulated straddle loss without volatility moves is 1.12 times the delta-gamma figure, not 1.18 (closed form). The lowest correlation comes from the 500 days the gate loads, not five years.
+- **Was the figure right?** (`agent/trading/scores.py`) Written down before each session and scored after it, by the change of net worth without money put in or taken out. Six breaks in 250 days open a case; ten, or far too large ones, raise the charge by half until the case is closed.
+- **Cases** (Operate, Cases). Every alarm opens one. The alarm ends by itself; the case waits for a person and a reason.
+- **Pages.** Protect, Risk has four views: Now, Large moves, Options, Track record. Protect, Limits is a list with groups, one limit opens on the right. An order shows each step as a bar with its time and deciding figure, and can be compared with another. Operate, Agents shows who spoke, who was silent and who failed.
+- **Agents hand over in one form** (`agent/contracts.py`). Each runs in its own thread within its time. Killed in turn, by an error and by hanging, each leaves the cycle in time and none leads to a bet that would not have been made otherwise. *Found:* the graph signals kept the prices of the first cycle for as long as the agent ran, and used the formulas of every market state when the graph could not be read. Both are fixed; their forecasts before today carry little information.
+- *Left for later:* the rule "one learning agent changes at a time" needs learning agents (steps 10 and 13); versions are stored already.
+
 ## 15. Solution architecture
 
 *The same plan, seen as a solution architect sees it. The canvas in `centiwise-gateway/docs/reference/seedgraph.cypher` supplies the domains and capabilities. Its own epics and features are empty placeholders and are not used: every epic below is new and written from this plan.*

@@ -6,7 +6,7 @@ import pytest
 from psycopg2.extensions import make_dsn
 
 ADD_ONLY = ["risk_decisions", "order_events", "fills", "reconciliation_runs", "evidence_entries", "evidence_checks",
-            "evidence_store", "cash_entries", "trading_control_log", "connector_log"]
+            "evidence_store", "cash_entries", "trading_control_log", "connector_log", "risk_forecasts", "risk_results"]
 
 
 @pytest.fixture

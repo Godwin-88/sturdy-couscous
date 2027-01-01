@@ -26,7 +26,7 @@ export default function Today({ overview }: { overview: ReactNode }) {
   const n = approvals.data?.length ?? 0;
   if (n) needs.push({ text: n === 1 ? "One order waits for your decision" : `${n} orders wait for your decision`, why: approvals.data!.slice(0, 3).map(o => `${o.side} ${o.symbol}`).join(", "), to: "/invest/approvals" });
   const due = (expiry.data?.alerts.length ?? 0) + (expiry.data?.awaiting.length ?? 0) + (expiry.data?.assignments?.length ?? 0);
-  if (due) needs.push({ text: due === 1 ? "One option is at or near its expiry" : `${due} options are at or near expiry`, why: "Decide before the last trading day", to: "/protect/scenarios" });
+  if (due) needs.push({ text: due === 1 ? "One option is at or near its expiry" : `${due} options are at or near expiry`, why: "Decide before the last trading day", to: "/protect/risk/options" });
   const alarms = backups.data?.alarms ?? [];
   if (alarms.length) needs.push({ text: "The backups need attention", why: alarms[0], to: "/operate/backups", bad: true });
 
