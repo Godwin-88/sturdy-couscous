@@ -16,6 +16,8 @@ import LivePage            from "@/components/backtest/LivePage";
 import ContradictionsPanel from "@/components/ContradictionsPanel";
 import BookPage            from "@/components/book/BookPage";
 import RiskPage            from "@/components/book/RiskPage";
+import OverridesPage       from "@/components/protect/OverridesPage";
+import OthersPage          from "@/components/OthersPage";
 import CasesPage           from "@/components/CasesPage";
 import NewsPage from "@/components/NewsPage";
 import TeamPage            from "@/components/TeamPage";
@@ -175,6 +177,8 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "days":         return <DaysPage />;
     case "backtest":     return <BacktestsPage />;
     case "live":         return <LivePage />;
+    case "overrides":    return <OverridesPage />;
+    case "others":       return <OthersPage />;
     case "marketstate":  return scroll(<MarketState />);
     case "analytics":    return scroll(<div className="p-3"><AnalyticsPanel /></div>);
     case "hypotheses":   return scroll(<div className="p-3"><HypothesisBoard key={spot.rest[0] === "new" ? "new" : "board"} initialMode={spot.rest[0] === "new" ? "create" : undefined} /></div>);

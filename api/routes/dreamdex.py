@@ -58,6 +58,35 @@ def candidates():
     return {"candidates": data or [], "cached": data is not None}
 
 
+@router.get("/offers")
+def offers():
+    """Every open market with our value of both sides, what the rule would take, and why not more."""
+    data = _cached("dreamdex_offers")
+    if data:
+        return data
+    try:
+        from agent.dreamdex_agent import look
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("agent", "agent.dreamdex_agent"):
+            raise
+        from dreamdex_agent import look
+    from common import clock
+
+    return look(get_markets(), clock.now())
+
+
+@router.get("/record")
+def record():
+    """What resolved markets say about our prices, and the forecasts behind it."""
+    from common import clock
+    from common.db import reports
+
+    from agent.trading import digitals
+
+    with reports() as conn:
+        return digitals.view(conn, clock.now())
+
+
 @router.get("/positions")
 def positions():
     """Open EC positions + reconciliation drift items from the relay."""
@@ -122,12 +151,18 @@ async def order(body: dict):
     if qty < 1:
         raise HTTPException(status_code=400, detail="qty must be >= 1")
     try:
+        from agent.trading import overrides
         from agent.trading.events import symbol_for
         from agent.trading.executor import Executor, OrderIntent
     except ModuleNotFoundError:  # flat layout (agent/ on sys.path)
+        from trading import overrides
         from trading.events import symbol_for
         from trading.executor import Executor, OrderIntent
 
+    try:
+        overrides.given((body or {}).get("reason"))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     symbol = symbol_for(str(market_id), side)
     intent = OrderIntent("manual", symbol, "buy", float(qty), "event", venue="dreamdex",
                          meta={"market_id": str(market_id), "outcome": side}, thesis="bet")

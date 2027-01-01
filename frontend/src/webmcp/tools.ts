@@ -165,8 +165,9 @@ const TOOLS_PART2: WebMCPTool[] = [
         direction: { type: "string", enum: ["buy", "sell"], description: "Original direction." },
         quantity: { type: "number", description: "Original quantity." },
         venue: { type: "string", enum: ["alpaca"], description: "Original venue." },
+        reason: { type: "string", description: "Why the person places it, in their own words. Ask them; never write it for them." },
       },
-      required: ["proposal_token", "ticker", "direction", "quantity"],
+      required: ["proposal_token", "ticker", "direction", "quantity", "reason"],
       additionalProperties: false,
     },
     async function(input) {
@@ -175,6 +176,7 @@ const TOOLS_PART2: WebMCPTool[] = [
         direction: input.direction as "buy" | "sell",
         quantity: Number(input.quantity),
         proposal_token: String(input.proposal_token),
+        reason: String(input.reason ?? ""),
         venue: (input.venue as string) ?? "alpaca",
       });
       return ok(res);

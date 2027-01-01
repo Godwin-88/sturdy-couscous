@@ -102,11 +102,12 @@ export default function CryptoPanel() {
     setBusy(false);
   };
 
+  const [why, setWhy] = useState("");
   const doConfirm = async () => {
     if (!token) return;
     setBusy(true); setExecErr(null); setExecInfo(null);
     try {
-      const c = await cryptoApi.confirm({ pair, side: orderSide, qty: Number(orderQty) || 0, order_type: orderType, limit_price: orderType === "limit" ? Number(limitPrice) || null : null, proposal_token: token });
+      const c = await cryptoApi.confirm({ pair, side: orderSide, qty: Number(orderQty) || 0, order_type: orderType, limit_price: orderType === "limit" ? Number(limitPrice) || null : null, proposal_token: token, reason: why });
       setExecInfo(`Filled ${c.pair} ${c.side.toUpperCase()} ${c.qty} @ ${c.filled_avg_price ?? "—"} (${c.status}) · order ${c.order_id.slice(0, 8)}`);
       setToken(null); setPreviewInfo(null);
       setTimeout(() => loadAll(), 1500);
@@ -304,7 +305,8 @@ export default function CryptoPanel() {
                 className="flex-1 py-2 rounded bg-slate-700/60 border border-slate-600 text-xs font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50">
                 {busy && !token ? <Loader2 size={12} className="animate-spin inline mr-1" /> : null} 1️⃣ Preview
               </button>
-              <button onClick={doConfirm} disabled={!token || busy}
+              <input value={why} onChange={e => setWhy(e.target.value)} placeholder="Why do you place it?" aria-label="Reason" className="min-w-0 flex-1 rounded border border-slate-600 bg-slate-950 px-2 py-1 text-sm text-slate-100" />
+              <button onClick={doConfirm} disabled={!token || busy || why.trim().length < 3}
                 className="flex-1 py-2 rounded bg-emerald-600/30 border border-emerald-500/40 text-xs font-bold text-emerald-200 hover:bg-emerald-600/50 disabled:opacity-40 disabled:cursor-not-allowed">
                 2️⃣ Execute on Alpaca paper
               </button>

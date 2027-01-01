@@ -1,163 +1,110 @@
-"""DreamDEXAgent unit tests — KG-grounded edge, binary-Kelly sizing, U10 gate.
-
-Hermetic: stubs the relay (get_markets) and the KG belief engine
-(suggest_crypto) via monkeypatch; no network, no Docker deps, no testnet key.
-Verifies the P9 §7 financial model + tenet upgrades:
-
-  U10  multiplicity correction (BH gate kills spurious edges at high n_tested)
-  U11  net-edge after impact + minimum (a 350bp raw edge DOESN'T fire after
-       impact because net <= 0)
-  U1   oracle divergence haircut pulls belief toward 0.5
-  U21  candidates are intents only (never execute directly)
-"""
+"""Event contracts: the agent with a stand-in relay and stand-in prices, and the contract with the relay. Hermetic."""
 import asyncio
-
-import pytest
+import math
+from contextlib import nullcontext
 
 import agent.dreamdex_agent as dmod
+import pytest
 from agent.dreamdex_agent import DreamDEXAgent
+from agent.trading import digitals
+
+NOW = 1_790_000_040.0
+ID = "0x" + "ab" * 32
 
 
-def _run(coro):
-    return asyncio.run(coro)
+def relay_row(**kw):
+    """A row exactly as the relay sends it (dreamdex/src/sdkAdapter.ts, MarketRow)."""
+    return {"marketId": ID, "symbol": "BTC-0-20SEP26-1420/USDso#YES", "asset": "BTC", "strike": 66_000, "intervalSec": 300, "closesAt": "2026-09-21T14:18:00.000Z", "status": 1,
+            "up": {"bid": 0.52, "ask": 0.54, "last": 0.53}, "down": {"bid": 0.46, "ask": 0.48, "last": 0.47}, "askDepth": 12, **kw}
 
 
-def _mk_market(market_id="m1", asset="BTC", strike=66000.0, interval_sec=300.0,
-               ask_up=0.55, ask_down=0.45, ask_depth=50.0, ex_kurtosis=5.0,
-               rv_21=0.05, status=0):
-    return {
-        "marketId": market_id,
-        "symbol": f"{asset}-0-1HR-{int(strike)}USDso#YES",
-        "asset": asset,
-        "category": "crypto",
-        "strike": strike,
-        "interval_sec": interval_sec,
-        "closes_at": "2026-09-09T00:00:00Z",
-        "status": status,
-        "ask_depth": ask_depth,
-        "ex_kurtosis": ex_kurtosis,
-        "rv_21": rv_21,
-        "up": {"ask": ask_up, "bid": ask_up - 0.02},
-        "down": {"ask": ask_down, "bid": ask_down - 0.02},
-    }
+def minutes(spot=66_000.0, sigma=0.5, n=400, end=NOW):
+    """Minute prices that go up and down by the same step: their five-minute volatility is the step of one return."""
+    step = sigma * math.sqrt(300 / 31_536_000)
+    last = end // 60 * 60
+    return [(last - 60 * i, spot * math.exp(step if (i // 5) % 2 else 0)) for i in reversed(range(n))]
 
 
 @pytest.fixture(autouse=True)
-def _stub_deps(monkeypatch):
-    """Point the agent's module-level relay + KG imports at hermetic fakes."""
-    monkeypatch.setattr(dmod, "get_markets", lambda: [])
-    monkeypatch.setattr(dmod, "_net_worth", lambda: 10_000.0)
-    monkeypatch.setattr(DreamDEXAgent, "_cache", lambda self, k, v: None)
-    # No Neo4j: KG upsert is best-effort; stub so hermetic tests never connect.
-    monkeypatch.setattr("common.graph.get_db", lambda: None)
-
-    # Fake KG belief: spot below strike => p_up should be modest regardless.
-    def _fake_suggest(pair, lens="defensive", regime_override=None, **kw):
-        return {"spot": 64000.0, "rv_21": 0.05, "regime": regime_override,
-                "suggestions": []}
-    monkeypatch.setattr("agent.crypto_signal.suggest_crypto", _fake_suggest)
+def prices(monkeypatch):
+    digitals._minutes.clear()
+    monkeypatch.setattr(digitals, "_download", lambda asset: minutes())
 
 
-def test_disabled_returns_empty(monkeypatch):
+def test_a_real_relay_row_is_valued_on_the_right_clock():
+    """Regression B6 to B8: the old clock gave five minutes the variance of 1.5 years, and the relay's names were never read."""
+    r = digitals.rate(relay_row(strike=66_000 / 1.002), NOW)
+    assert r["life"] == 300 and r["depth"] == 12 and r["window"] == "BTC 2026-09-21T14:18Z"
+    sigma, t = r["sigma"], r["seconds"] / 31_536_000
+    d2 = (math.log(1.002) - sigma**2 * t / 2) / (sigma * math.sqrt(t))
+    assert r["fair"] == pytest.approx(0.5 * (1 + math.erf(d2 / math.sqrt(2))), abs=1e-10) and r["fair"] > 0.8
+    assert r["side"] == "up" and r["edge"] == pytest.approx(r["fair"] - 0.55)
+    assert r["pair"] == pytest.approx(1 - 0.55 - 0.49)
+
+
+def test_nothing_is_invented():
+    for bad in ({"synthetic": True}, {"strike": 0}, {"closesAt": None}, {"intervalSec": None}, {"asset": None}, {"closesAt": "2026-09-21T14:13:00Z"}):
+        with pytest.raises(ValueError):
+            digitals.rate(relay_row(**bad), NOW)
+    assert digitals.rate(relay_row(down={}), NOW)["pair"] is None
+
+
+def test_no_live_price_no_value(monkeypatch):
+    def refused(rows):
+        digitals._minutes.clear()
+        monkeypatch.setattr(digitals, "_download", lambda asset: rows)
+        with pytest.raises(digitals.NoPrice):
+            digitals.rate(relay_row(), NOW)
+    refused([])
+    refused(minutes(end=NOW - 300))                                             # the last price is five minutes old
+    refused(minutes(n=90))                                                      # too short for a volatility
+    refused([r for r in minutes() if r[0] != NOW // 60 * 60 - 60 * 50])         # a gap is not filled
+    refused([(t, 66_000.0) for t, _ in minutes()])                              # a price that never moves is not live
+    digitals._minutes.clear()
+    monkeypatch.setattr(digitals, "_download", lambda asset: 1 / 0)
+    with pytest.raises(digitals.NoPrice):
+        digitals.rate(relay_row(), NOW)
+
+
+@pytest.fixture
+def agent(monkeypatch):
+    kept = {}
+    monkeypatch.setattr(dmod, "ENABLED", True)
+    monkeypatch.setattr(dmod.clock, "now", lambda: NOW)
+    monkeypatch.setattr(dmod, "connect", lambda: nullcontext(None))
+    monkeypatch.setattr(dmod.marks, "net_worth", lambda conn: 100_000.0)
+    monkeypatch.setattr(digitals, "note", lambda conn, rows, now: len(list(rows)))
+    monkeypatch.setattr(digitals, "offers", lambda conn, rows, equity, now: [{**r, "contracts": 3, "stake": 1.5, "reason": "ok"} for r in rows])
+    monkeypatch.setattr(DreamDEXAgent, "_cache", lambda self, k, v: kept.__setitem__(k, v))
+    monkeypatch.setattr(dmod.dreamdex_adapter, "get_markets", lambda: [relay_row(), relay_row(marketId="0x2", synthetic=True), relay_row(marketId="0x3", status=3)])
+    monkeypatch.setattr(dmod.dreamdex_adapter, "last_problem", None)
+    a = DreamDEXAgent()
+    a.kept = kept
+    return a
+
+
+@pytest.mark.parametrize("state", ["Calm", "Nervous", "Crisis"])
+def test_every_known_state_of_the_market_is_served(agent, state):
+    got = asyncio.run(agent.run(regime=state))
+    assert [c["market_id"] for c in got] == [ID]
+    assert len(agent.kept["dreamdex_markets"]) == 3 and "made-up" in agent.kept["dreamdex_offers"]["skipped"][0]["reason"]
+
+
+def test_an_unknown_state_makes_no_bet_and_keeps_the_forecasts(agent):
+    assert asyncio.run(agent.run(regime="Unknown")) == []
+    assert agent.kept["dreamdex_offers"]["offers"][0]["contracts"] == 0
+
+
+def test_off_means_off_and_a_silent_relay_is_a_failure(agent, monkeypatch):
+    monkeypatch.setattr(dmod.dreamdex_adapter, "get_markets", lambda: [])
+    monkeypatch.setattr(dmod.dreamdex_adapter, "last_problem", "the relay did not give its markets")
+    with pytest.raises(RuntimeError):
+        asyncio.run(agent.run(regime="Calm"))
     monkeypatch.setattr(dmod, "ENABLED", False)
-    assert _run(DreamDEXAgent().run(regime="Bull Trend")) == []
-
-
-def test_edge_required_both_sides(monkeypatch):
-    """Buy the side whose estimate beats ask; never BUY YES blindly."""
-    monkeypatch.setattr(dmod, "ENABLED", True)
-    monkeypatch.setattr(dmod, "MIN_EDGE_PCT", 0.0)  # neutral threshold for the test
-    agent = DreamDEXAgent()
-
-    # Spot (64000) is BELOW strike (66000) => belief says DOWN is likely.
-    markets = [_mk_market(ask_up=0.55, ask_down=0.45)]
-    monkeypatch.setattr(dmod, "get_markets", lambda: markets)
-    cands = _run(agent.run(regime="Bull Trend"))
-    assert len(cands) == 1
-    c = cands[0]
-    # side must reflect estimate-vs-ask, not a raw score sign.
-    assert c["side"] in ("up", "down")
-    assert c["edge_pct"] > 0
-    assert c["qty_contracts"] >= 1
-    assert c["regime"] == "Bull Trend"
-
-
-def test_liquidity_floor_skips_shallow_book(monkeypatch):
-    monkeypatch.setattr(dmod, "ENABLED", True)
-    agent = DreamDEXAgent()
-    shallow = _mk_market(ask_depth=1.0)  # below MIN_ASK_DEPTH_CONTRACTS=5
-    monkeypatch.setattr(dmod, "get_markets", lambda: [shallow])
-    assert _run(agent.run(regime="Bull Trend")) == []
-
-
-def test_bh_gate_rejects_spurious(monkeypatch):
-    """U10: with MULTICORR=bh, many marginal candidates get killed."""
-    monkeypatch.setattr(dmod, "ENABLED", True)
-    monkeypatch.setattr(dmod, "MULTICORR", "bh")
-    monkeypatch.setattr(dmod, "FDR_DELTA", 0.10)
-    monkeypatch.setattr(dmod, "MIN_EDGE_PCT", 0.0)
-    monkeypatch.setattr(dmod, "MIN_ASK_DEPTH_CONTRACTS", 0)
-    agent = DreamDEXAgent()
-
-    # 20 markets with ~identical tiny-edge parameters => nearly uniform p-values.
-    markets = [_mk_market(market_id=f"m{i}", ask_up=0.52 + (i % 3) * 0.01,
-                          ask_down=0.48 - (i % 3) * 0.01) for i in range(20)]
-    monkeypatch.setattr(dmod, "get_markets", lambda: markets)
-    cands = _run(agent.run(regime="Bull Trend"))
-    # BH with uniform p-values at delta=0.10 should keep far fewer than 20.
-    assert len(cands) < 20
-
-
-def test_candidates_are_intents_not_orders():
-    """U21: candidate dicts carry estimate/ask/kelly but no live execution."""
-    from agent.dreamdex_agent import DreamDEXAgent
-    agent = DreamDEXAgent()
-    c = {
-        "market_id": "m1", "side": "up", "estimate": 0.6, "ask": 0.55,
-        "size_usd": 10, "qty_contracts": 1,
-    }
-    # No .place_order / .broadcast on the agent — only relay is via adapter.
+    assert asyncio.run(agent.run(regime="Calm")) == []
     assert not hasattr(DreamDEXAgent, "place_order")
-# ── Layer 2: KG-fallback hermeticity (U1 book_mid_fallback) ─────────────────
-def test_kg_belief_fallback_when_engine_down(monkeypatch):
-    """With the KG strategy engine raising (network down), the agent still
-    produces a candidate using book_mid_fallback — hermetic and safe."""
-    monkeypatch.setattr(dmod, "ENABLED", True)
-    monkeypatch.setattr(dmod, "MIN_EDGE_PCT", 0.0)
-    agent = DreamDEXAgent()
-
-    def _boom(pair, lens="defensive", regime_override=None, **kw):
-        raise RuntimeError("tape provider down")
-    monkeypatch.setattr("agent.crypto_signal.suggest_crypto", _boom)
-
-    markets = [_mk_market(ask_up=0.55, ask_down=0.45, ask_depth=50.0)]
-    monkeypatch.setattr(dmod, "get_markets", lambda: markets)
-
-    cands = _run(agent.run(regime="Bull Trend"))
-    assert len(cands) == 1
-    assert cands[0]["belief_source"] == "book_mid_fallback"
-    # Fallback uses strike*0.9 as spot; must still be a sane p in (0,1).
-    assert 0.0 < cands[0]["estimate"] < 1.0
 
 
-def test_divergence_haircut_pulls_toward_neutral(monkeypatch):
-    """U1: when KG belief diverges hard from the book, pull toward 0.5 so no
-    overconfident bet on a contested oracle."""
-    monkeypatch.setattr(dmod, "ENABLED", True)
-    monkeypatch.setattr(dmod, "MIN_EDGE_PCT", 0.0)
-    monkeypatch.setattr(dmod, "TAPE_DIVERGENCE_BPS", 0.0025)  # 25bp band
-    agent = DreamDEXAgent()
-
-    # KG says spot 64000 but book prices UP at 0.90 (market believes the
-    # window resolves way up) — divergence is huge, so we must haircut.
-    markets = [_mk_market(strike=70000.0, ask_up=0.90, ask_down=0.10, ask_depth=50.0)]
-    monkeypatch.setattr(dmod, "get_markets", lambda: markets)
-
-    c = _run(agent.run(regime="Bull Trend"))
-    # Either it's haircut (edge killed / estimate pulled) — assert no wild bet.
-    if c:
-        assert c[0]["divergence"] > 0.01
-        assert 0.2 < c[0]["estimate"] < 0.8
 # ── Layer 3: adapter↔relay contract test (mock relay, no network) ───────────
 class _FakeResp:
     def __init__(self, payload, status=200):

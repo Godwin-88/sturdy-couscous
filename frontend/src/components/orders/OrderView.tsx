@@ -45,7 +45,7 @@ export function OrderView({ id, path, changed }: { id: string; path: string; cha
   return (
     <div className="space-y-6 text-sm">
       <p className={`-mt-2 ${stateOf(o.state).cls}`}>{stateOf(o.state).label}{o.reason && <span className="text-slate-300">: {o.reason}</span>}</p>
-      {o.state === "pending_approval" && <Decide id={id} done={() => { refresh(); changed(); }} />}
+      {o.state === "pending_approval" && o.sealed ? <Estimate id={id} done={() => { refresh(); changed(); }} /> : o.state === "pending_approval" && <Decide id={id} done={() => { refresh(); changed(); }} />}
       <Facts rows={[
         ["Asked by", by(o.agent_name)], ["Price wanted", o.limit_price ? `${o.side === "buy" ? "At most" : "At least"} ${num(o.limit_price)}` : "Market price"],
         ["Filled", o.filled_qty ? `${num(o.filled_qty)} at ${num(o.avg_fill_price ?? 0)}` : "Nothing yet"], ...(value ? [["Value", usd(value, 2)] as [string, ReactNode]] : []), ...(o.filled_qty ? [["Fees", usd(o.fees, 2)] as [string, ReactNode]] : []),
@@ -80,14 +80,30 @@ function Compare({ id, other, choose }: { id: string; other: string | null; choo
   );
 }
 
+/** The person's own chance first: whoever has seen a number stays near it. */
+function Estimate({ id, done }: { id: string; done: () => void }) {
+  const [text, setText] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
+  const n = Number(text), good = text.trim() !== "" && n >= 0 && n <= 100;
+  const save = async (e: React.FormEvent) => { e.preventDefault(); if (!good) return; setBusy(true); setError(undefined); try { await tradingApi.estimate(id, n / 100); done(); } catch (x) { setError((x as Error).message); } finally { setBusy(false); } };
+  return (
+    <form onSubmit={save} className="space-y-3 rounded-lg border border-amber-500/40 p-3">
+      <p className="text-slate-100">First your own view: how likely is it that this trade makes money after costs?</p>
+      <div className="flex flex-wrap items-center gap-2"><label className="flex items-center gap-2"><span className="text-slate-300"><Term>Your estimate</Term></span><input autoFocus className={`${field} w-20 text-right`} inputMode="decimal" value={text} onChange={e => setText(e.target.value)} />%</label>
+        <button className={primary} disabled={busy || !good}>{busy ? "Saving…" : "Save and show the platform's view"}</button><AdminKeyBox /></div>
+      <p className="text-xs text-slate-400">The platform's chance, its reasons and the checks stay closed until then. Your number is kept and compared with what happens.</p>
+      {error && <p role="alert" className="text-red-400">{error}</p>}
+    </form>
+  );
+}
+
 function Decide({ id, done }: { id: string; done: () => void }) {
   const [note, setNote] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const act = async (f: typeof tradingApi.approve) => { setBusy(true); setError(undefined); try { await f(id, note || undefined); done(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   return (
     <div className="space-y-3 rounded-lg border border-amber-500/40 p-3">
       <div className="flex"><AdminKeyBox /></div>
-      <label className="block"><span className="mb-1 block text-slate-300">Note, if you like</span><input className={`${field} w-full`} value={note} onChange={e => setNote(e.target.value)} /></label>
-      <div className="flex gap-2"><button className={primary} disabled={busy} onClick={() => void act(tradingApi.approve)}>Approve</button><button className={button} disabled={busy} onClick={() => void act(tradingApi.decline)}>Decline</button></div>
+      <label className="block"><span className="mb-1 block text-slate-300">Note <span className="text-xs text-slate-400">Needed to decline: its result is counted as your decision.</span></span><input className={`${field} w-full`} value={note} onChange={e => setNote(e.target.value)} /></label>
+      <div className="flex gap-2"><button className={primary} disabled={busy} onClick={() => void act(tradingApi.approve)}>Approve</button><button className={button} disabled={busy || note.trim().length < 3} onClick={() => void act(tradingApi.decline)}>Decline</button></div>
       <p className="text-xs text-slate-400">Approving runs the risk check once more with today's prices.</p>
       {error && <p role="alert" className="text-red-400">{error}</p>}
     </div>

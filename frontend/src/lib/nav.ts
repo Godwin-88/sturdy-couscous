@@ -73,6 +73,8 @@ export const SECTIONS: Section[] = [
   {
     id: "backtest", label: "Backtests", entityNoun: "Test",
   },
+  { id: "overrides", label: "Overrides", entityNoun: "Decision" },
+  { id: "others", label: "Others" },
   { id: "marketstate", label: "Market state", subviews: [{ id: "history", label: "History" }, { id: "model", label: "Model" }] },
   { id: "analytics", label: "Analytics" },
   { id: "hypotheses", label: "Hypotheses", entityNoun: "Hypothesis" },
@@ -93,10 +95,9 @@ export const SECTIONS: Section[] = [
   {
     id: "dreamdex", label: "DreamDEX",
     subviews: [
-      { id: "markets", label: "Markets" },
-      { id: "candidates", label: "Candidates" },
-      { id: "positions", label: "Positions" },
-      { id: "fills", label: "Fills" },
+      { id: "markets", label: "Open now" },
+      { id: "record", label: "Track record" },
+      { id: "fills", label: "At the exchange" },
     ],
   },
   {
@@ -185,7 +186,7 @@ export const PLACES: Place[] = [
   { menu: "protect", path: "protect/limits", label: "Limits", section: "controls", sub: "limits" },
   { menu: "protect", path: "protect/checks", label: "Order checks", section: "controls", sub: "orders" },
   { menu: "protect", path: "protect/switch", label: "Trading switch", section: "controls", sub: "overview" },
-  planned("protect", "overrides", "Overrides", { step: "13", answers: "When you overrule the platform, was that better or worse than leaving it alone?" }),
+  { menu: "protect", path: "protect/overrides", label: "Overrides", section: "overrides" },
 
   { menu: "research", path: "research/signals", label: "Signals", section: "controls", sub: "strategies" },
   { menu: "research", path: "research/backtests", label: "Backtests", section: "backtest" },
@@ -212,6 +213,7 @@ export const PLACES: Place[] = [
   { menu: "settings", path: "settings/agents", label: "Agent rights", section: "controls", sub: "agents" },
   { menu: "settings", path: "settings/preferences", label: "Preferences", section: "controls", sub: "settings" },
   { menu: "settings", path: "settings/account", label: "Account", section: "settings", sub: "account" },
+  { menu: "settings", path: "settings/others", label: "Others", section: "others" },
 ];
 
 /** Names of sections still used by components and saved links. */

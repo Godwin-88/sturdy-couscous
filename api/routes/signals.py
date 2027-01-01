@@ -133,6 +133,7 @@ class PlaceOrderRequest(BaseModel):
     limit_price: float | None = None
     venue: str = "alpaca"
     thesis: Literal["bet", "exit", "hedge", "arbitrage"] = "bet"         # what kind of trade this is; its claim is tested
+    reason: str | None = None  # why this person orders it: needed to send, kept with the order
     signal_id: str | None = None  # optional link back to a suggested signal
 
     # ── Two-phase commit (WebMCP agent surface) ─────────────────────────────
@@ -289,6 +290,12 @@ def place_order(req: PlaceOrderRequest):
             "created_at": now.isoformat(),
         }
 
+    if venue == "alpaca":
+        from agent.trading import overrides
+        try:
+            overrides.given(req.reason)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     if req.proposal_token:
         raw = _r.get(_proposal_key(req.proposal_token))
         if not raw:

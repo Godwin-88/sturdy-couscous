@@ -18,6 +18,15 @@ pytestmark = pytest.mark.usefixtures("compared")
 MID = "0x" + "ab" * 32
 
 
+@pytest.fixture(autouse=True)
+def window(monkeypatch):
+    """The contract has most of its hour left and its strike is not near (`test_digitals.py` tests how that is found)."""
+    import agent.trading.digitals as theirs
+    from trading import digitals as ours
+    for m in {ours, theirs}:
+        monkeypatch.setattr(m, "windows", lambda symbols, now, fetch=True: {s: {"window": "BTC-1H", "left": 0.9, "deviations": 2.0} for s in symbols})
+
+
 def run(coro):
     return asyncio.run(coro)
 
@@ -123,15 +132,18 @@ def test_dreamdex_api_route_cannot_bypass_the_gate(db, monkeypatch):
 
     relay = FakeRelay()
     monkeypatch.setattr(route_events, "_adapter", lambda: relay)
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException, match="write down why"):          # an own bet needs its reason (SR11)
+        run(dd.order({"marketId": MID, "side": "up", "qty": 5}))
     controls.set_kill_switch(db, True, "halt", "ops")
     db.commit()
-    resp = run(dd.order({"marketId": MID, "side": "up", "qty": 5}))
+    resp = run(dd.order({"marketId": MID, "side": "up", "qty": 5, "reason": "a test"}))
     assert resp.status_code == 422 and relay.calls == []
     controls.set_kill_switch(db, False, None, "ops")
     db.commit()
     real = route_events.event_quotes
     monkeypatch.setattr(route_events, "event_quotes", lambda need, markets=None, now=None: real(need, relay.get_markets()))
-    resp = run(dd.order({"marketId": MID, "side": "up", "qty": 5}))
+    resp = run(dd.order({"marketId": MID, "side": "up", "qty": 5, "reason": "a test"}))
     assert resp.status_code == 200 and relay.calls == [(MID, "up", 5)]
 
 

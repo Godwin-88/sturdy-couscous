@@ -136,7 +136,7 @@ function Overview({ onOpen }: { onOpen: (sub: Sub) => void }) {
     if (!ks) return;
     setBusy(true); setErr(null);
     try {
-      await tradingApi.setKillSwitch(!ks.on, ks.on ? undefined : reason);
+      await tradingApi.setKillSwitch(!ks.on, reason);
       setReason("");
       ctl.reload();
     } catch (e) { setErr(String((e as Error).message)); } finally { setBusy(false); }
@@ -160,12 +160,12 @@ function Overview({ onOpen }: { onOpen: (sub: Sub) => void }) {
               {ks.on ? "TRADING HALTED" : "Trading enabled"}
             </div>
             {ks.on && <div className="text-xs text-slate-400 font-mono">{ks.reason} — {ks.changed_by}, {fmtTime(ks.changed_at)}</div>}
-            {!ks.on && (
-              <input value={reason} onChange={e => setReason(e.target.value)} placeholder="reason (required to halt)"
+            {(
+              <input value={reason} onChange={e => setReason(e.target.value)} placeholder={ks.on ? "Why is it safe to trade again?" : "reason (required to halt)"}
                 aria-label="Halt reason"
                 className="w-full px-2 py-1.5 rounded bg-slate-800 border border-slate-700 text-xs text-slate-200 font-mono" />
             )}
-            <button onClick={toggle} disabled={busy || (!ks.on && !reason.trim())}
+            <button onClick={toggle} disabled={busy || reason.trim().length < (ks.on ? 3 : 1)}
               className={clsx("px-3 py-1.5 rounded-lg text-xs font-mono border disabled:opacity-40",
                 ks.on ? "border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10" : "border-red-500/40 text-red-300 hover:bg-red-500/10")}>
               {ks.on ? "Resume trading" : "Halt all trading"}
@@ -244,7 +244,7 @@ function Settings() {
         <tbody className="divide-y divide-slate-800">
           {data.map(s => (
             <tr key={s.name} className="text-slate-300 align-top">
-              <td className="py-1.5">{s.title}{!s.in_use && <div className="text-[10px] text-slate-500">stored, not used until step {s.from_step}</div>}</td>
+              <td className="py-1.5">{s.title}{!s.in_use && <div className="text-[10px] text-slate-500">stored, not used until {s.from_step > 14 ? "a signal of the 200 stocks is proven" : `step ${s.from_step}`}</div>}</td>
               <td>
                 {edit?.name !== s.name ? show(s.value) : typeof s.default === "boolean" ? (
                   <select aria-label={s.title} value={edit.value} onChange={e => setEdit({ name: s.name, value: e.target.value })}
@@ -312,13 +312,14 @@ function AgentDetail({ name, onDone }: { name: string; onDone: () => void }) {
   const current: AgentAutonomy | undefined = data?.autonomy.find(a => a.agent_name === name);
   const [level, setLevel] = useState<number | null>(null);
   const [cap, setCap] = useState("");
+  const [why, setWhy] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const lv = level ?? current?.autonomy_level ?? 0;
 
   const save = async () => {
     setErr(null);
     try {
-      await tradingApi.setAutonomy(name, lv, lv === 2 ? Number(cap || current?.max_auto_notional || 0) || null : null);
+      await tradingApi.setAutonomy(name, lv, lv === 2 ? Number(cap || current?.max_auto_notional || 0) || null : null, why);
       onDone();
     } catch (e) { setErr(String((e as Error).message)); }
   };
@@ -342,7 +343,9 @@ function AgentDetail({ name, onDone }: { name: string; onDone: () => void }) {
             aria-label="Max auto notional"
             className="w-40 px-2 py-1.5 rounded bg-slate-800 border border-slate-700 text-xs text-slate-200 font-mono" />
         )}
-        <button onClick={save} className="px-3 py-1.5 rounded-lg text-xs font-mono border border-brand-500/40 text-brand-300 hover:bg-brand-500/10">Save</button>
+        <input value={why} onChange={e => setWhy(e.target.value)} placeholder="Why do you change it?" aria-label="Reason"
+          className="min-w-[14rem] flex-1 px-2 py-1.5 rounded bg-slate-800 border border-slate-700 text-xs text-slate-200" />
+        <button onClick={save} disabled={why.trim().length < 3} className="px-3 py-1.5 rounded-lg text-xs font-mono border border-brand-500/40 text-brand-300 hover:bg-brand-500/10 disabled:opacity-40">Save</button>
       </div>
       <ErrorLine error={err} />
     </Card>

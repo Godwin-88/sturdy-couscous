@@ -39,6 +39,8 @@ export interface MarketRow {
   up: BookLevel;
   down: BookLevel;
   askDepth: number;     // liquidity floor for U11
+  /** Invented for a run without the network: nobody may bet on it or score it. */
+  synthetic?: boolean;
 }
 
 export interface BroadcastInput {
@@ -273,6 +275,7 @@ function stubMarkets(): MarketRow[] {
       up: { bid: 0.52, ask: 0.54, last: 0.53 },
       down: { bid: 0.46, ask: 0.48, last: 0.47 },
       askDepth: 12,
+      synthetic: true,
     },
   ];
 }

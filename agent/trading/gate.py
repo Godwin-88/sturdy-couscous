@@ -209,7 +209,7 @@ def replay(conn, decision_id: int) -> Dict[str, Any]:
 
 # What the figures of a check are in; a check that is not here is shown with its own words only.
 UNITS = {**dict.fromkeys(("gross_exposure", "concentration", "var_budget", "drawdown_breaker", "daily_loss_breaker", "scenario", "correlation_stress",
-                          "vega_by_maturity", "option_loss"), "share"),
+                          "vega_by_maturity", "option_loss", "event_stake", "event_window_stake"), "share"),
          **dict.fromkeys(("order_notional", "position_notional", "dollar_delta", "vega", "dollar_gamma"), "USD"),
          "quote_fresh": "s", "spread": "bp", "exit_days": "sessions", "order_rate": "orders"}
 

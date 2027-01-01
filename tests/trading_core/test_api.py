@@ -53,8 +53,9 @@ def test_autonomy_and_approval_flow(client, db):
     from trading.executor import Executor, OrderIntent
     from trading.quant import gateway
 
-    assert client.put("/trading/agents/momentum", json={"level": 2}, headers=ADMIN).status_code == 400
-    assert client.put("/trading/agents/momentum", json={"level": 1}, headers=ADMIN).json()["level"] == 1
+    assert client.put("/trading/agents/momentum", json={"level": 2, "reason": "a test"}, headers=ADMIN).status_code == 400
+    assert client.put("/trading/agents/momentum", json={"level": 1}, headers=ADMIN).status_code == 422      # no reason
+    assert client.put("/trading/agents/momentum", json={"level": 1, "reason": "a test"}, headers=ADMIN).json()["level"] == 1
 
     async def quotes(need):
         return {s: gateway.Quote(199.95, 200.05, ts=1_795_014_000.0) for s in need}
@@ -65,9 +66,10 @@ def test_autonomy_and_approval_flow(client, db):
     pend = client.get("/trading/approvals").json()
     assert [p["client_order_id"] for p in pend] == ["c:AAPL:0"]
     assert client.post("/trading/approvals/c:AAPL:0/decline", json={"note": "no"}).status_code == 401
-    d = client.post("/trading/approvals/c:AAPL:0/decline", json={"note": "no"}, headers=ADMIN)
+    d = client.post("/trading/approvals/c:AAPL:0/decline", json={"note": "too dear"}, headers=ADMIN)
     assert d.status_code == 200 and d.json()["state"] == "declined"
-    assert client.post("/trading/approvals/c:AAPL:0/decline", json={}, headers=ADMIN).status_code == 409
+    assert client.post("/trading/approvals/c:AAPL:0/decline", json={}, headers=ADMIN).status_code == 400            # no reason
+    assert client.post("/trading/approvals/c:AAPL:0/decline", json={"note": "again"}, headers=ADMIN).status_code == 409
     h = client.get("/trading/orders/c:AAPL:0").json()
     assert [e["to_state"] for e in h["events"]] == ["proposed", "pending_approval", "declined"]
     dec_id = h["risk_decisions"][0]["id"]

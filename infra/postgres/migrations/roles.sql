@@ -74,7 +74,7 @@ BEGIN
     FOREACH t IN ARRAY ARRAY['risk_decisions', 'order_events', 'fills', 'reconciliation_runs', 'evidence_entries', 'evidence_checks',
                              'evidence_store', 'cash_entries', 'trading_control_log', 'connector_log', 'system_events', 'system_event_days', 'yield_curve', 'news_items',
                              'regime_models', 'regime_states', 'iv_surface', 'risk_forecasts', 'risk_results', 'trial_log', 'locked_looks', 'loss_plans', 'decision_steps', 'decision_results',
-                             'relative_scores', 'universe_reviews', 'signal_studies', 'model_cards', 'factor_fits', 'agent_runs', 'agent_tests', 'book_days', 'day_states', 'day_results', 'day_notes', 'trade_journal', 'journal_results', 'edge_checks', 'premium_results']
+                             'relative_scores', 'universe_reviews', 'signal_studies', 'model_cards', 'factor_fits', 'agent_runs', 'agent_tests', 'book_days', 'day_states', 'day_results', 'day_notes', 'trade_journal', 'journal_results', 'edge_checks', 'premium_results', 'event_forecasts', 'event_results', 'overrides', 'order_estimates', 'consents', 'obligations', 'clearances']
     LOOP
         IF to_regclass('public.' || t) IS NOT NULL THEN
             EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON public.%I FROM ga_app', t);
@@ -108,7 +108,7 @@ DECLARE t TEXT;
 BEGIN
     FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public'
     LOOP
-        IF t ~ '(user|credential|connector|secret|password|token|api_key)' THEN
+        IF t ~ '(user|consent|credential|connector|secret|password|token|api_key)' THEN
             EXECUTE format('REVOKE ALL ON public.%I FROM ga_read', t);
         ELSE
             EXECUTE format('GRANT SELECT ON public.%I TO ga_read', t);
@@ -125,7 +125,7 @@ BEGIN
     EXECUTE 'GRANT ga_test TO ga_app WITH INHERIT FALSE, SET TRUE';
     FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public'
     LOOP
-        IF t ~ '(user|credential|connector|secret|password|token|api_key)' THEN
+        IF t ~ '(user|consent|credential|connector|secret|password|token|api_key)' THEN
             EXECUTE format('REVOKE ALL ON public.%I FROM ga_test', t);
         ELSE
             EXECUTE format('GRANT SELECT ON public.%I TO ga_test', t);

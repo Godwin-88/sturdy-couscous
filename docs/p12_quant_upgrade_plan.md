@@ -1,6 +1,6 @@
 # P12: Quantitative Upgrade Plan
 
-**Status:** all 24 books done (2026-12-31). Steps 1 to 11 of [section 14](#14-order-of-work) are built, tested and on `main`; each has its "as built" section from [14.6](#146-steps-1-to-4-as-built) to [14.20](#1420-step-11-as-built-br9-sr3-hr9-tdr1-sr9-sr6-gr7-hr10-gr8-tfr7). Next: step 12 (event contracts), 13 (guards on ourselves), 14 (learning agents).
+**Status:** all 24 books done (2026-12-31). Steps 1 to 13 of [section 14](#14-order-of-work) are built, tested and on `main`; each has its "as built" section from [14.6](#146-steps-1-to-4-as-built) to [14.22](#1422-step-13-as-built-sr11-qmr6-nr8-nr9). Next: step 14 (learning agents).
 **Architecture:** 12 domains, 43 epics, 92 features, 144 user stories and 291 acceptance criteria in [section 15](#15-solution-architecture).
 **Reading source:** `Strategic reading timetable.xlsx` (12 weeks from 2026-12-28).
 **Code:** GraphAlpha (`agent/`, `api/`, `backtest/`) and the Rust `quant_engine` (psychic-invention, `src/`).
@@ -2081,6 +2081,35 @@ Engine 0.9.0 (`risk/hedge_band.rs`, `risk/attribution.rs`, `vol/tail.rs`, `quant
 - **Puts of a company that may fail** (GR8) and **far puts without a quote** (TFR7, `far.py`): a put is compared with what failure alone would pay, once you enter the credit spread; without it the page says "not checked". A far put gets a careful price from the tail of the quoted ones. Both are to look at only: no order, limit or mark reads them.
 - **Different from the plan:** the days got their own page under Results, because the performance page shows curves and this one shows causes. No source of credit spreads for single companies is connected, so it is typed in.
 - **Not proven yet:** every record here starts empty. The first day splits on the second session after the start, the first journal result after a week, the first volatility result after a month.
+
+### 14.21 Step 12 as built: BR4, GR4, TDR9
+
+Engine 0.10.0 (`src/digital.rs`, `quant_engine.digital`); migration 031; `agent/trading/digitals.py`.
+
+- **Priced as digitals** (BR4, GR4): D = e^(−rT)·[N(d₂) − √T·N′(d₂)·∂σ/∂k], on seconds to the end of a market that never closes. Exercise 3.17 gives 0.532, 20 basis points from the strike with five minutes left gives 0.90 where the old code said 0.50, and the skew moves 0.450 to 0.569. It equals the limit of a call spread on the same smile, and up plus down make one discounted dollar.
+- **Nothing is invented:** the price and its volatility come from the last six hours of minutes at Kraken. A gap, a price older than two minutes, a missing strike or the relay's made-up market give no value and the reason. Five-minute returns on all five grids are averaged, so the jumping between bid and ask does not count as movement.
+- **A real test instead of the logistic score:** every open market is written down once, before its end, and scored with the price at its end. If the prices paid were fair, the number of wins has a known distribution; the rule is allowed only when its wins have at most a 5% chance under it. Contracts of one window count once. Twenty wins at 97 cents prove nothing, and the test says so.
+- **The error of our prices is charged:** the edge must be larger than the 5th to 95th percentile range of our mean error on resolved markets, in the same range of chances, widened to contain zero. This stands in for the skew that such short windows do not have.
+- **Many and small** (TDR9), in the gate for everyone (rules 6): at most 0.25% of the account in one contract and 1% in all that end together; no new one in the last fifth of its life while the strike is within one standard deviation; a contract whose window is not known takes no new risk. Under 20 separate windows in 30 days the source is off. Old decisions replay by their old rules.
+- **Why small:** at a 45% chance and even money, 30 bets are not behind in 35.5% of cases and 300 in 4.6%. Many small bets help only a positive edge.
+- **Up and down for less than a dollar** is shown as riskless profit. It is not sent by itself: both orders must fill, and the relay cannot send them as one.
+- **The page** (Invest, Event contracts) is new: what is open and what it is worth to us, the record with its calibration, and what happened at the exchange.
+- **Different from the plan:** the market state no longer chooses categories of contracts, because a five-minute price does not depend on it; an unknown state still makes no bet.
+- **Limits of this:** the venue states no fee, so 1 cent for each contract stands for it (`COST_EVENT_FEE`). Our scores use Kraken's price, and the venue settles with its own. The relay runs without its network here, so the record is empty and the rule stays off.
+
+### 14.22 Step 13 as built: SR11, QMR6, NR8, NR9
+
+Migration 032; `agent/trading/overrides.py`, `common/others.py`; Protect, Overrides and Settings, Others. Engine 0.10.0.
+
+- **Your estimate first** (SR11): an order of an agent that waits for you shows what it is, not what the platform thinks of it. You write down your own chance that it pays; only then its reasons, its forecast and the checks open. The server holds them back, not only the page, and the number cannot be changed once the other is known. Both forecasts are scored on the same bets (Brier).
+- **A reason with every decision of your own:** each trade you place, each bet you decline, each change of an agent's rights, each limit and setting, and switching trading on again. Without it the order is not sent. Stopping all trading stays as quick as before.
+- **Scored against leaving it alone:** an own trade by what it brought, an own sale against keeping what was sold over the same sessions, a declined bet by the other way round of what it would have brought. Each month and in total, with its standard error and plain words on whether it is more than luck. A change of limits or rights has no result of its own and is listed without one.
+- **Runs:** the chance that luck alone gives a run this long is exact (engine `alpha.run_chance`): 8 wins in a row in 100 bets at 55% come in 31% of records. The chance of a win is (wins + 1)/(results + 2), so that only wins do not count as certain.
+- **No limit is raised on a bad day:** if the book lost more than 2% within the last 24 hours, anything that allows more risk is refused, also removing a stricter value, and so are the owner's settings. Money put in or taken out is no loss, and a value with a missing price is not used. A limit whose direction is not known counts as raised when it changes; a test names every limit of the engine.
+- **Evenly spread points** (QMR6): `monte_carlo.even_point` and `price_even`, a Sobol sequence with Owen's scrambling. On Hull's call with 4,096 points the error is more than 40 times smaller than with random draws in our test over 64 seeds. No pricer needs it today; formulas stay first.
+- **Before others use it** (NR8, NR9): duties for each country and service with a person and a date, legal clearances with who signed and until when, and consent of each person for each purpose. The database itself refuses a second account without a clearance in force and all duties done, whoever asks. All are empty: what the law asks is for a lawyer to say.
+- **Not built: other markets** (AR4). It needs a second broker, which is the owner's choice. Until then, funds listed in the US in dollars.
+- **Limits of this:** sales by hedges and expiries are not overrides. A reason can be a poor one; nobody checks it but you. Decisions come in groups, so the true error of the average is larger than the one shown.
 
 ## 15. Solution architecture
 

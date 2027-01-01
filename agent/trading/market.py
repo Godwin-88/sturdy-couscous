@@ -29,7 +29,7 @@ from . import prices, register
 from ._compat import agent_module
 from .quant import gateway
 
-RULES = 5  # version of the gate's rules, stored in every request
+RULES = 6  # version of the gate's rules, stored in every request
 WINDOW = 500
 MAX_STALE = 3
 VOLUME_DAYS = 20
@@ -266,6 +266,9 @@ def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gatew
         returns.pop(u, None)        # with a history the engine would not look at the reason
         ctx["proxies"].pop(u, None)
         ctx["no_history"][u] = why
+    if ev := [i.symbol for i in [*ordered, *(h.instrument for h in holdings)] if i.asset_class == "event"]:
+        from . import digitals
+        ctx["events"] = digitals.windows(ev, now, fetch)
     for i in ordered:
         if i.option:
             ctx["sessions_to_expiry"][i.symbol] = sessions_until(i.option.expiry, now)
