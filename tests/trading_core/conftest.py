@@ -98,7 +98,7 @@ TABLES = [
     "trading_control_log", "evidence_store", "evidence_entries", "evidence_checks", "risk_config", "owner_settings", "agent_config", "positions", "portfolio_state",
     "position_marks", "cash_entries", "pending_fills", "backup_runs",
     "connector_settings", "connector_choices", "connector_log", "users", "news_items", "news_feeds", "graph_edges", "graph_edge_runs",
-    "regime_models", "regime_states", "iv_surface",
+    "regime_models", "regime_states", "iv_surface", "calendar_events", "calendar_loads",
 ]
 
 

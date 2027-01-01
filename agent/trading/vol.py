@@ -18,7 +18,7 @@ from loguru import logger
 
 from common.db import connect
 
-from . import market, prices
+from . import agenda, market, prices
 from . import pricing_context as pc
 from ._compat import agent_module
 from .quant import vol as engine
@@ -115,7 +115,7 @@ def fit(underlying: str, chains_: Sequence[Mapping[str, Any]], now: float) -> Di
     """{spot, surface, index30, levels, quotes} from chains of tested quotes."""
     from .quant import implied_forward
 
-    points, strip, spot, used = [], [], None, 0
+    points, strip, ends, spot, used = [], [], [], None, 0
     for c in chains_:
         rows = [r for r in c["rows"] if r.get("bid") is not None and r.get("ask") is not None]
         good = [r for r in rows if not r.get("problem") and r.get("implied_volatility") and r.get("pricing")]
@@ -130,6 +130,7 @@ def fit(underlying: str, chains_: Sequence[Mapping[str, Any]], now: float) -> Di
             continue
         out = [(k, r["implied_volatility"]) for k, r in calls.items() if k >= fwd] + [(k, r["implied_volatility"]) for k, r in puts.items() if k < fwd]
         used += len(out)
+        ends.append({"expiry": c["expiry"], "tau": tau})
         points.append({"tau": tau, "forward": fwd, "points": sorted(out)})
         every = {k: side(k, rows) for k in ("call", "put")}
         two = lambda r: (float(r["bid"] or 0), float(r["ask"] or 0)) if r else (0.0, 0.0)      # noqa: E731
@@ -147,7 +148,7 @@ def fit(underlying: str, chains_: Sequence[Mapping[str, Any]], now: float) -> Di
         logger.info(f"{underlying}: no implied-variance index ({exc})")
         index30 = None
     at = engine.at(surface, [(0.0, h / YEAR) for h in HORIZONS])
-    return {"spot": spot, "surface": surface, "index30": index30, "quotes": used, "levels": {str(h): {"implied": v} for h, v in zip(HORIZONS, at)}}
+    return {"spot": spot, "surface": surface, "index30": index30, "quotes": used, "expiries": ends, "levels": {str(h): {"implied": v} for h, v in zip(HORIZONS, at)}}
 
 
 def _kind(r: Mapping[str, Any]) -> str:
@@ -266,7 +267,18 @@ def premium(underlying: str, now: Optional[float] = None, live: bool = True) -> 
         except NoVolatility as exc:
             row.update(forecast=None, band50=None, band90=None, method=None, why=str(exc))
         rows.append(row)
-    verdict = _verdict(underlying, now, next(x for x in rows if x["sessions"] == 21))
+    month = next(x for x in rows if x["sessions"] == 21)
+    event, unknown = None, None
+    try:
+        event = agenda.move(underlying, fitted, agent_module("agency.sessions").add(pc.today(now), 21), now)
+    except agenda.Unknown as exc:
+        unknown = str(exc)
+    if unknown:
+        verdict = {"says": None, "why": unknown}
+    elif event and not event["between"]:
+        verdict = {"says": None, "why": "results fall inside the month, and the move they are expected to make could not be taken out"}
+    else:       # with results ahead: the volatility of the days between the two expiries, without the event (SR5)
+        verdict = _verdict(underlying, now, {**month, "implied": event["between"]} if event else month)
     # A name is only dear if it is dearer than the market. The market's own line comes from the published VIX or stored days.
     beside = None
     if underlying != market.MARKET:
@@ -275,7 +287,7 @@ def premium(underlying: str, now: Optional[float] = None, live: bool = True) -> 
         except NoVolatility:
             pass
     return {"ticker": underlying, "day": f.index[-1].isoformat(), "rows": rows, "index30": fitted["index30"] if fitted else None,
-            "no_implied": why, "verdict": verdict, "market": beside}
+            "no_implied": why, "verdict": verdict, "market": beside, "event": event}
 
 
 def _verdict(underlying: str, now: float, row: Mapping[str, Any]) -> Dict[str, Any]:

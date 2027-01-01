@@ -52,6 +52,7 @@ def world(monkeypatch):
         return {s: frames[s][[d <= cut for d in frames[s].index]] for s in symbols if s in frames}
     monkeypatch.setattr(vol.prices, "load", load)
     monkeypatch.setattr(regimes, "FIRST_YEAR", 2025)
+    monkeypatch.setattr(vol.agenda, "move", lambda *a, **k: None)      # the calendar has its own tests
     vol.forget()
     yield frames, asked
     vol.forget()
@@ -235,3 +236,16 @@ def test_the_rank_needs_sixty_days(world, db):
     assert vol.iv_rank("XLF", NOW) is None
     _store(db, "XLE", [*np.linspace(0.1, 0.2, 80), 0.16])
     assert vol.iv_rank("XLE", NOW) == pytest.approx(48 / 80)
+
+
+def test_no_verdict_when_the_calendar_is_unknown_or_results_are_ahead(world, db, monkeypatch):
+    monkeypatch.setattr(vol, "surface", lambda u, now: {"levels": {str(h): {"implied": 9.0} for h in vol.HORIZONS}, "index30": None})
+    _store(db, "XLE", np.linspace(0.15, 0.25, 250))
+
+    def unknown(*a, **k): raise vol.agenda.Unknown("nobody knows")
+    monkeypatch.setattr(vol.agenda, "move", unknown)
+    assert vol.premium("XLE", NOW)["verdict"] == {"says": None, "why": "nobody knows"}
+    monkeypatch.setattr(vol.agenda, "move", lambda *a, **k: {"between": None})
+    assert vol.premium("XLE", NOW)["verdict"]["says"] is None
+    monkeypatch.setattr(vol.agenda, "move", lambda *a, **k: {"between": 1e-3})       # without the event the rest is cheap
+    assert vol.premium("XLE", NOW)["verdict"]["says"] == "cheap"

@@ -33,15 +33,17 @@ except ImportError:  # pragma: no cover
     from option_utils import build_contract_symbol, parse_contract_symbol  # type: ignore
 
 try:
-    from agent.trading import marks, option_view as view, vol
+    from agent.trading import agenda, marks, option_view as view, vol
 except ModuleNotFoundError as e:
     if e.name not in ("agent", "agent.trading"):
         raise
-    from trading import marks, option_view as view, vol  # type: ignore
+    from trading import agenda, marks, option_view as view, vol  # type: ignore
 
 from common.db import connect
 from common.graph import get_db
 
+SELLS_VOLATILITY = {"short_straddle", "short_strangle", "iron_condor", "covered_call", "cash_secured_put", "put_credit_spread",
+                    "call_credit_spread", "short_butterfly"}
 REGIME_CACHE_TTL = float(os.getenv("OPTION_REGIME_CACHE_TTL", "300"))
 _regime_cache: dict = {"at": 0.0, "regime": "Unknown", "confidence": 0.0}
 
@@ -418,12 +420,9 @@ def _score(method: str, row: dict | None, regime_weight: float, iv_rank: float |
     if iv_rank is not None:
         # Hull Ch11 BS11.2: market prices already embed views → buy vol when
         # *cheap* (low IV rank), sell/premium-harvest when *rich* (high IV rank).
-        short_vol = {"short_straddle", "short_strangle", "iron_condor", "covered_call",
-                     "cash_secured_put", "put_credit_spread", "call_credit_spread",
-                     "short_butterfly"}
         long_vol = {"long_straddle", "long_strangle", "protective_put", "put_spread_hedge",
                     "butterfly", "strip", "strap", "reverse_calendar"}
-        if method in short_vol:
+        if method in SELLS_VOLATILITY:
             s += min(20.0, iv_rank * 20.0)
         elif method in long_vol:
             s += min(20.0, (1.0 - iv_rank) * 15.0 + (iv_rank * 5.0))
@@ -804,6 +803,11 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
             rejected.append({"strategy": strat["name"], "signal_method": method, "max_loss": None, "max_loss_pct_nav": None,
                              "reason": "its cost is not known" if cost is None else f"getting in and out costs ${cost:.0f}, it can win ${best:.0f} at most",
                              "expiration": expiration, "contract_type": contract_type})
+            continue
+        # Plan HR11: volatility is not sold over results, or when nobody knows their date, unless it pays for them.
+        if method in SELLS_VOLATILITY and expiration and (why := agenda.sells_event(underlying, date.fromisoformat(expiration), lambda: vol.surface(underlying), cost / (spot * MULT) if spot else 0.0)):
+            rejected.append({"strategy": strat["name"], "signal_method": method, "max_loss": None, "max_loss_pct_nav": None,
+                             "reason": why, "expiration": expiration, "contract_type": contract_type})
             continue
         # An unlimited loss is ranked and capped on its stress loss, never on 0. Profit and loss are after the way in.
         unlimited = bounds["max_loss"] is None

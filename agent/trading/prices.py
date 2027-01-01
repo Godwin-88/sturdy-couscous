@@ -294,6 +294,7 @@ def _hold(conn, symbol: str, source: str, start: date, now: float) -> None:
         cur.execute("SELECT session FROM price_confirmations WHERE symbol = %s", (symbol,))
         confirmed = {r[0] for r in cur.fetchall()}
         as_traded = _raw_closes(cur, symbol, source, start)
+        verdicts: List[Tuple[date, Optional[str]]] = []
         usual = [x for x in r[:JUMP_MIN]]    # returns that count for the usual size: no held one
         for i in range(JUMP_MIN, len(r)):
             d, sd = days[i + 1], float(np.std(usual[-JUMP_WINDOW:], ddof=1))
@@ -309,8 +310,13 @@ def _hold(conn, symbol: str, source: str, start: date, now: float) -> None:
             if why is None:
                 usual.append(r[i])
             if d >= start:
-                cur.execute("""UPDATE price_bars SET held = %s WHERE symbol = %s AND source = %s AND session = %s AND replaced_at IS NULL
-                               AND held IS DISTINCT FROM %s""", (why, symbol, source, d, why))
+                verdicts.append((d, why))
+        # One statement: a statement for each of 5,000 days held the lock for longer than others may wait.
+        if verdicts:
+            execute_values(cur, """UPDATE price_bars b SET held = v.why FROM (VALUES %s) v(symbol, source, session, why)
+                                   WHERE b.symbol = v.symbol AND b.source = v.source AND b.session = v.session AND b.replaced_at IS NULL
+                                     AND b.held IS DISTINCT FROM v.why""",
+                           [(symbol, source, d, why) for d, why in verdicts], template="(%s, %s, %s::date, %s::text)", page_size=10000)
 
 
 def confirm(conn, symbol: str, session: date, who: str, reason: str, now: float) -> None:

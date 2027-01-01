@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { apiFetch, type OptionContractRow } from "@/lib/api";
 import { LineChart } from "./LineChart";
-import { strikeName } from "./query";
+import { expiryName, strikeName } from "./query";
 
 type Cone = [number, number, number, number, number];   // lowest, 25%, 50%, 75%, highest
 interface Row { sessions: number; past: number; cone: Cone | null; implied: number | null; forecast: number | null; band50: [number, number] | null; band90: [number, number] | null; method: string | null; why: string | null }
 interface Verdict { says: "dear" | "cheap" | "nothing to do" | null; why: string | null; place?: number; days?: number; source?: string; implied?: number; forecast?: number }
-interface Premium { ticker: string; day: string; rows: Row[]; index30: number | null; no_implied: string | null; verdict: Verdict; market: Verdict | null }
+interface Ahead { title: string; day: string; at: string | null; estimated: boolean; implied_move: number | null; why: string | null; past: { n: number; median?: number; low?: number; high?: number } }
+interface Premium { ticker: string; day: string; rows: Row[]; index30: number | null; no_implied: string | null; verdict: Verdict; market: Verdict | null; event: Ahead | null }
 
 const METHOD: Record<string, string> = { "range+implied": "daily ranges and the VIX", range: "daily ranges", garch: "GARCH on closes", ewma: "a fading average of closes" };
 const p1 = (v?: number | null) => (v == null ? "–" : `${(100 * v).toFixed(1)}%`);
@@ -30,6 +31,7 @@ export function PremiumView({ name }: { name: string }) {
         <h3 className="text-base font-semibold text-slate-100">{v.says ? LEAD[v.says] : "Dear or cheap: not known yet"}</h3>
         <p className="max-w-3xl text-slate-300">{v.says ? <>For the next month they imply {p1(v.implied)} a year; we expect {p1(v.forecast)}. The ratio was lower on {Math.round(100 * v.place!)}% of the last {v.days} days ({v.source}).
           {v.says === "dear" && " Selling them still loses most in a crash."}</> : <>{v.why}.</>}
+          {d.event && <> Results {d.event.estimated ? "are expected" : "come"} on {expiryName(d.event.day)}: {d.event.implied_move != null ? `options expect a move of ${p1(d.event.implied_move)}` : d.event.why}{d.event.past.n ? `; the last ${d.event.past.n} moved it ${p1(d.event.past.median)} in the middle case, ${p1(d.event.past.high)} at most` : ""}.</>}
           {d.market?.says && <> For the whole market (SPY): {d.market.says}, {Math.round(100 * d.market.place!)}%.</>}</p>
       </div>
       <LineChart x={d.rows.map(r => r.sessions)} rest={21} height={240} fmt={a => `${a.toFixed(1)}%`} fmtX={a => `${Math.round(a)} sessions`} label={`Volatility of ${name} by horizon`}

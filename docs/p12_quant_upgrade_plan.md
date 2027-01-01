@@ -1980,15 +1980,16 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **Dated links between companies** (GDR3, 020, `agent/trading/edges.py`). Same sector, same funds (13 State Street lists), same news, same movement without the market; any past day reads the same for ever. *Open:* customers from annual reports are built, but the SEC wants a contact address: Settings, Connections, SEC EDGAR.
 - **Quotes seconds apart** (engine 0.4.0). *Found:* the figure of 279 of 438 above hid that **none** of the 88 SPY quotes within 3% of the price passed. The rules assume one moment, and the test gave up after 40 rounds and refused the rest. Now the chain shows by put-call parity how far apart its quotes are, and a rule is broken only by more than that. SPY within 5%: 455 of 488 usable; AAPL 82 of 82. On its free plan Alpaca modifies option quotes; the page says so.
 
-### 14.13 Step 6 as built so far: HR7, SR1, FR2, GR1, GR2, GR3, HR5, SR2, DR7, MAR1
-
-*Open in this step: the calendar (HR11) and the event move (SR5). Until they are there, a verdict on a single name does not know about its next results.*
+### 14.13 Step 6 as built: HR7, SR1, FR2, GR1, GR2, GR3, HR5, HR11, SR5, SR2, DR7, MAR1
 
 - **One forecast** (`agent/trading/vol.py`, engine `vol.forecast`). Sizes use the volatility of the forecast's own horizon in place of the last 60 days. The gate keeps its own history until step 7, where the larger of the two counts. Our SPY figures on logarithms: closes .336, ranges .400 (9.4: .317 and .393).
 - **Surface, index and rank.** One surface a day for each name of the universe "Agent", stored in the last half hour. On real quotes our 30-day index was 17.71 against a VIX of 17.98, and the SPY surface missed its quotes by .3 to .7 points. AAPL's was refused (1.0 point at 8 days): short expiries need weights by the width of their quotes. The past of these figures begins on the first stored day: 60 days for the rank, 250 for "dear" or "cheap". Only SPY can be judged now, from the published VIX.
 - **The state of the market** (`agent/trading/regimes.py`; page Research, Market state). Fitted each January on ten years, stored once for each session, read forwards only. On 2017 to 2026: 2017 has no crisis day, 2020 has 92, 2022 has 197; three states did best on unseen years. A strategy takes part with the probability of its states. Skill is measured in each state and averaged with the same probabilities. Sizes do not follow the state: it did not beat the forecast.
 - **Removed:** the rules with their false "100% confidence"; the VIX made from past volatility, and the 20 in its place when it was missing; GARCH as a direction; the rank of one strike among the others; the card that let you choose another market state.
 - **Unknown is not neutral.** Without a state no strategy is active and no bet is made.
+- **The calendar** (`agent/trading/agenda.py`). Fed decisions from the Fed's own page, company results from Yahoo, and the price and jobs reports from FRED once its free key is saved. *Found:* the old calendar made its dates up (prices "on a Wednesday", jobs "on the first Friday"), and its cut in size held in one cycle of twelve. Now no date is guessed, the cut holds until the next reading, and an unknown calendar cuts like a large report. The Bureau of Labor Statistics shuts programs out, so it is not read. GDP is not followed.
+- **The expected event move.** Sinclair's example is reproduced: 45% at 18 days and 35% at 46 give 26.7% between and a move of 6.4%. Cards that sell volatility over results need an expected move above the median of at least eight past ones plus costs; with an unknown date there is no such card. A verdict inside a month with results uses the volatility without the event.
+- *Left for later:* days with results are not yet taken out of the forecast's inputs (SR1); surfaces need weights by quote width.
 
 ## 15. Solution architecture
 
