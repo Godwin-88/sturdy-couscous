@@ -38,7 +38,7 @@ def option(right, strike, now, spot=500.0, vol=0.2):
 def test_nothing_held_is_no_risk(db):
     v = book_view.view()
     assert v["positions"] == [] and v["var"] == 0.0 and v["unknown"] == [] and v["worth"] == 1_000_000
-    assert {x["id"]: x["used"] for x in v["limits"]} == {"drawdown": 0, "day": 0, "var": 0, "gross": 0}
+    assert {x["id"]: x["used"] for x in v["limits"]} == dict.fromkeys(("drawdown", "day", "var", "gross", "scenario", "correlation", "vega", "options"), 0)
 
 
 def test_the_value_at_risk_is_the_gate_s(db):

@@ -62,6 +62,8 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/pricing_context.py`, `common/treasury.py`, `infra/postgres/migrations/018_rates.sql` | What an option is priced with: the Treasury rate of its expiry, each cash dividend, our own volatility, and the tests of its quote |
 | `agent/trading/vol.py`, `infra/postgres/migrations/021_volatility.sql` | One volatility forecast per name and horizon (sizes), the day's surface and 30-day index stored in the last half hour, implied against expected |
 | `agent/trading/regimes.py`, `agent/regime_agent.py` | Calm, nervous, crisis as probabilities (hidden Markov model, fitted each January, each session stored once); the direction is a separate label |
+| `agent/trading/scores.py`, `cases.py`, `infra/postgres/migrations/023_risk_record.sql` | The risk figure written down before each session and scored after it; cases stay open until a person closes them with a reason |
+| `agent/contracts.py` | One message form for all agents (`ok`, `nothing to say`, `failed`, `late`), a card for each, and `missing`: whose silence stops new bets |
 | `agent/trading/agenda.py`, `agent/macro_calendar.py`, `infra/postgres/migrations/022_calendar.sql` | Fed decisions, price and jobs reports, company results; the move options expect of results, and whether volatility may be sold over them |
 | `agent/trading/news.py`, `news_agent.py`, `infra/postgres/migrations/019_news.sql` | News store: `first_seen_at` is the only time a test may use; novelty, copies, scores |
 | `common/reader.py`, `agent/trading/names.py` | The one model call that sees outside text (no tools, fixed fields); which names a text or the user means |
@@ -130,6 +132,11 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - `asset_stats` and `where.py` are for choosing only: no order, size, limit or backtest reads them (`prices`, `market.context` do that).
 - An exchange's fee is in `where.FEES` only when its own page states it; otherwise it is None and the page says so.
 - A cycle ends `ok`, `failed` or `unknown` (old prices) and is always stored. A step that everything rests on goes in `Orchestrator.NEEDED`.
+- An agent is asked through `contracts.Team.ask` (own thread, own time limit). A failure is raised, never returned as an empty list:
+  a missing voice that can change a bet means no new bet in that cycle. Every figure has its unit on the card.
+- The gate charges the largest of all VaR methods times `scores.charge`; a good record never lowers a charge. New gate checks count from
+  `RULES` 5 on, so old decisions still replay. An exit is never refused for a scenario, correlation, vega or option-loss limit.
+- An alarm ends by itself, its case does not. `risk_forecasts` and `risk_results` only take new rows.
 - An unknown market state is "Unknown", never "Neutral": no strategy is active and no bet is made. `regime_states`, `regime_models` and `iv_surface` only take new rows; a past day is never computed again.
 - No date of an event is guessed. `agenda.coming` raises `Unknown`; whoever sells volatility asks `agenda.sells_event` first, and an unknown calendar refuses.
 - A volatility is not a direction, and past volatility is never called the VIX. "Dear" or "cheap" needs 250 stored days of the name's own implied volatility.

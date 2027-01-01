@@ -498,7 +498,7 @@ def get_agent_performance(days: int = Query(30, ge=1, le=365)):
                     SELECT
                         sub_agents->>'agent' AS agent_name,
                         COUNT(*) AS appearances,
-                        COUNT(*) FILTER (WHERE sub_agents->>'status' = 'ok') AS successes
+                        COUNT(*) FILTER (WHERE sub_agents->>'status' IN ('ok', 'nothing to say')) AS successes
                     FROM agent_cycle_audit, jsonb_array_elements(sub_agents) AS sub_agents
                     WHERE timestamp > NOW() - INTERVAL '1 day' * %s
                     GROUP BY agent_name

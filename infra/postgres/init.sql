@@ -389,4 +389,5 @@ CREATE TABLE IF NOT EXISTS user_risk_prefs (
 \ir migrations/020_graph_edges.sql
 \ir migrations/021_volatility.sql
 \ir migrations/022_calendar.sql
+\ir migrations/023_risk_record.sql
 \ir migrations/roles.sql

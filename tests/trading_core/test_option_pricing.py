@@ -250,7 +250,7 @@ def test_without_a_curve_nothing_is_bought_and_a_holding_can_be_sold(db, monkeyp
 def test_no_default_volatility_reaches_a_new_request(db):
     send(CALL, "buy", 1, {CALL: Q(0.0, 0.0, ts=NOW - 1, last=9.0), "SPY": SPY})
     _, request, decision = last_request(db)
-    assert request["context"]["rules"] == 4 and not decision["approved"]
+    assert request["context"]["rules"] == 5 and not decision["approved"]
 
 
 # ── costs ────────────────────────────────────────────────────────────────────

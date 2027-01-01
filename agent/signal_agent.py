@@ -48,14 +48,12 @@ class SignalAgent:
         self.db = get_db()
 
     async def run(self, regime: str, active_strategies: list[dict]) -> list[dict]:
-        try:
-            prices = self._fetch_prices(list(TICKER_MAP.keys()))
-        except Exception as e:
-            logger.warning(f"SignalAgent price fetch failed: {e}")
-            prices = pd.DataFrame()
-        if prices.empty:
-            logger.warning("SignalAgent: no price data — no signals this cycle")
+        self.failed: dict[str, str] = {}         # strategies that could not be worked out: a missing voice, not a quiet one
+        if not active_strategies:
             return []
+        prices = self._fetch_prices(list(TICKER_MAP.keys()))
+        if prices.empty:
+            raise RuntimeError("no prices")
         signals = []
 
         for strategy in active_strategies:
@@ -89,6 +87,7 @@ class SignalAgent:
 
             except Exception as e:
                 logger.error(f"Signal error for {strategy['name']}: {e}")
+                self.failed[strategy["name"]] = type(e).__name__
 
         return signals
 

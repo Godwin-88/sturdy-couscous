@@ -12,7 +12,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from agent.trading import controls, gate, oms
@@ -132,6 +132,18 @@ def put_setting(name: str, req: SettingReq, x_admin_key: Optional[str] = Header(
     return {"name": name, "value": req.value, "changed_by": who}
 
 
+@router.get("/risk/record")
+def risk_record(days: int = Query(250, ge=20, le=2000)):
+    """What the risk figure said for each session and what happened, with its score and the raised charge."""
+    from agent.trading import cases, scores
+
+    with connect() as conn:
+        rows = scores.record(conn)
+        got, charge, case = scores.score(rows), scores.charge(conn), cases.open_case(conn, scores.KIND)
+    return _jsonable({"rows": rows[-days:], "score": got, "charge": charge, "case": case["id"] if case else None,
+                      "not_scored": sum(r["loss"] is None for r in rows[:-1])})
+
+
 @router.get("/book")
 def book():
     """Every holding, what it moves like, and how much of each loss limit is used, from our own books."""
@@ -201,9 +213,11 @@ def orders(state: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]
 def order(client_order_id: str):
     with connect() as conn:
         h = oms.order_history(conn, client_order_id)
+        if h["order"] is not None:
+            h["steps"], h["deciding"] = oms.order_steps(conn, client_order_id), gate.deciding(conn, client_order_id)
     if h["order"] is None:
         raise HTTPException(404, "no such order")
-    return {k: (_jsonable(v) if isinstance(v, dict) else [_jsonable(x) for x in v]) for k, v in h.items()}
+    return {k: (_jsonable(v) if isinstance(v, dict) else v and [_jsonable(x) for x in v]) for k, v in h.items()}
 
 
 @router.get("/approvals")

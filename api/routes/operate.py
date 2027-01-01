@@ -11,7 +11,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, Field
 
-from agent.trading import alarms, health, market, prices, promises
+from agent import contracts
+from agent.trading import alarms, cases, health, market, prices, promises
 from routes.trading import _jsonable, require_admin
 
 router = APIRouter(prefix="/operate", tags=["operate"])
@@ -63,6 +64,43 @@ def get_trace(trace_id: str) -> List[Dict[str, Any]]:
     return rows
 
 
+def _card(c: "contracts.Card", levels: Dict[str, Any]) -> Dict[str, Any]:
+    known = levels.get(c.level) if c.level else None
+    return {"name": c.name, "title": c.title, "purpose": c.purpose, "inputs": c.inputs, "outputs": dict(c.outputs), "tools": c.tools, "rights": c.rights,
+            "limit_s": c.limit_s, "valid_s": c.valid_s, "without": c.without, "bets": c.bets, "level": (known if known is not None else 0) if c.level else None, "level_name": c.level}
+
+
+_SAID = """SELECT a.cycle_id, a.timestamp AS at, s AS said FROM agent_cycle_audit a, jsonb_array_elements(a.sub_agents) s
+           WHERE a.timestamp > NOW() - make_interval(days => %s) AND s ? 'valid_until' AND s->>'agent' = %s ORDER BY a.timestamp DESC LIMIT %s"""
+
+
+def _levels() -> Dict[str, int]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT agent_name, autonomy_level FROM agent_config WHERE enabled")
+        return dict(cur.fetchall())
+
+
+@router.get("/team")
+def get_team(days: int = Query(7, ge=1, le=90)) -> List[Dict[str, Any]]:
+    """Every agent with its last message and how often it spoke, was silent, failed or came too late."""
+    last = {r["agent"]: r for r in _rows("""SELECT DISTINCT ON (s->>'agent') s->>'agent' AS agent, a.timestamp AS at, a.cycle_id, s AS said
+        FROM agent_cycle_audit a, jsonb_array_elements(a.sub_agents) s WHERE a.timestamp > NOW() - make_interval(days => %s) AND s ? 'valid_until'
+        ORDER BY s->>'agent', a.timestamp DESC""", days)}
+    counts: Dict[str, Dict[str, int]] = {}
+    for r in _rows("""SELECT s->>'agent' AS agent, s->>'status' AS status, count(*) AS n FROM agent_cycle_audit a, jsonb_array_elements(a.sub_agents) s
+                      WHERE a.timestamp > NOW() - make_interval(days => %s) AND s ? 'valid_until' GROUP BY 1, 2""", days):
+        counts.setdefault(r["agent"], {})[r["status"]] = r["n"]
+    levels = _levels()
+    return [{**_card(c, levels), "last": last.get(n), "counts": counts.get(n, {})} for n, c in contracts.CARDS.items()]
+
+
+@router.get("/team/{name}")
+def get_agent(name: str) -> Dict[str, Any]:
+    if name not in contracts.CARDS:
+        raise HTTPException(404, "There is no such agent.")
+    return {**_card(contracts.CARDS[name], _levels()), "messages": _rows(_SAID, 7, name, 50)}
+
+
 @router.get("/prices")
 def get_prices() -> Dict[str, Any]:
     """Prices that wait for a look, and what the store holds."""
@@ -108,6 +146,27 @@ def get_alarm(alarm_id: int) -> Dict[str, Any]:
     if not rows:
         raise HTTPException(404, "There is no such alarm.")
     return {**rows[0], "messages": _rows("SELECT kind, at, sent, error FROM alarm_messages WHERE alarm_id = %s ORDER BY id", alarm_id)}
+
+
+class CloseCase(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=500)
+
+
+@router.get("/cases")
+def get_cases(limit: int = Query(200, ge=1, le=500)) -> List[Dict[str, Any]]:
+    return _rows("SELECT * FROM risk_cases ORDER BY (closed_at IS NULL) DESC, urgent DESC, seen_at DESC LIMIT %s", limit)
+
+
+@router.post("/cases/{case_id}/close")
+def close_case(case_id: int, body: CloseCase, who: str = Depends(require_admin)) -> Dict[str, Any]:
+    """Close it with a reason. For a case about the risk figure this also ends the raised charge."""
+    with connect() as conn:
+        try:
+            return cases.close(conn, case_id, who, body.reason, time.time())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
 
 
 @router.post("/alarms/test")

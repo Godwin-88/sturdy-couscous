@@ -166,8 +166,8 @@ def orchestrator(monkeypatch, audit, prices=None):
     ({}, None, "ok", None),
     ({}, "SPY: last price is 5 sessions old", "unknown", "SPY: last price is 5 sessions old"),
     ({"error": "regime: no data"}, None, "failed", "regime: no data"),
-    ({"steps": [{"agent": "Agency", "status": "error", "error": "store down"}]}, None, "failed", "Agency: store down"),
-    ({"steps": [{"agent": "HedgeAgent", "status": "error", "error": "advice only"}]}, None, "ok", None),
+    ({"steps": [{"agent": "Agency", "status": "failed", "error": "store down"}]}, None, "failed", "Agency: store down"),
+    ({"steps": [{"agent": "HedgeAgent", "status": "failed", "error": "advice only"}]}, None, "ok", None),
 ])
 def test_a_cycle_says_how_it_ended(db, monkeypatch, audit, prices, outcome, error):
     o, me = orchestrator(monkeypatch, audit, prices)
@@ -255,6 +255,9 @@ def drill(db, at, monkeypatch, code):
     elif code == "broker":
         monkeypatch.setattr(alarms, "_brokers", lambda: ["alpaca"])
         monkeypatch.setattr(alarms.comparison, "status", lambda *a: [{"problem": "not compared with alpaca since 14:05"}])
+    elif code in ("risk_model", "expiry"):
+        alarms.cases.note(db, code, "SPY: 100 contracts", "/operate/cases", at.timestamp(), urgent=True, evidence={"charge": 1.5}) if code == "expiry" else \
+            alarms.cases.note(db, code, "Losses were larger than the risk figure", "/operate/cases", at.timestamp(), urgent=True, evidence={"charge": 1.5})
     else:
         name = {"answers": "broker", "fills": "fill"}.get(code, code.rstrip("s") if code == "cycles" else code)
         for i in range(4):
@@ -262,12 +265,12 @@ def drill(db, at, monkeypatch, code):
     db.commit()
 
 
-RULES = ["kill_switch", "backup", "disk", "agent", "broker", "cycles", "quotes", "comparison", "answers", "fills"]
+RULES = ["kill_switch", "backup", "disk", "risk_model", "expiry", "agent", "broker", "cycles", "quotes", "comparison", "answers", "fills"]
 
 
 @pytest.mark.parametrize("code", RULES)
 @pytest.mark.parametrize("when, is_open", [(OPEN + timedelta(hours=1), True), (datetime(2026, 12, 25, 16, tzinfo=timezone.utc), False)])
-def test_every_rule_fires_once_and_on_a_holiday_only_three(db, monkeypatch, code, when, is_open):
+def test_every_rule_fires_once_and_on_a_holiday_only_four(db, monkeypatch, code, when, is_open):
     if code != "agent":
         put(db, when - timedelta(minutes=30))
     drill(db, when, monkeypatch, code)

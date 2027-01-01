@@ -9,8 +9,9 @@ import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
 import { usePolling } from "@/hooks/usePolling";
 import { tradingApi, type Book, type BookPosition } from "@/lib/api";
 import { sectionUrl } from "@/lib/nav";
+import { RiskHead } from "./RiskHead";
 
-const pct = (v: number, d = 1) => `${v < 0 ? "−" : ""}${Math.abs(100 * v).toFixed(d)}%`;
+export const pct = (v: number, d = 1) => `${v < 0 ? "−" : ""}${Math.abs(100 * v).toFixed(d)}%`;
 const share = (v: number | null) => (v == null ? "Not known" : pct(v));
 const tone = (v: number) => (v > 0 ? "text-emerald-400" : v < 0 ? "text-red-400" : "text-slate-300");
 /** What a person calls it: "650 put, 12 Feb 27" or the symbol. */
@@ -20,7 +21,11 @@ const count = (p: BookPosition) => `${signed(p.quantity, Number.isInteger(p.quan
 const LIMITS: Record<Book["limits"][number]["id"], { name: string; says: (b: Book) => string }> = {
   drawdown: { name: "Loss from the highest value", says: () => "At the limit, trading stops by itself." },
   day: { name: "Loss today", says: () => "At the limit, trading stops by itself." },
-  var: { name: "Loss on a bad day", says: b => (b.var == null ? "Not known, see below." : `About ${usd(b.var)} on the worst day in ${Math.round(1 / (1 - b.confidence))}. It can be more.`) },
+  var: { name: "Loss on a bad day", says: b => (b.var == null ? "Not known, see below." : `About ${usd(b.var)} on the worst day in ${Math.round(1 / (1 - b.confidence))}. It can be more.${b.charge > 1 ? ` Raised by ${Math.round(100 * (b.charge - 1))}% because past figures were too low.` : ""}`) },
+  scenario: { name: "Largest loss in a sudden move", says: b => b.risk ? `${usd(b.risk.worst.loss)}: ${b.risk.worst.what.replace(/-(?=\d)/g, "−")}.` : b.positions.length ? "Not known, see below." : "Nothing is held." },
+  correlation: { name: "If holdings stop moving as usual", says: b => b.risk ? `${usd(b.risk.failing[0])} if all fall together, ${usd(b.risk.failing[1])} if hedges stop working.` : b.positions.length ? "Not known, see below." : "Nothing is held." },
+  vega: { name: "If volatility changes by one point", says: b => b.risk ? `${usd(b.risk.weighted_vega, 2)}, measured in points of 3-month volatility.` : b.positions.length ? "Not known, see below." : "Nothing is held." },
+  options: { name: "All options go wrong", says: b => b.risk ? b.risk.option_loss == null ? "Not known: an option has no price." : `The most the options can lose by their expiry: ${usd(b.risk.option_loss)}.` : b.positions.length ? "Not known, see below." : "Nothing is held." },
   gross: { name: "Size of all holdings", says: b => `${usd(b.gross)} in all; ${usd(b.net)} after setting sold against bought.` },
 };
 
@@ -31,7 +36,7 @@ function Limits({ b }: { b: Book }) {
       return (
         <li key={l.id} className="text-sm">
           <div className="flex items-baseline justify-between gap-3"><h3 className="font-medium text-slate-100">{LIMITS[l.id].name}</h3>
-            <span className="tabular-nums text-slate-100">{share(l.used)} <span className="text-slate-400">of {pct(l.limit, 0)}</span></span></div>
+            <span className="tabular-nums text-slate-100">{share(l.used)} <span className="text-slate-400">of {pct(l.limit, l.limit < 0.01 ? 1 : 0)}</span></span></div>
           <div className="mt-1.5 h-1.5 rounded bg-slate-700" role="img" aria-label={used == null ? "Not known" : `${Math.round(100 * used)}% of the limit is used`}>
             {used != null && <div className={clsx("h-1.5 rounded", used >= 1 ? "bg-red-500" : near ? "bg-amber-400" : "bg-brand-500")} style={{ width: `${100 * Math.min(used, 1)}%` }} />}</div>
           <p className="mt-1 text-xs text-slate-400">{near && <span className="text-amber-300">{used! >= 1 ? "Over the limit. " : "Close to the limit. "}</span>}{LIMITS[l.id].says(b)}</p>
@@ -53,14 +58,15 @@ export default function BookPage({ section }: { section: "holdings" | "risk" }) 
   const one = b.positions.find(p => p.symbol === id);
   const list = (
     <div className="text-sm">
+      {risk && <RiskHead view="now" />}
       <div className="mb-5 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-        <h1 className="text-xl font-semibold text-slate-100">{risk ? "Risk" : "Holdings"}</h1>
+        {!risk && <h1 className="text-xl font-semibold text-slate-100">Holdings</h1>}
         <span className="text-slate-300">{b.worth == null ? <span className="text-amber-300">The value of the account is not known now, so no new risk is taken.</span>
           : <>Worth <b className="font-medium tabular-nums text-slate-100">{usd(b.worth, 2)}</b>, of which <span className="tabular-nums">{usd(b.cash, 2)}</span> is cash</>}</span>
       </div>
       {b.stopped && <p role="status" className="mb-5 rounded-lg border border-amber-500/40 px-3 py-2 text-amber-300">Trading is off: {b.stopped}. <Link className="underline" to="/protect/switch">Trading switch</Link></p>}
       {risk && <section aria-label="Limits" className="mb-8"><Limits b={b} />
-        <p className="mt-4 flex gap-5"><Link className="text-brand-400 hover:underline" to="/protect/limits">Change the limits</Link><Link className="text-brand-400 hover:underline" to="/protect/scenarios">Large moves and expiry</Link></p></section>}
+        <p className="mt-4"><Link className="text-brand-400 hover:underline" to="/protect/limits">Change the limits</Link></p></section>}
       {b.unknown.length > 0 && <div role="status" className="mb-5 text-amber-300">The risk of these cannot be measured:<ul className="list-disc pl-5">{b.unknown.map(u => <li key={u}>{u.replace(/^[^:]+/, label)}</li>)}</ul></div>}
       {risk && Object.entries(b.names).filter(([, v]) => v > b.largest_name).map(([u, v]) => <p key={u} role="status" className="mb-3 text-amber-300">Everything on {u} together moves like {pct(v)} of the account. Above {pct(b.largest_name, 0)}, no order that adds to it passes.</p>)}
       {!b.positions.length ? <p className="text-slate-300">Nothing is held. <Link className="text-brand-400 hover:underline" to={sectionUrl("assets")}>Find something to buy</Link></p> : (

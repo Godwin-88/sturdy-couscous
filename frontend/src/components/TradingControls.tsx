@@ -13,12 +13,13 @@ import {
   tradingAdminKey, tradingApi,
   type AgentAutonomy, type CalibrationReport, type ExpiryReport, type OwnerSetting, type PositionExtremes, type DecisionReplay, type PromotionDecision, type StrategySummary, type TradingControlsState, type TradingOrder, type TradingOrderHistory,
 } from "@/lib/api";
+import LimitsPage from "@/components/LimitsPage";
 import { AdminKeyBox } from "@/components/AdminKeyBox";
 import { Orders } from "@/components/orders/OrdersPage";
 import { useCrumbLabel, useDrillDown, useSubview } from "@/hooks/useDrillDown";
 import { sectionUrl } from "@/lib/nav";
 
-const SUBS = ["overview", "approvals", "orders", "strategies", "limits", "settings", "extremes", "agents"] as const;
+const SUBS = ["overview", "approvals", "orders", "strategies", "limits", "settings", "agents"] as const;
 type Sub = typeof SUBS[number];
 
 const fmtNum = (v: unknown) => (v == null ? "—" : typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 6 }) : String(v));
@@ -56,9 +57,8 @@ export default function TradingControls() {
         {sub === "agents" && <Split open={!!entity} list={<Agents onOpen={open} openId={entity} />}
           detail={entity && <AgentDetail key={entity} name={entity} onDone={() => go("agents")} />} />}
         {sub === "overview" && <Split list={<Overview onOpen={(s) => go(s)} />} />}
-        {sub === "limits" && <Split list={<Limits />} />}
+        {sub === "limits" && <LimitsPage />}
         {sub === "settings" && <Split list={<Settings />} />}
-        {sub === "extremes" && <Split list={<Extremes />} />}
       </div>
     </div>
   );
@@ -216,63 +216,6 @@ function Overview({ onOpen }: { onOpen: (sub: Sub) => void }) {
 
 // ── Limits ──────────────────────────────────────────────────────────────────
 
-function Limits() {
-  const { data, error, reload } = useLoad<TradingControlsState>(tradingApi.controls, []);
-  const [edit, setEdit] = useState<Record<string, string>>({});
-  const [err, setErr] = useState<string | null>(null);
-  const [why, setWhy] = useState("");
-  if (error) return <ErrorLine error={error} />;
-  if (!data) return <div className="text-xs text-slate-500 animate-pulse">Loading…</div>;
-  const numeric = Object.entries(data.risk_limits).filter(([, v]) => typeof v === "number");
-
-  const save = async () => {
-    setErr(null);
-    // The server stores the override set as given (it replaces, not merges), so
-    // send the existing overrides with the edits on top; otherwise saving one
-    // limit would silently drop every other override.
-    const overrides: Record<string, unknown> = { ...data.risk_limit_overrides };
-    for (const [k, v] of Object.entries(edit)) {
-      const n = Number(v);
-      if (v.trim() === "" || !Number.isFinite(n)) { setErr(`${k}: not a number`); return; }
-      if (k in data.risk_limit_overrides || n !== data.risk_limits[k]) overrides[k] = n;
-    }
-    try { await tradingApi.setLimits(overrides, why); setEdit({}); setWhy(""); reload(); } catch (e) { setErr(String((e as Error).message)); }
-  };
-
-  return (
-    <Card title="Effective risk limits (engine defaults + overrides)"
-      action={Object.keys(edit).length > 0 && (
-        <div className="flex gap-2">
-          <input aria-label="Reason for the change" value={why} onChange={e => setWhy(e.target.value)} placeholder="reason (required)"
-            className="w-56 px-2 py-1 rounded bg-slate-800 border border-slate-700 text-xs text-slate-200" />
-          <button onClick={save} disabled={why.trim().length < 3}
-            className="px-3 py-1 rounded-lg text-xs font-mono border border-brand-500/40 text-brand-300 hover:bg-brand-500/10 disabled:opacity-40">
-            Save {Object.keys(edit).length} change(s)
-          </button>
-        </div>
-      )}>
-      <ErrorLine error={err} />
-      <table className="w-full text-xs font-mono">
-        <thead className="text-slate-500 text-left"><tr><th className="py-1">Limit</th><th className="text-right">Value</th><th>Source</th></tr></thead>
-        <tbody className="divide-y divide-slate-800">
-          {numeric.map(([k, v]) => (
-            <tr key={k} className="text-slate-300">
-              <td className="py-1">{k}</td>
-              <td className="text-right">
-                <input aria-label={k} value={edit[k] ?? String(v)} onChange={e => setEdit(p => ({ ...p, [k]: e.target.value }))}
-                  className="w-32 text-right px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200" />
-              </td>
-              <td className={k in data.risk_limit_overrides ? "text-amber-300 pl-3" : "text-slate-500 pl-3"}>
-                {k in data.risk_limit_overrides ? "override" : "default"}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </Card>
-  );
-}
-
 // ── Owner settings ──────────────────────────────────────────────────────────
 
 function Settings() {
@@ -331,78 +274,6 @@ function Settings() {
 }
 
 // ── Extremes and expiry ─────────────────────────────────────────────────────
-
-function Extremes() {
-  const ex = useLoad<PositionExtremes>(tradingApi.extremes, []);
-  const due = useLoad<ExpiryReport>(tradingApi.expiry, []);
-  const names = Object.entries(ex.data?.underlyings ?? {});
-  return (
-    <div className="space-y-4">
-      <Card title="After a very large move: shares held, and profit or loss at expiry">
-        <ErrorLine error={ex.error} />
-        {ex.data && names.length === 0 && <div className="text-xs text-slate-500 font-mono">No positions.</div>}
-        {names.length > 0 && (
-          <table className="w-full text-xs font-mono">
-            <thead className="text-slate-500 text-left"><tr><th className="py-1">Name</th><th className="text-right">Shares if far up</th><th className="text-right">Shares if far down</th>
-              <th className="text-right">Price halves</th><th className="text-right">Price doubles</th></tr></thead>
-            <tbody className="divide-y divide-slate-800">
-              {names.map(([n, e]) => (
-                <tr key={n} className="text-slate-300">
-                  <td className="py-1">{n}</td>
-                  <td className={clsx("text-right", e.up < 0 && "text-red-400")}>{fmtNum(e.up)}{e.up < 0 && " (unlimited loss)"}</td>
-                  <td className="text-right">{fmtNum(e.down)}</td>
-                  <td className="text-right">{fmtNum(e.pnl_half)}</td>
-                  <td className="text-right">{fmtNum(e.pnl_double)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </Card>
-      <Card title="Option contracts by expiry and strike">
-        {ex.data && ex.data.options.length === 0 && <div className="text-xs text-slate-500 font-mono">No options held.</div>}
-        {ex.data && ex.data.options.length > 0 && (
-          <table className="w-full text-xs font-mono">
-            <thead className="text-slate-500 text-left"><tr><th className="py-1">Contract</th><th>Expiry</th><th className="text-right">Sessions left</th>
-              <th className="text-right">Strike</th><th className="text-right">Strike, in standard deviations</th><th className="text-right">Contracts</th></tr></thead>
-            <tbody className="divide-y divide-slate-800">
-              {[...ex.data.options].sort((a, b) => a.sessions - b.sessions || a.strike - b.strike).map(o => (
-                <tr key={o.symbol} className="text-slate-300">
-                  <td className="py-1">{o.symbol}</td><td>{o.expiry}</td>
-                  <td className="text-right">{o.sessions < 0 ? "expired" : o.sessions}</td>
-                  <td className="text-right">{fmtNum(o.strike)}</td>
-                  <td className="text-right">{o.strike_in_sd == null ? "unknown" : o.strike_in_sd.toFixed(1)}</td>
-                  <td className="text-right">{fmtNum(o.contracts)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </Card>
-      <Card title="Short options that need a decision">
-        <ErrorLine error={due.error} />
-        {due.data && !due.data.alerts.length && !due.data.awaiting.length && !due.data.assignments.length && <div className="text-xs text-slate-500 font-mono">None.</div>}
-        <ul className="space-y-1 text-xs font-mono text-slate-300">
-          {due.data?.alerts.map(a => (
-            <li key={a.symbol}>{a.symbol}: {a.sessions} session(s) left; an ordinary day can cost {a.day_loss_share == null ? "an unknown share" : pct(a.day_loss_share)} of the premium left.</li>
-          ))}
-          {due.data?.proposals.map(p => (
-            <li key={`${p.underlying}${p.expiry}`} className="text-amber-300">
-              Consider closing {p.legs.map(l => `${l.side} ${l.quantity} ${l.symbol}`).join(", ")}: {p.reason}.
-            </li>
-          ))}
-          {due.data?.assignments.map(a => (
-            <li key={`as${a.symbol}`} className="text-amber-300">{a.unknown ? `${a.symbol}: not known whether it will be exercised before a dividend (${a.unknown}).`
-              : `${a.symbol} may be exercised before ${a.ex_date}: you would deliver the shares and owe the dividend, ${fmtNum(a.owed ?? 0)} dollars${a.announced ? "" : ", expected but not announced"}.`}</li>
-          ))}
-          {due.data?.awaiting.map(a => (
-            <li key={a.symbol} className="text-amber-300">{a.symbol} has expired: up to {fmtNum(a.possible_shares)} {a.underlying} shares may arrive.</li>
-          ))}
-        </ul>
-      </Card>
-    </div>
-  );
-}
 
 // ── Agents ──────────────────────────────────────────────────────────────────
 

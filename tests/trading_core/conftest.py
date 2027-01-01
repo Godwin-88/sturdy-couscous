@@ -73,7 +73,7 @@ def market(monkeypatch):
         monkeypatch.setattr(mod, "fetch_bars", m.bars)
         monkeypatch.setattr(mod, "fetch_open_interest", m.interest)
         # Every ordinary name is known; the register's own rules are tested in test_assets.py.
-        monkeypatch.setattr(mod, "register", types.SimpleNamespace(problems=lambda names, now, fetch=True: {}, sectors=lambda names: {}))
+        monkeypatch.setattr(mod, "register", types.SimpleNamespace(problems=lambda names, now, fetch=True: {}, sectors=lambda names: {}, funds=lambda names: set()))
     # Options: a flat 4% curve and no dividends. The curve and the dividend record have their own tests.
     for name in ("trading.pricing_context", "agent.trading.pricing_context"):
         mod = importlib.import_module(name)
@@ -98,7 +98,7 @@ TABLES = [
     "trading_control_log", "evidence_store", "evidence_entries", "evidence_checks", "risk_config", "owner_settings", "agent_config", "positions", "portfolio_state",
     "position_marks", "cash_entries", "pending_fills", "backup_runs",
     "connector_settings", "connector_choices", "connector_log", "users", "news_items", "news_feeds", "graph_edges", "graph_edge_runs",
-    "regime_models", "regime_states", "iv_surface", "calendar_events", "calendar_loads",
+    "agent_cycle_audit", "risk_results", "risk_forecasts", "risk_cases", "regime_models", "regime_states", "iv_surface", "calendar_events", "calendar_loads",
 ]
 
 

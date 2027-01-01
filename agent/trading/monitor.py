@@ -21,11 +21,12 @@ trip, so a new strategy cannot be stopped by a few unlucky draws.
 from __future__ import annotations
 
 import os
+import time
 from typing import Any, Dict, Mapping, Optional
 
 from loguru import logger
 
-from . import controls, expiry, gate
+from . import cases, controls, expiry, gate
 from .quant import gateway
 
 ALPHA = float(os.getenv("STRATEGY_BREAKER_ALPHA", "0.01"))
@@ -82,6 +83,9 @@ def run(conn, valuation: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     out = {"portfolio": portfolio(conn, valuation), "strategies": strategies(conn)}
     try:
         out["expiry"] = expiry.report(conn)
+        for p in out["expiry"]["proposals"]:
+            cases.note(conn, "expiry", f"{p['underlying']}, {p['expiry']}: a sold option {p['reason']}", "/protect/risk/options", time.time(),
+                       key=f"{p['underlying']} {p['expiry']}", urgent=True, evidence={"legs": p["legs"]})
     except Exception as exc:  # advice only: it must not undo the breakers above
         logger.exception(f"expiry report failed: {exc}")
         out["expiry"] = {"error": str(exc)}

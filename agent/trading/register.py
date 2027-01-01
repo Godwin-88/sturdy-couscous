@@ -227,6 +227,19 @@ def _judge(r: Optional[Mapping[str, Any]], lost: Optional[str], now: float) -> O
     return f"its asset record is {days:.0f} days old" if days > STALE_DAYS else None
 
 
+def funds(symbols: Iterable[str]) -> set:
+    """The names known to be funds, by the name asked for. Unknown: not a fund."""
+    names = {s: prices.canonical(s) for s in symbols}
+    try:
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT symbol, class FROM assets WHERE symbol = ANY(%s)", (list(names.values()),))
+            got = dict(cur.fetchall())
+    except Exception as exc:
+        logger.warning(f"asset register unavailable: {type(exc).__name__}")
+        got = {}
+    return {asked for asked, s in names.items() if (got.get(s) or (STARTER[s][1] if s in STARTER else None)) == "fund"}
+
+
 def sectors(symbols: Iterable[str]) -> Dict[str, Optional[str]]:
     """Sector by the name asked for; the starter list answers when the table cannot."""
     names = {s: prices.canonical(s) for s in symbols}

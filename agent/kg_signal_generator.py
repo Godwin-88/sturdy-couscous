@@ -130,7 +130,6 @@ def _normalise_score(raw: float | None, low: float = -3.0, high: float = 3.0) ->
 class KGSignalGenerator:
     def __init__(self):
         self.db = get_db()
-        self._price_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
     async def run(self, regime: str, tickers: list[str]) -> list[dict[str, Any]]:
         """
@@ -144,6 +143,8 @@ class KGSignalGenerator:
 
         signals: list[dict] = []
         price_data = self._fetch_prices(tickers)
+        if tickers and not price_data:
+            raise RuntimeError("no prices")
 
         for formula in formulas:
             for ticker in tickers:
@@ -179,28 +180,14 @@ class KGSignalGenerator:
         return signals
 
     def _fetch_active_formulas(self, regime: str) -> list[dict]:
-        """Query KG for Formula nodes active in the current regime."""
-        try:
-            rows = list(self.db.execute_and_fetch("""
+        """Formula nodes of the current regime. A graph that cannot be read raises: the formulas of other regimes are no stand-in."""
+        rows = self.db.execute_and_fetch("""
             MATCH (r:Regime {name: $regime})<-[:ACTIVATED_BY]-(s:Strategy)
                   -[:HAS_FORMULA]->(f:Formula)
             RETURN f.id AS formula_id, f.name AS name, f.expression AS expression
             LIMIT 50
-            """, {"regime": regime}))
-            return [dict(r) for r in rows if r.get("expression")]
-        except Exception as e:
-            logger.debug(f"KG formula query failed: {e}")
-            # Fallback: query all formulas without regime filter
-            try:
-                rows = list(self.db.execute_and_fetch("""
-                MATCH (f:Formula)
-                WHERE f.expression IS NOT NULL
-                RETURN f.id AS formula_id, f.name AS name, f.expression AS expression
-                LIMIT 20
-                """))
-                return [dict(r) for r in rows if r.get("expression")]
-            except Exception:
-                return []
+            """, {"regime": regime})
+        return [dict(r) for r in rows if r.get("expression")]
 
     def _fetch_prices(
         self, tickers: list[str]
@@ -211,9 +198,6 @@ class KGSignalGenerator:
         out:  dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
         for ticker in tickers:
-            if ticker in self._price_cache:
-                out[ticker] = self._price_cache[ticker]
-                continue
             try:
                 df = provider.get_ohlcv(ticker, days=LOOKBACK_DAYS)
                 if df.empty or len(df) < 30:
@@ -225,9 +209,8 @@ class KGSignalGenerator:
                 closes = df["Close"].values.astype(float)
                 highs  = df["High"].values.astype(float)
                 lows   = df["Low"].values.astype(float)
-                self._price_cache[ticker] = (closes, highs, lows)
                 out[ticker] = (closes, highs, lows)
             except Exception as e:
-                logger.debug(f"Price fetch failed for {ticker}: {e}")
+                logger.warning(f"Price fetch failed for {ticker}: {e}")
 
         return out

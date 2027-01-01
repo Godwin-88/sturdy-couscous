@@ -35,8 +35,10 @@ from loguru import logger
 from common.graph import get_db
 
 try:
+    from agent import dreamdex_adapter
     from agent.dreamdex_adapter import get_markets  # cwd = /app (api container)
 except ImportError:                                # cwd = agent/ (agent-worker)
+    import dreamdex_adapter  # type: ignore
     from dreamdex_adapter import get_markets  # type: ignore
 
 ENABLED: Optional[bool] = None  # None: Settings or DREAMDEX_ENABLED decides, read every cycle
@@ -105,6 +107,8 @@ class DreamDEXAgent:
         markets = get_markets()
         if not markets:
             self._cache("dreamdex_markets", [])
+            if dreamdex_adapter.last_problem:
+                raise RuntimeError(dreamdex_adapter.last_problem)
             return []
 
         eligible = [m for m in markets if self._is_eligible(m, regime)]

@@ -29,7 +29,7 @@ from . import prices, register
 from ._compat import agent_module
 from .quant import gateway
 
-RULES = 4  # version of the gate's rules, stored in every request
+RULES = 5  # version of the gate's rules, stored in every request
 WINDOW = 500
 MAX_STALE = 3
 VOLUME_DAYS = 20
@@ -43,6 +43,8 @@ SECTOR_FUND = {
 
 _bars: Dict[Tuple[str, date], pd.DataFrame] = {}
 _sectors: Dict[str, Optional[str]] = {}
+_funds: set = set()
+CALM_FUND = 0.02   # a day's standard deviation; a fund that moves more (borrowed money, one company) is tested like a company
 _down: List[str] = []  # not empty: the last download raised, and what is missing is not known
 _interest: Dict[Tuple[str, date], float] = {}
 
@@ -244,6 +246,7 @@ def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gatew
     known = register.problems(names, now, fetch)
     if fetch and names:
         _sectors.update(register.sectors(names))
+        _funds.update(register.funds(names))
     sectors = {u: s or _sectors.get(u) for u, s in sectors.items()}
     try:
         returns, ctx["proxies"], ctx["no_history"] = histories(names, sectors, now, int(limits.min_history), fetch)
@@ -252,6 +255,13 @@ def context(orders: Iterable["gateway.OrderProposal"], holdings: Iterable["gatew
         logger.error(f"gate: price history unavailable: {exc}")
         returns, frames = {}, {}
         ctx["no_history"] = {u: "price history unavailable" for u in names}
+    def sd(f: Optional[pd.DataFrame]) -> float:
+        return float(f["Close"].pct_change().std()) if f is not None and len(f) > 20 else math.nan
+
+    end = last_session(now)
+    if (v := sd(_bars.get((MARKET, end)))) > 0:
+        ctx["market_vol"] = v
+    ctx["funds"] = sorted(u for u in names if u in _funds and sd(_bars.get((u, end))) < CALM_FUND)
     for u, why in known.items():   # nobody knows it, not in dollars, or its record is old: no new risk
         returns.pop(u, None)        # with a history the engine would not look at the reason
         ctx["proxies"].pop(u, None)
