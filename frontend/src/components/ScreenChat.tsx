@@ -1,9 +1,10 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
-import { X, Brain, Send, Loader2, BookOpen, FileText, ChevronDown, Trash2, CheckCircle2, XCircle, ShieldAlert, ExternalLink, Bot, ShieldCheck } from "lucide-react";
+import { X, Brain, Send, Loader2, BookOpen, FileText, ChevronDown, Trash2, Square, CheckCircle2, XCircle, ShieldAlert, ExternalLink, Bot, ShieldCheck } from "lucide-react";
 import { fromAgent, positionUrl } from "@/components/options/query";
 import { chatApi, type ChatMessage, type ChatContext, type OrderDraft, type FeStep, type FeNews, type ChatSource } from "@/lib/api";
+import { TOOL } from "@/components/ChatRuns";
 import Markdown from "@/components/Markdown";
 import TraceGraph, { type TraceNode, type TraceEdge } from "@/components/TraceGraph";
 import { getScreenContext, screenContextLabel, setScreenContext } from "@/lib/screenContext";
@@ -93,6 +94,9 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
   const [showSources, setShowSources] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+  const run = useRef<string | null>(null);
+  const newRun = () => (run.current = crypto.randomUUID?.() ?? "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (Number(c) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(c) / 4)))).toString(16)));
+  const stop = () => { if (run.current) void chatApi.stop(run.current).catch(() => setErr("It could not be stopped. It ends by itself after 60 seconds.")); };
   const [showAgentActivity, setShowAgentActivity] = useState(false);
   const { messages: wsMessages } = useWebSocket<AgentEvent>(`${WS_BASE}/ws/events`);
   const invocations = useMemo(
@@ -159,11 +163,11 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
       if (ctx) {
         try {
           const pg = getScreenContext(screen) ?? {};
-          const resp = await chatApi.ask(screen, "", [], pg);
+          const resp = await chatApi.ask(screen, "", [], pg, undefined, newRun());
           if (!cancelled) {
             setMessages([
               { role: "user", content: `(auto) Break down the ${screen} screen as a financial engineer` },
-              { role: "assistant", content: resp.answer, sources: resp.sources, suggestions: resp.suggestions, steps: resp.steps, news: resp.news, order_drafts: resp.order_drafts },
+              { role: "assistant", content: resp.answer, sources: resp.sources, suggestions: resp.suggestions, steps: resp.steps, news: resp.news, pages: resp.pages, order_drafts: resp.order_drafts },
             ]);
           }
         } catch (e) {
@@ -189,10 +193,10 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
     setMessages((prev) => [...prev, { role: "user", content: q }]);
     try {
       const pg = getScreenContext(screen) ?? {};
-      const resp = await chatApi.ask(screen, q, history, pg);
+      const resp = await chatApi.ask(screen, q, history, pg, undefined, newRun());
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: resp.answer, sources: resp.sources, suggestions: resp.suggestions, steps: resp.steps, news: resp.news, order_drafts: resp.order_drafts },
+        { role: "assistant", content: resp.answer, sources: resp.sources, suggestions: resp.suggestions, steps: resp.steps, news: resp.news, pages: resp.pages, order_drafts: resp.order_drafts },
       ]);
     } catch (e) {
       setErr(`Ask failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -211,19 +215,19 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
 
   return (
     <>
-      <button
-        onClick={() => setOpen((o) => !o)}
+      {!open && <button
+        onClick={() => setOpen(true)}
         title="Financial Engineer (screen-aware chat)"
         className={clsx(
           "fixed z-[60] flex items-center gap-2 rounded-full border transition-colors",
-          small && !open ? "bottom-0.5 right-2 px-2.5 py-0.5" : "bottom-4 right-4 px-3.5 py-2.5 shadow-lg",
-          open ? "bg-slate-800 border-slate-600 text-slate-200" : "bg-brand-600 hover:bg-brand-500 border-brand-400/40 text-white",
+          small ? "bottom-0.5 right-2 px-2.5 py-0.5" : "bottom-4 right-4 px-3.5 py-2.5 shadow-lg",
+          "bg-brand-600 hover:bg-brand-500 border-brand-400/40 text-white",
         )}
       >
-        {open ? <X size={16} /> : <Brain size={16} />}
-        <span className="text-xs font-semibold">{open ? "Close" : "Financial Engineer"}</span>
-        {sourceCount > 0 && !open && <span className="text-[10px] font-mono text-brand-200">{sourceCount}</span>}
-      </button>
+        <Brain size={16} />
+        <span className="text-xs font-semibold">Financial Engineer</span>
+        {sourceCount > 0 && <span className="text-[10px] font-mono text-brand-200">{sourceCount}</span>}
+      </button>}
 
       {open && (
         <div className="fixed inset-y-0 right-0 z-[55] flex w-[340px] max-w-[80vw] flex-col border-l border-slate-700 bg-slate-900 shadow-2xl">
@@ -241,7 +245,7 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
             <button onClick={clearHistory} title="Clear history" className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200">
               <Trash2 size={13} />
             </button>
-            <button onClick={() => setOpen(false)} className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200">
+            <button onClick={() => setOpen(false)} aria-label="Close" className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200">
               <X size={14} />
             </button>
           </div>
@@ -347,20 +351,11 @@ export default function ScreenChat({ screen, small }: { screen: string; small?: 
                   </div>
                 )}
 
+                {m.role === "assistant" && m.pages && m.pages.length > 0 && (
+                  <details className="mt-2 text-xs text-slate-300"><summary className="cursor-pointer text-slate-300">Pages that may fit ({m.pages.length})</summary>
+                    <ul className="mt-1 space-y-1.5">{m.pages.map(p => <li key={p.id}><span className="text-slate-100">{p.kind === "principle" ? p.text : p.id}</span>{p.book && <span className="block text-slate-400">{[p.book, p.place].filter(Boolean).join(", ")}</span>}</li>)}</ul></details>)}
                 {m.role === "assistant" && m.steps && m.steps.length > 0 && (
-                  <div className="text-left mt-2">
-                    <TraceGraph
-                      title="Agent tool trace"
-                      nodes={m.steps.map((st, sj) => ({
-                        id: `step_${sj}`,
-                        label: `${sj + 1}. ${st.tool}`,
-                        kind: st.ok ? "ok" : "err",
-                        detail: `${st.summary}
-args: ${JSON.stringify(st.args)}`,
-                      }))}
-                      edges={m.steps.slice(1).map((_, sj) => ({ from: `step_${sj}`, to: `step_${sj + 1}` }))}
-                    />
-                  </div>
+                  <p className="mt-2 text-left text-xs text-slate-400">Looked up {m.steps.map((st, sj) => <span key={sj} className={st.ok ? "text-slate-300" : "text-amber-300"}>{sj > 0 && ", "}{TOOL[st.tool] ?? st.tool.replace(/_/g, " ")}{st.ok ? "" : " (no result)"}</span>)}</p>
                 )}
 
                 {m.role === "assistant" && m.news && m.news.length > 0 && (
@@ -458,13 +453,13 @@ args: ${JSON.stringify(st.args)}`,
               disabled={busy}
               className="flex-1 min-w-0 rounded-lg bg-slate-800 border border-slate-600 px-3 py-2 text-xs font-mono text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-brand-500"
             />
-            <button
+            {busy ? <button type="button" onClick={stop} data-testid="chat-stop" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-500 px-3 py-2 text-xs text-slate-100 hover:bg-slate-800"><Square size={12} aria-hidden /> Stop</button> : <button
               onClick={() => send(input)}
               disabled={busy || !input.trim()}
               className="px-3 py-2 rounded-lg bg-brand-600 text-white disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Send size={14} />
-            </button>
+            </button>}
           </div>
         </div>
       )}

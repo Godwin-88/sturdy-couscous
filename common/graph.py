@@ -31,7 +31,7 @@ from gqlalchemy.connection import Neo4jConnection, _convert_neo4j_value
 # Everything the graph files and the agents create. A new type is added here first.
 LABELS = frozenset("""
 AMMPool Asset Attestation Book Borrower Capability Category Collateral Concept CreditDecision
-CreditExecution Domain EarningsEvent Epic EventContract EventWindow Evidence Exposure Feature Formula GraphFiles
+CreditExecution Domain EarningsEvent Epic EventContract EventWindow Evidence Exposure Feature Figure Formula GraphFiles
 LendingPool Liability MacroEvent MarketCategory MarketRegime NewsEntity NewsEvent OracleFeed Override
 Parameter PerpetualMarket Position QuizQuestion Regime RiskModel RiskObservation Section Signal Strategy
 SubDomain Tenet Ticker Transaction VaultStrategy Wallet
@@ -41,7 +41,7 @@ ACTIVATED_BY ACTIVATES ACTIVATES_IN AFFECTS AUTHENTICATED_BY BASED_ON BELONGS_TO
 CONTRADICTED_BY CORRELATED_WITH COVERS DERIVED_FROM EVALUATED_BY EXECUTED_AS FITTED_TO GENERALIZES_TO
 GOVERNED_BY HAS_CHAPTER HAS_COLLATERAL HAS_DECISION HAS_EVIDENCE HAS_EXPOSURE HAS_FEATURE HAS_FORMULA
 HAS_LIABILITY HAS_OVERRIDE HAS_SIGNAL HAS_TRANSACTION HAS_WALLET HEDGES HELD_AT HOLDS INVESTS_IN MENTIONS
-MONITORS MOTIVATES OCCURS_IN OWNS PARENT_OF PREREQ_OF PRICED_BY PROVIDES_LIQUIDITY_TO REFERENCES RELATED_TO
+MONITORS MOTIVATES OCCURS_IN OWNS PARENT_OF PREREQ_OF PRICED_BY PROVIDES_LIQUIDITY_TO REFERENCES RELATED_TO RESTS_ON
 REPLICATES_WITH REPRESENTED_BY RESOLVED_BY RESOLVES SENTIMENT_ON SUPPORTED_BY TARGETS TESTS TRAINED_BY
 TRANSMITS_TO USES_PARAM VERIFIED_BY
 """.split())

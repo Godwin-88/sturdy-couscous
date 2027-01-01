@@ -35,6 +35,7 @@ FIELDS = frozenset("""
     notional price price_source price_age_s asked got missing filled_qty attempt lag_s
     engine_version engine_build mode regime confidence source sources signals strategies_failed articles new feeds_down not_read proposals events candidates tradable sized orders synced
     checked breaks halted tick in_session fresh failed step error_type method route status interval_s
+    provider model prompt screen tools tokens_in tokens_out cost numbers unconfirmed stop_reason
 """.split())
 MAX_TEXT, MAX_LIST, QUEUE, BATCH = 300, 30, 5000, 200
 

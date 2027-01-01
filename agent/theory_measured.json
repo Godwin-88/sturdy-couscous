@@ -1,0 +1,28 @@
+{
+ "at": "2027-01-01",
+ "by": "words and meaning",
+ "questions": 105,
+ "recall": 0.7429,
+ "error": 0.0427,
+ "precision": 0.1012,
+ "mrr": 0.5514,
+ "map": 0.5123,
+ "sets": {
+  "quiz": {
+   "questions": 45,
+   "recall": 0.5556,
+   "error": 0.0741,
+   "precision": 0.0722,
+   "mrr": 0.3485,
+   "map": 0.3495
+  },
+  "principles": {
+   "questions": 60,
+   "recall": 0.8833,
+   "error": 0.0414,
+   "precision": 0.1229,
+   "mrr": 0.7035,
+   "map": 0.6345
+  }
+ }
+}

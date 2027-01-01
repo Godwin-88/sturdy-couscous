@@ -149,13 +149,6 @@ CONNECTORS: List[Connector] = [
     Connector("sec_edgar", "SEC EDGAR", "data", "Annual reports of US companies: which customers they name, and for how much of their revenue.",
               (Field("contact", "Contact e-mail", "SEC_EDGAR_CONTACT", required=True, help="The SEC asks every program for one and shuts out those without. It is sent with each request to sec.gov and nowhere else."),),
               signup="https://www.sec.gov/os/webmaster-faq#developers"),
-    Connector("embeddings", "Text embeddings", "data", "Finds passages in your books by meaning, not only by words.", (
-        _key("EMBEDDING_API_KEY"),
-        Field("base_url", "Address", "EMBEDDING_BASE_URL", "url", default="https://api.jina.ai/v1", required=True),
-        Field("model", "Model", "EMBEDDING_MODEL", default="jina-embeddings-v3", required=True),
-        Field("dim", "Numbers per text", "EMBEDDING_DIM", default="1024", required=True),
-    ), signup="https://jina.ai/embeddings",
-        limits="Used when the books are loaded into the graph; load them again after changing the model."),
     Connector("speechmatics", "Speechmatics", "data", "Turns earnings calls into text for the research agent.",
               (_key("SPEECHMATICS_API_KEY"),), signup="https://portal.speechmatics.com/settings/api-keys"),
 

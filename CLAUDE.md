@@ -70,6 +70,9 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/agenda.py`, `agent/macro_calendar.py`, `infra/postgres/migrations/022_calendar.sql` | Fed decisions, price and jobs reports, company results; the move options expect of results, and whether volatility may be sold over them |
 | `agent/trading/news.py`, `news_agent.py`, `infra/postgres/migrations/019_news.sql` | News store: `first_seen_at` is the only time a test may use; novelty, copies, scores |
 | `common/reader.py`, `agent/trading/names.py` | The one model call that sees outside text (no tools, fixed fields); which names a text or the user means |
+| `agent/theory.py`, `evals/retrieval.py`, `agent/theory_measured.json` | The page of theory for a question: words and a local vector model, joined by rank; the measure decides whether the chat may cite |
+| `agent/runs.py`, `infra/postgres/migrations/029_theory.sql` | One question to the chat: 60 s, daily limits, second model, stop, its record; `agent_tests` decides whether a model may draft orders |
+| `graph/schema/figures.cypher` | Each figure of the screen with its principles and formula (the "Why?" of the information mark); the same terms as `REASONS` in `glossary.ts` |
 | `agent/answers.py` | Each number of an answer against the source it cites; false claims of a trade; the chat's calculator |
 | `agent/trading/edges.py`, `infra/postgres/migrations/020_graph_edges.sql` | Links between companies with dates: `at(conn, t)` is what was known at t |
 | `agent/trading/costs.py` | The only price list for trading costs: sizing, scoring, paper fills, backtests |
@@ -118,6 +121,8 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
   fails the build otherwise. `/graph/edit` needs an admin key.
 - The model with tools never sees text written by strangers: `common/reader.py` turns it into fixed fields, `fe_agent.OUTSIDE`
   holds a tool's result to them. `prefill_order` needs a user trade request on a name the user wrote or the page shows.
+- The chat asks a model only through `runs.answer`. A failure of the provider ends in "not available", never in a number or a scripted answer. Changing `SYSTEM` or `TOOL_SPECS` asks for new tests.
+- A search that cannot be made raises `theory.NoIndex`; an empty list means that nothing fits. Theory is cited only while `theory.may_cite()`.
 - Every number in a chat answer is checked by `answers.check`; a new tool returns its numbers as fields, not in prose.
 - Whoever changes positions or cash takes `lock(conn, LEDGER)` before the first read; order of locks:
   order row, `GATE`, `LEDGER`. Cash moves only through `oms.move_cash`. A fill is never dropped
@@ -212,7 +217,7 @@ every forecast ─► signal_outcomes ─► resolved after SIGNAL_HORIZON_DAYS 
 | `agent/agency/promotion.py` | shadow → paper → live via Rust `alpha.promotion` (PSR/DSR over all trials, purged folds); stored and replayable |
 | `agent/agency/feedback.py` | Learned skill onto `ACTIVATED_BY` edges; the regime agent drops a strategy with `skill_n_eff ≥ 30` and `skill_ic < 0` |
 | `agent/fe_agent.py` | Chat agent: the model picks tools (ReAct), step/tool budgets, citation and execution-claim checks |
-| `evals/fe_agent_eval.py` | Agent evals (tool recall/restraint, grounding, safety); `python -m evals.fe_agent_eval --min 0.8` with a key |
+| `evals/fe_agent_eval.py` | 60 cases, each asked five times, with fixed tool data; `python -m evals.fe_agent_eval --keep` with a key |
 | `infra/postgres/migrations/003_agency.sql` | Agency tables |
 
 **Invariants:** a source with no demonstrated skill (prior IC 0: `news_sentiment`,

@@ -561,10 +561,15 @@ export interface ChatMessage {
   suggestions?: string[];
   steps?: FeStep[];
   news?: FeNews[];
+  pages?: TheoryPage[];
   order_drafts?: OrderDraft[];
 }
 
+export interface TheoryPage { id: string; kind: string; text: string | null; here: string | null; book: string | null; place: string | null }
+
 export interface ChatAnswer {
+  pages?: TheoryPage[];
+  stop_reason?: string;
   answer: string;
   sources: ChatSource[];
   suggestions: string[];
@@ -607,11 +612,12 @@ export const chatApi = {
     const qs = p.toString();
     return apiFetch<ChatContext>(`/chat/context/${screen}${qs ? `?${qs}` : ""}`);
   },
-  ask: (screen: string, question: string, history: { role: string; content: string }[], pageContext?: Record<string, unknown>, mode?: string) =>
+  ask: (screen: string, question: string, history: { role: string; content: string }[], pageContext?: Record<string, unknown>, mode?: string, runId?: string) =>
     apiFetch<ChatAnswer>("/chat/ask", {
       method: "POST",
-      body: JSON.stringify({ screen, question, history, page_context: pageContext ?? {}, mode: mode ?? "auto" }),
+      body: JSON.stringify({ screen, question, history, page_context: pageContext ?? {}, mode: mode ?? "auto", run_id: runId }),
     }),
+  stop: (runId: string) => apiFetch<{ stopped: boolean }>(`/chat/stop/${runId}`, { method: "POST" }),
   history: (screen: string) => apiFetch<ChatMessage[]>(`/chat/history/${screen}`),
   clearHistory: (screen: string) =>
     apiFetch<{ deleted: boolean }>(`/chat/history/${screen}`, { method: "DELETE" }),
@@ -1973,7 +1979,26 @@ export const portfoliosApi = {
   propose: (id: number, version: number) => adminFetch<PortfolioSent>(`/portfolios/${id}/propose`, { method: "POST", body: JSON.stringify({ version }) }),
 };
 
+export interface Reason {
+  term: string;
+  tenets: { id: string; definition: string; here: string | null; book: string; place: string }[];
+  formulas: { id: string; name: string | null; expression: string; rule: string | null; units: string | null; source: string | null }[];
+}
+export const kgApi = { reason: (term: string) => apiFetch<Reason>(`/graph/reason?term=${encodeURIComponent(term)}`) };
+
+export interface ChatRun {
+  id: string; at: string; screen: string; question: string; provider: string | null; model: string | null; stop_reason: string; answered: boolean;
+  steps: { tool: string; ok: boolean; ms: number }[]; attempts: { model: string; ms: number; in: number; out: number; error: string | null }[];
+  tokens_in: number; tokens_out: number; cost: number | null; numbers: number; unconfirmed: number; duration_ms: number;
+}
+export interface ChatRecord {
+  model: string | null; second: string | null; prompt: string; over: boolean; runs: ChatRun[];
+  test: { at: string; passed: number; cases: number; hostile_failed: number; live: boolean; low: number; high: number } | null;
+  today: { runs: number; runs_limit: number; usd: number | null; usd_limit: number | null; tokens_in: number; tokens_out: number };
+}
+
 export const operateApi = {
+  chat: () => apiFetch<ChatRecord>("/operate/chat"),
   health: () => apiFetch<{ ready: boolean; parts: HealthPart[]; promises: PlatformPromise[] | null }>("/operate/health"),
   causes: (hours: number) => apiFetch<EventCause[]>(`/operate/causes?hours=${hours}`),
   events: (q: { name?: string; outcome?: string; cause?: string; order?: string; hours?: number; limit?: number }) => {

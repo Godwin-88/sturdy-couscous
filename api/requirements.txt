@@ -31,4 +31,6 @@ groq>=0.15.0
 
 # quant_engine (Rust pricing & risk engine) is built in the Dockerfile's engine stage,
 # pinned by QUANT_ENGINE_REF; for local dev see CLAUDE.md.
+fastembed==0.7.4           # meaning of a text as a vector, worked out here (agent/theory.py)
+onnxruntime==1.20.1         # runs that model; newer ones report their use to their maker
 feedparser==6.0.11         # RSS feed parsing for NewsAgent

@@ -29,7 +29,6 @@ def _import(name: str):
         "provider": ("agent.alpaca_data", "alpaca_data", "provider"),
         "options_provider": ("agent.options_market", "options_market", "options_provider"),
         "compute_suggestions": ("agent.option_signal", "option_signal", "compute_suggestions"),
-        "graphrag": ("agent.financial_engineer", "financial_engineer", "graphrag_retrieve"),
     }
     pkg, flat, attr = mods[name]
     try:
@@ -51,15 +50,29 @@ def _http_get(path: str, timeout: float = 20.0) -> dict | None:
         return None
 
 
-# ── Tool 1: graphrag (Hybrid GraphRAG in Neo4j) ───────────────────────────────
-def graphrag(query: str, top_n: int = 6, hops: int = 2) -> dict:
-    fn = _import("graphrag")
-    if fn is None:
-        return {"ok": False, "error": "graphrag unavailable"}
+# ── Tool 1: graphrag (theory: agent/theory.py) ────────────────────────────────
+def graphrag(query: str, top_n: int = 8) -> dict:
+    theory = _theory()
     try:
-        return {"ok": True, "result": fn(query, top_n=top_n, hops=hops)}
-    except Exception as e:
+        got = theory.search(query, max(1, min(int(top_n), 10)))
+    except theory.NoIndex as e:
         return {"ok": False, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "error": f"the knowledge graph did not answer ({type(e).__name__})"}
+    if not got["pages"]:
+        return {"ok": False, "error": "no page of theory fits this question; say so"}
+    more = theory.beside([p["id"] for p in got["pages"] if p["kind"] == "concept"])
+    return {"ok": True, "result": {"pages": got["pages"], "formulas": more["formulas"][:6], "strategies": more["strategies"][:6]}}
+
+
+def _theory():
+    try:
+        from agent import theory
+    except ModuleNotFoundError as e:
+        if e.name != "agent":
+            raise
+        import theory
+    return theory
 
 
 # ── Tool 2: market_data (Alpaca-primary OHLCV) ────────────────────────────────

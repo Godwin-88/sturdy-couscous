@@ -236,11 +236,10 @@ def test_a_thinking_model_gets_its_own_turn_back(monkeypatch):
     signed = {"id": "c1", "type": "function", "function": {"name": "nope", "arguments": "{}"},
               "extra_content": {"google": {"thought_signature": "sig"}}}
 
-    def fake(ai, messages, *a, **k):
+    def fake(messages, tools):
         seen.append(json.loads(json.dumps(messages)))
         return {"content": "", "tool_calls": [signed], "reasoning_content": "because"} if len(seen) == 1 else {"content": "done"}
-    monkeypatch.setattr(llm, "chat", fake)
-    fe_agent.run("hello", fe_agent.chosen_model(None), call_tool=lambda *a, **k: {"ok": True})
+    fe_agent.run("hello", fe_agent.as_model(fake), call_tool=lambda *a, **k: {"ok": True})
     turn = next(m for m in seen[1] if m["role"] == "assistant")
     assert turn["tool_calls"][0]["extra_content"] == signed["extra_content"] and turn["reasoning_content"] == "because"
 

@@ -11,16 +11,19 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from datetime import datetime
 
 import httpx
 import redis
 from common.db import reports
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from loguru import logger
 from pydantic import BaseModel
 
-from agent.financial_engineer import graphrag_retrieve, synthesize, run_agentic
+from agent import runs, theory
+from agent.fe_tools import call_tool
+from agent.financial_engineer import graphrag_retrieve, run_agentic, synthesize
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -177,6 +180,7 @@ class AskRequest(BaseModel):
     mode: str = "auto"          # auto | analyze | trade
     lens: str = "defensive"     # ranking lens for trade drafts
     nav: float | None = None
+    run_id: str | None = None   # chosen by the page, so that it can stop the run
 
 
 @router.get("/context/{screen}")
@@ -234,39 +238,31 @@ def chat_ask(req: AskRequest):
     ] if v)
     query = f"{hint} {anchor} {req.question}" if (req.question or anchor) else hint
 
-    live = _live_screen_data(screen, page_ctx)
-
-    result = None
-    try:
-        want_agentic = req.mode in ("trade", "analyze") or any(
-            w in (req.question or "").lower()
-            for w in ("analyze", "prefill", "order", "trade", "buy", "call",
-                      "put", "chain", "earnings", "straddle", "spread", "news"))
-        if want_agentic:
-            agentic = run_agentic(req.question, page_ctx, screen, req.history)
-            if agentic.get("agentic"):
-                agentic["screen_data"] = live
-                result = agentic
-    except Exception as err:
-        logger.warning(f"agentic path failed, falling back to single-shot: {err}")
-
-    if result is None:
+    def explain(chat=None) -> dict:
+        """The screen in words, from its own data and the pages of theory that fit."""
         try:
-            retrieval = graphrag_retrieve(query, top_n=8, hops=2)
+            retrieval = graphrag_retrieve(query, top_n=8)
         except Exception as err:
-            logger.error(f"graphrag_retrieve failed: {err}")
-            retrieval = {"concepts": [], "sections": [], "formulas": [],
-                         "strategies": [], "sources": []}
-        context = {"screen": screen, "screen_data": live, "retrieval": retrieval,
-                   "history": req.history, "page_context": page_ctx}
-        base = synthesize(context, question=req.question)
-        result = {
-            **base,
-            "agentic": False,
-            "steps": [],
-            "news": [],
-            "order_drafts": [],
-        }
+            logger.error(f"theory not searched: {type(err).__name__}")
+            retrieval = {"concepts": [], "sections": [], "formulas": [], "strategies": [], "sources": []}
+        context = {"screen": screen, "screen_data": _live_screen_data(screen, page_ctx), "retrieval": retrieval, "history": req.history, "page_context": page_ctx}
+        out = {**synthesize(context, question=req.question, chat=chat), "agentic": False, "steps": [], "news": [], "order_drafts": []}
+        # The right page is found too seldom to prove anything (AIR2): shown as further reading, not as a source.
+        return out if theory.may_cite() else {**out, "sources": [], "pages": retrieval.get("pages") or []}
+
+    try:
+        if req.run_id:
+            uuid.UUID(req.run_id)
+    except ValueError as exc:
+        raise HTTPException(422, "run_id must be a UUID") from exc
+    if runs.ready():
+        # A question is for the agent with its tools; opening the chat asks for the screen in words.
+        result = runs.answer(req.question or f"Explain the {screen} screen", screen=screen, page_context=page_ctx, history=req.history, call_tool=call_tool,
+                             run_id=req.run_id, instead=None if req.question else lambda run: run.wait(lambda: explain(run.chat)))
+    else:
+        result = run_agentic(req.question, page_ctx, screen, req.history) if req.question else {"agentic": False}
+        if not result.get("agentic"):
+            result = explain()
 
     # Persist conversation
     try:
@@ -296,6 +292,12 @@ def chat_ask(req: AskRequest):
         logger.warning(f"chat history persist failed: {err}")
 
     return result
+@router.post("/stop/{run_id}")
+def chat_stop(run_id: uuid.UUID) -> dict:
+    """End a running question at once."""
+    return {"stopped": runs.stop(str(run_id))}
+
+
 @router.get("/history/{screen}")
 def chat_history(screen: str):
     """Return persisted messages for a screen (newest-last)."""

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Term } from "@/components/info/Info";
 import { usePolling } from "@/hooks/usePolling";
 import { optionsApi } from "@/lib/api";
 import { button, expiryName, occName, type Opt, parseOcc, primary, signed } from "./query";
@@ -27,6 +28,7 @@ export function Hedge({ q }: { q: Opt }) {
             <td className="px-2 text-right tabular-nums">{n(p.delta, 1)}</td><td className="px-2 text-right tabular-nums">{n(p.gamma, 2)}</td><td className="px-2 text-right tabular-nums">{n(p.theta, 1)}</td><td className="px-2 text-right tabular-nums">{n(p.vega, 1)}</td></tr>; })}
           <tr className="font-medium text-slate-100"><td className="px-2 py-2">Together</td><td className="px-2 text-right tabular-nums">{n(total("delta"), 1)}</td><td className="px-2 text-right tabular-nums">{n(total("gamma"), 2)}</td><td className="px-2 text-right tabular-nums">{n(total("theta"), 1)}</td><td className="px-2 text-right tabular-nums">{n(total("vega"), 1)}</td></tr></tbody></table>
       <div><h3 className="mb-1 font-medium text-slate-100">Hedge</h3>
+        <p className="mb-1 text-slate-400"><Term>Hedge band</Term>: <span className="tabular-nums text-slate-100">{h.band_shares.toFixed(0)} shares</span></p>
         <p className="text-slate-300">{line?.net_delta == null ? `No hedge can be worked out: ${line?.reason ?? h.reason}.` : order ? `It moves like ${signed(line.net_delta, 0)} shares. ${order.side === "buy" ? "Buying" : "Selling"} ${order.qty} shares takes the direction out.` : `It moves like ${signed(line.net_delta, 0)} shares, inside the band of ${h.band_shares.toFixed(0)}. Nothing to do.`}</p>
         {order && (ask ? <div className="mt-2 flex gap-2"><button className={primary} disabled={busy} onClick={() => void send()}>{busy ? "Sending…" : `${order.side === "buy" ? "Buy" : "Sell"} ${order.qty} ${order.symbol}`}</button><button className={button} onClick={() => setAsk(false)}>Not now</button></div>
           : <button className={`${button} mt-2`} onClick={() => setAsk(true)}>Hedge it</button>)}

@@ -4,14 +4,9 @@ Financial Engineer Agent — Hybrid GraphRAG analysis engine.
 Retrieves grounded context for the per-screen chat popup:
 
 1. GraphRAG in Neo4j (primary source of truth):
-   - fulltext search over reference-book :Section + :Concept nodes
-     (ref_section_fulltext / ref_concept_fulltext)
-   - graph expansion 1-2 hops along COVERS / PREREQ_OF / HAS_FORMULA /
-     BELONGS_TO / ACTIVATED_BY / DERIVED_FROM
-   - optional vector search when section/concept embeddings exist
-     (ref_*_vector) — fused with fulltext via RRF rank averaging.
+   agent/theory.py finds the pages by words and by meaning.
 2. Live screen data assembled by api/routes/chat.py.
-3. LLM synthesis (Groq OpenAI-compatible) with book citations.
+3. The AI model of the Settings page explains the screen, inside the limits of agent/runs.py.
 
 This module never executes anything — it only reads the graph + market-data
 endpoints and returns a grounded explanation.
@@ -25,8 +20,6 @@ from typing import Any
 import httpx
 from loguru import logger
 
-from common.graph import bounded_int, get_db
-from common.connectors import embed, env, llm
 
 
 SYSTEM_PROMPT = """You are a senior financial engineer embedded inside the GraphAlpha trading platform.
@@ -145,170 +138,26 @@ REGIME AUTHORITY RULE (read carefully — applies to every screen):
 """
 
 
-def _rrf(rank_lists: list[list[Any]], k: int = 60) -> list[Any]:
-    """Reciprocal-rank fusion of several ranked id lists."""
-    scores: dict[Any, float] = {}
-    for ranked in rank_lists:
-        for rank, node in enumerate(ranked):
-            scores[node] = scores.get(node, 0.0) + 1.0 / (k + rank + 1)
-    return [x for x, _ in sorted(scores.items(), key=lambda kv: kv[1], reverse=True)]
-
-
-def _fulltext_index_for(label: str) -> str:
-    return "ref_concept_fulltext" if label == "Concept" else "ref_section_fulltext"
 def graphrag_retrieve(query: str, top_n: int = 8, hops: int = 2) -> dict:
-    """Hybrid GraphRAG retrieval from the reference graph.
+    """Pages of theory for a screen: {concepts, sections, formulas, strategies, sources, problem}. `hops` is not used any more."""
+    try:
+        from agent import theory
+    except ModuleNotFoundError as e:
+        if e.name != "agent":
+            raise
+        import theory
+    empty = {"concepts": [], "sections": [], "formulas": [], "strategies": [], "sources": [], "pages": []}
+    try:
+        pages = theory.search(query, top_n)["pages"]
+    except theory.NoIndex as e:
+        return {**empty, "problem": str(e)}
+    concepts = [{"name": p["id"]} for p in pages if p["kind"] == "concept"]
+    sections = [{"book": p["book"], "chapter": p["place"], "title": p["text"][:160], "body": p["here"] or p["text"]} for p in pages if p["kind"] != "concept"]
+    more = theory.beside([c["name"] for c in concepts])
+    return {"concepts": concepts, "sections": sections, "formulas": more["formulas"], "strategies": more["strategies"], "problem": None, "pages": pages,
+            "sources": [{"book": s["book"], "chapter": s["chapter"], "section": s["title"]} for s in sections[:5]] + [{"concept": c["name"]} for c in concepts[:6]]}
 
-    Returns {concepts, sections, formulas, strategies, sources}.
-    """
-    db = get_db()
-    concepts: list = []
-    sections: list = []
-    formulas: list = []
-    strategies: list = []
-    sources: list = []
 
-    # ── 1. Fulltext over concepts + sections ────────────────────────────────
-    # Each fulltext row becomes a (label, node) candidate; we keep the Neo4j
-    # internal integer id (`_id`) for downstream graph expansion.
-    fulltext_ids: list[str] = []
-    seed_labels: dict[str, str] = {}
-    for label in ("Concept", "Section"):
-        try:
-            cypher = (
-                "CALL db.index.fulltext.queryNodes($index, $q) "
-                "YIELD node, score RETURN node, score ORDER BY score DESC LIMIT $n"
-            )
-            rows = list(db.execute_and_fetch(cypher, {"index": _fulltext_index_for(label), "q": query, "n": top_n}))
-            for r in rows:
-                node = r["node"]
-                # gqlalchemy nodes expose _id (Neo4j internal id); element_id is absent.
-                nid = str(getattr(node, "_id", None))
-                fulltext_ids.append(nid)
-                seed_labels[nid] = label
-                if label == "Concept":
-                    concepts.append({"name": getattr(node, "name", "")})
-                else:
-                    sections.append({"book": getattr(node, "book", ""),
-                                     "chapter": getattr(node, "chapter", ""),
-                                     "title": getattr(node, "title", ""),
-                                     "body": (getattr(node, "body", "") or "")[:600]})
-        except Exception as err:
-            logger.warning(f"fulltext {label} failed: {err}")
-
-    # ── 2. Vector search (embeddings, when present) ─────────────────────────
-    vector_ids: list[str] = []
-    vector = (embed([query], timeout=10.0) or [None])[0] if env("EMBEDDING_API_KEY") else None
-    if vector:
-        for index in ("ref_concept_vector", "ref_section_vector"):
-            try:
-                cypher = (
-                    f"CALL db.index.vector.queryNodes($index, $n, $q) "
-                    f"YIELD node, score RETURN node, score ORDER BY score DESC LIMIT $n"
-                )
-                rows = list(db.execute_and_fetch(cypher, {"index": index, "q": vector, "n": top_n}))
-                for r in rows:
-                    vector_ids.append(str(getattr(r["node"], "_id", None)))
-            except Exception as err:
-                logger.warning(f"vector {index} failed: {err}")
-
-    # ── 3. Fused seed ids ───────────────────────────────────────────────────
-    fused = _rrf([fulltext_ids, vector_ids]) if vector_ids else fulltext_ids
-    # Fall back to a keyword MATCH on concept names when fulltext is empty
-    if not fused:
-        try:
-            rows = list(db.execute_and_fetch(
-                "MATCH (c:Concept) WHERE toLower(c.name) CONTAINS toLower($q) "
-                "RETURN c LIMIT $n", {"q": query.split()[0] if query else "", "n": top_n}))
-            fused = [str(getattr(r["c"], "_id", None)) for r in rows]
-        except Exception as err:
-            logger.warning(f"concept keyword fallback failed: {err}")
-
-    # ── 4. Graph expansion from seeds ───────────────────────────────────────
-    for seed in fused[:top_n]:
-        label = seed_labels.get(seed, "")
-        try:
-            if label == "Section":
-                # Section seed: bridge to the concepts it covers, then expand those.
-                cypher = f"""
-                MATCH (n:Section) WHERE id(n) = toInteger($seed)
-                OPTIONAL MATCH (n)-[:COVERS]->(c0:Concept)
-                OPTIONAL MATCH (n)-[:PREREQ_OF*1..{bounded_int(hops, 1, 5)}]->(p:Concept)
-                RETURN c0, p
-                """
-                rows = list(db.execute_and_fetch(cypher, {"seed": seed}))
-                for r in rows:
-                    for key in ("c0", "p"):
-                        node = r.get(key)
-                        if node is None:
-                            continue
-                        concepts.append({"name": getattr(node, "name", "")})
-            else:
-                # Concept seed (or fallback): expand formulas/strategies from it.
-                cypher = f"""
-                MATCH (n) WHERE id(n) = toInteger($seed)
-                OPTIONAL MATCH (n)-[:HAS_FORMULA]->(f:Formula)
-                OPTIONAL MATCH (n)<-[:DERIVED_FROM]-(s:Strategy)
-                RETURN f, s
-                """
-                rows = list(db.execute_and_fetch(cypher, {"seed": seed}))
-                for r in rows:
-                    for key in ("f", "s"):
-                        node = r.get(key)
-                        if node is None:
-                            continue
-                        if key == "f":
-                            formulas.append({"id": getattr(node, "id", ""),
-                                             "expression": getattr(node, "expression", "")})
-                        elif key == "s":
-                            strategies.append({"name": getattr(node, "name", ""),
-                                               "signal_method": getattr(node, "signal_method", "")})
-        except Exception as err:
-            logger.warning(f"expansion for {seed} failed: {err}")
-
-    # dedupe expanded concepts/formulas/strategies
-    concepts = list({c["name"]: c for c in concepts if c.get("name")}.values())
-    formulas = list({(f.get("id"), f.get("expression")): f for f in formulas if f.get("id")}.values())
-    strategies = list({s.get("name"): s for s in strategies if s.get("name")}.values())
-
-    # ── 5. Fetch best matching sections for citation ────────────────────────
-    if fused:
-        try:
-            rows = list(db.execute_and_fetch(
-                "CALL db.index.fulltext.queryNodes('ref_section_fulltext', $q) "
-                "YIELD node, score RETURN node, score ORDER BY score DESC LIMIT $n",
-                {"q": query, "n": min(4, top_n)}))
-            for r in rows:
-                n = r["node"]
-                sections.append({"book": getattr(n, "book", ""),
-                                 "chapter": getattr(n, "chapter", ""),
-                                 "title": getattr(n, "title", ""),
-                                 "body": (getattr(n, "body", "") or "")[:600]})
-        except Exception as err:
-            logger.warning(f"section citation fetch failed: {err}")
-
-    # dedupe
-    def _sec_label(s):
-        t = (s.get("title") or "").strip()
-        if not t or t.lower() in ("section", "chapter", "untitled", ""):
-            # Fall back to a body prefix so citations stay meaningful
-            body = (s.get("body") or "").strip().replace("\n", " ")[:90]
-            return body + "…" if body else "(untitled section)"
-        return t
-    uniq_sections = list({(s["book"], s.get("title"), s.get("chapter")): s for s in sections}.values())
-    for s in uniq_sections[:5]:
-        sources.append({"book": s["book"], "chapter": s["chapter"], "section": _sec_label(s)})
-    for c in list({c["name"] for c in concepts})[:6]:
-        sources.append({"concept": c})
-    for f in formulas[:3]:
-        sources.append({"formula": f["id"]})
-    for st in strategies[:3]:
-        sources.append({"strategy": st["name"]})
-
-    logger.info(f"graphrag_retrieve: {len(concepts)} concepts, "
-                f"{len(uniq_sections)} sections, {len(formulas)} formulas, {len(strategies)} strategies")
-    return {"concepts": concepts, "sections": uniq_sections,
-            "formulas": formulas, "strategies": strategies, "sources": sources}
 def _fmt_page_context(page_ctx: dict) -> str:
     """Compact, human-readable summary of what the user is viewing."""
     if not page_ctx:
@@ -326,8 +175,8 @@ def _fmt_page_context(page_ctx: dict) -> str:
     return "\n".join(lines) if lines else "(none)"
 
 
-def synthesize(context: dict, question: str = "") -> dict:
-    """Call the LLM to produce a grounded financial-engineer answer.
+def synthesize(context: dict, question: str = "", chat: Any = None) -> dict:
+    """An explanation of the screen. `chat(messages, None, tokens, temperature)` asks the AI model; None: there is none.
 
     context keys: {screen, screen_data, retrieval, history}
     Returns {answer, sources, suggestions}.
@@ -395,9 +244,7 @@ def synthesize(context: dict, question: str = "") -> dict:
         f"{task}"
     )
     messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user_prompt}]
-    ai = llm.active()
-
-    if ai is None:
+    if chat is None:
         # Deterministic fallback when no LLM key configured — never crashes the UI.
         answer = (
             f"Context loaded for **{screen}** — but no AI model is set up, so I can only "
@@ -417,28 +264,20 @@ def synthesize(context: dict, question: str = "") -> dict:
         ]
         return {"answer": answer, "sources": retrieval.get("sources") or [], "suggestions": suggestions}
 
+    answer = (chat(messages, None, int(os.getenv("FE_MAX_TOKENS", "2000")), 0.3).get("content") or "").strip()
+    # This model has no tools and cites no source ids, so its numbers must be somewhere on the screen it was given.
     try:
-        answer = (llm.chat(ai, messages, int(os.getenv("FE_MAX_TOKENS", "2000")), 0.3)["content"] or "").strip()
-    except Exception as err:
-        logger.error(f"FinancialEngineer LLM failed: {err}")
-        answer = f"LLM call failed ({err}). Showing grounded context only — see sources below."
-        if rag_lines:
-            answer += "\n\n" + "\n".join(rag_lines[:6])
-
-    else:
-        # This model has no tools and cites no source ids, so its numbers must be somewhere on the screen it was given.
-        try:
-            from agent import answers
-        except ModuleNotFoundError as e:
-            if e.name != "agent":
-                raise
-            import answers
-        seen = {"screen": answers.facts(screen_data), "books": answers.facts(retrieval)}
-        said = "\n".join(str(m.get("content")) for m in history if m.get("role") == "user") + f"\n{question}\n{_json.dumps(page_context, default=str)}"
-        c = answers.check(answer, seen, user=said, need_cite=False, held=answers.holdings(screen_data))
-        answer = c["answer"]
-        if c["failed"] or c["claims"]:
-            answer += "\n\n> ⚠ Checked against the screen: what it does not show is marked or replaced."
+        from agent import answers
+    except ModuleNotFoundError as e:
+        if e.name != "agent":
+            raise
+        import answers
+    seen = {"screen": answers.facts(screen_data), "books": answers.facts(retrieval)}
+    said = "\n".join(str(m.get("content")) for m in history if m.get("role") == "user") + f"\n{question}\n{_json.dumps(page_context, default=str)}"
+    c = answers.check(answer, seen, user=said, need_cite=False, held=answers.holdings(screen_data))
+    answer = c["answer"]
+    if c["failed"] or c["claims"]:
+        answer += "\n\n> ⚠ Checked against the screen: what it does not show is marked or replaced."
 
     suggestions = [
         "What is the current regime and what does it imply?",
@@ -446,7 +285,7 @@ def synthesize(context: dict, question: str = "") -> dict:
         "Which knowledge-graph strategies apply to this regime?",
         "How should I interpret the greeks/positions shown here?",
     ]
-    return {"answer": answer, "sources": retrieval.get("sources") or [], "suggestions": suggestions}
+    return {"answer": answer, "sources": retrieval.get("sources") or [], "suggestions": suggestions, "grounding": {"numbers": c["numbers"], "unconfirmed": c["failed"]}}
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -473,26 +312,13 @@ def run_agentic(question: str, page_context: dict | None = None,
         from fe_tools import call_tool  # type: ignore
 
     page_context = page_context or {}
-    # With an LLM key the model chooses its own tools (fe_agent.run, bounded and
-    # grounding-checked); the fixed sequence below is the fallback without one.
+    # With an AI model the questions go to agent/runs.py; this fixed sequence is for a platform without one.
     try:
         from agent import fe_agent
     except ModuleNotFoundError as e:
         if e.name != "agent":
             raise
         import fe_agent
-    if (ai := llm.active()) and os.getenv("FE_AGENT_LOOP", "1") != "0":
-        try:
-            out = fe_agent.run(
-                question or "", fe_agent.chosen_model(ai),
-                page_context=page_context, history=history, call_tool=call_tool,
-                max_steps=int(os.getenv("FE_AGENT_MAX_STEPS", "6")),
-                max_tool_calls=int(os.getenv("FE_AGENT_MAX_TOOL_CALLS", "10")),
-            )
-            out.setdefault("suggestions", [])
-            return out
-        except Exception as err:
-            logger.warning(f"FE agent loop failed, using the scripted pipeline: {err}")
     q = (question or "").strip()
     tickers = sorted(fe_agent._names.by_user(q)) or [t for t in (page_context.get("underlying"),) if t]
     tl = q.lower()
@@ -513,6 +339,7 @@ def run_agentic(question: str, page_context: dict | None = None,
     news: list[dict] = []
     order_drafts: list[dict] = []
     sources: list[dict] = []
+    pages: list[dict] = []          # of theory: shown, not cited (AIR2)
     market: dict = {}
 
     def _step(name: str, args: dict, res: dict) -> None:
@@ -528,7 +355,7 @@ def run_agentic(question: str, page_context: dict | None = None,
     r = call_tool("graphrag", query=f"{ticker} {q} option strategy earnings implied move risk")
     _step("graphrag", {"query": f"{ticker} {q[:60]}"}, r)
     if r.get("ok"):
-        sources += (r["result"].get("sources") or [])[:6]
+        pages = r["result"].get("pages") or []
 
     # 2. Market data
     r = call_tool("market_data", ticker=ticker, days=60)
@@ -617,6 +444,7 @@ def run_agentic(question: str, page_context: dict | None = None,
         "agentic": True,
         "answer": result["answer"],
         "sources": result.get("sources") or sources,
+        "pages": pages,
         "suggestions": result.get("suggestions") or [
             f"Break down each strategy card for {ticker} across regimes",
             f"What is the news edge for {ticker} and does it change the play?",

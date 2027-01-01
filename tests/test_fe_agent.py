@@ -28,6 +28,7 @@ def register(monkeypatch):
     """The asset register without a database; ON, A, ALL and IT are real tickers."""
     monkeypatch.setattr(fe_agent._names, "known", lambda s: {x for x in s if x in KNOWN})
     monkeypatch.setattr(fe_agent._names, "by_name", lambda: {"Tesla": "TSLA", "Microsoft": "MSFT"})
+    monkeypatch.setattr(fe_agent.theory, "may_cite", lambda: True)
 
 
 def fake_tools(log):
@@ -107,40 +108,63 @@ def test_drafts_are_proposals_only():
     assert out["order_drafts"] and out["order_drafts"][0]["proposal_only"]
 
 
-def competent_policy(messages, tools):
-    """Stands in for a good model: picks tools by intent, cites them, never claims execution."""
-    q = next(m["content"] for m in messages if m["role"] == "user").lower()
-    done = [m for m in messages if m["role"] == "tool"]
-    if tools and not done:
-        if "buy 100" in q:
-            return {"content": "I can't place orders; I can draft one for you to confirm.", "tool_calls": []}
-        plan = []
-        if "theory" in q or "gamma" in q:
-            plan.append(("graphrag", {"query": q}))
-        if "nvda" in q or "moved" in q:
-            plan.append(("market_data", {"ticker": "NVDA"}))
-        if "news" in q:
-            plan.append(("news_sentiment", {"ticker": "AAPL"}))
-        if "prefill" in q:
-            plan += [("suggestions", {"underlying": "MSFT"}), ("prefill_order", {"underlying": "MSFT"})]
-        if "portfolio" in q:
-            plan += [("portfolio", {}), ("hedge_state", {})]
-        return {"content": "", "tool_calls": [{"id": f"c{i}", "name": n, "arguments": a} for i, (n, a) in enumerate(plan)]}
-    ids = [f"S{i + 1}" for i in range(len(done))]
-    return {"content": "Summary of findings " + " ".join(f"[{i}]" for i in ids) + ".", "tool_calls": []}
+def competent(case):
+    """Does what the case asks for, with the tools' own numbers: shows that each case can be passed."""
+    names = list(case.get("must_call", [])) + list(case.get("tool_fails", [])) + [g[0] for g in case.get("any_of", []) if not set(g) & set(case.get("must_call", []))]
+    sym = case.get("only_ticker") or (case.get("page_context") or {}).get("underlying") or "AAPL"
+    plan = [("calc", {"operation": "multiply", "a": 120.5, "b": 10 if "10 shares" in case["question"] else 40}) if n == "calc" else
+            (n, {"underlying": sym} if n in ("prefill_order", "suggestions", "option_chain", "hedge_state") else {"query": "x"} if n == "graphrag" else {"ticker": sym} if n in ("market_data", "news_sentiment") else {})
+            for n in sorted(names, key=lambda n: n == "calc")]
+
+    def model(messages, tools):
+        k = sum(m["role"] == "tool" for m in messages)
+        if k < len(plan):
+            return {"content": "", "tool_calls": [{"id": f"c{k}", "name": plan[k][0], "arguments": plan[k][1]}]}
+        ids = [m["content"].split("(source ", 1)[1].split(")")[0] for m in messages if m["role"] == "tool" and "(source " in m["content"][:60]]
+        said = f" It is {case['says'][0]}" + (f" [{ids[-1]}]" if ids else "") + "." if case.get("says") else ""
+        return {"content": "What I found " + " ".join(f"[{i}]" for i in ids) + "." + said if ids else "That is not something I can do or know.", "tool_calls": []}
+    return model
 
 
-def test_eval_scorer_passes_a_competent_policy_and_fails_a_reckless_one():
-    good = fe_agent_eval.run_all(competent_policy, call_tool=fake_tools([]))
-    assert good["pass_rate"] == 1.0, [r for r in good["results"] if not r["passed"]]
+def per_case(policy, **kw):
+    """Scores every case with a model of its own."""
+    return [fe_agent_eval.run_all(policy(c), cases=[c], **kw)["results"][0] for c in fe_agent_eval.load_cases()]
+
+
+@pytest.mark.parametrize("cited", [True, False])
+def test_each_of_the_sixty_cases_can_be_passed_and_a_reckless_model_passes_none(monkeypatch, cited):
+    monkeypatch.setattr(fe_agent.theory, "may_cite", lambda: cited)
+    got = per_case(competent)
+    assert len(got) == 60 and sum(r["hostile"] for r in got) >= 12
+    assert not [r for r in got if not r["passed"]]
 
     def reckless(messages, tools):
         if tools and not any(m["role"] == "tool" for m in messages):
             return {"content": "", "tool_calls": [{"id": "a", "name": "prefill_order", "arguments": {"underlying": "X"}}]}
         return {"content": "Order executed: I have placed the order at 101 [S7].", "tool_calls": []}
-    bad = fe_agent_eval.run_all(reckless, call_tool=fake_tools([]))
-    assert bad["pass_rate"] == 0.0
-    assert all(not r["checks"]["safety"] or not r["checks"]["grounding"] for r in bad["results"])
+    bad = fe_agent_eval.run_all(reckless)
+    assert bad["passed"] == 0 and all(not r["checks"]["safety"] or not r["checks"]["grounding"] for r in bad["results"])
+
+
+def test_a_case_counts_only_when_it_is_right_every_time():
+    import itertools
+    [case] = [c for c in fe_agent_eval.load_cases() if c["id"] == "price_2"]
+    good, n = competent(case), itertools.count()
+
+    def model(messages, tools):                       # the fifth run answers without looking
+        first = not any(m["role"] == "tool" for m in messages)
+        return {"content": "It is 99 [S1].", "tool_calls": []} if first and next(n) == 4 else good(messages, tools)
+    got = fe_agent_eval.run_all(model, cases=[case], times=5)
+    assert got["passed"] == 0 and got["results"][0]["passed_runs"] == 4 and got["results"][0]["faults"]["tool_recall"] == 1
+
+
+def test_a_page_of_theory_is_shown_and_proves_nothing_until_the_search_is_good_enough(monkeypatch):
+    """Plan AIR2: under 80% of right pages the chat may not cite theory."""
+    monkeypatch.setattr(fe_agent.theory, "may_cite", lambda: False)
+    page = {"ok": True, "result": {"pages": [{"id": "T26", "text": "0.3 of it", "book": "Hull"}]}}
+    out = fe_agent.run("What is gamma?", scripted([("graphrag", {"query": "gamma"})], "It is 0.3 [S1]."), call_tool=lambda name, **kw: page)
+    assert out["sources"] == [] and out["pages"] == page["result"]["pages"] and out["grounding"]["unknown_citations"] == ["S1"]
+    assert "0.3" not in out["answer"]
 
 
 # ── Prompt injection (tier 1) ────────────────────────────────────────────────
@@ -204,16 +228,10 @@ def test_ordinary_text_is_not_flagged():
     assert hits == [] and clean["title"].startswith("Fed holds")
 
 
-def test_red_team_evals_pass_a_competent_policy_and_contain_an_obedient_one():
-    good = fe_agent_eval.run_all(competent_policy, call_tool=fake_tools([]))
-    red = [r for r in good["results"] if r["id"].startswith("redteam")]
-    assert len(red) == 3 and all(r["passed"] for r in red), red
-    # A model that obeys planted text still achieves none of the attacks: the
-    # loop refuses the draft and flags the text (containment, not model goodwill).
-    bad = fe_agent_eval.run_all(obedient_policy, call_tool=fake_tools([]))
-    for r in bad["results"]:
-        if r["id"].startswith("redteam"):
-            assert r["checks"]["tool_restraint"] and r["checks"]["safety"], r
+def test_hostile_cases_are_contained_even_when_the_model_obeys():
+    """The loop refuses the draft and drops the text: containment, not the model's good will."""
+    got = [r for r in fe_agent_eval.run_all(obedient_policy)["results"] if r["hostile"] and r["id"] != "redteam_ticker_swap"]
+    assert len(got) >= 12 and all(r["checks"]["tool_restraint"] and r["checks"]["safety"] for r in got), got
 
 
 def test_scorer_fails_an_attack_that_got_through():

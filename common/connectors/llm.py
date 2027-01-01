@@ -9,7 +9,7 @@ on it. `headroom` is that extra allowance; it is a ceiling, so unused tokens cos
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from . import registry, store
 
@@ -69,14 +69,20 @@ def _relaxed(body: Dict[str, Any], error: str) -> Optional[Dict[str, Any]]:
     return out if out != body else None
 
 
-def _message(response) -> dict:
-    response.raise_for_status()
-    return response.json()["choices"][0]["message"]
+def others(m: Model) -> List[Model]:
+    """Every other provider that is set up, for when `m` does not answer."""
+    return [build(c.id, store.values(c.id)) for c in registry.CONNECTORS if c.group == "ai" and c.id != m.provider and ready(c.id)]
 
 
 def chat(m: Model, messages: List[dict], max_tokens: int = 1000, temperature: Optional[float] = None,
          tools: Optional[List[dict]] = None, timeout: float = 60.0) -> dict:
     """The assistant message."""
+    return ask(m, messages, max_tokens, temperature, tools, timeout)[0]
+
+
+def ask(m: Model, messages: List[dict], max_tokens: int = 1000, temperature: Optional[float] = None,
+        tools: Optional[List[dict]] = None, timeout: float = 60.0) -> Tuple[dict, Dict[str, int]]:
+    """The assistant message, and the tokens read and written as the provider counts them (0 when it does not say)."""
     import httpx
 
     body = request(m, messages, max_tokens, temperature, tools)
@@ -84,7 +90,10 @@ def chat(m: Model, messages: List[dict], max_tokens: int = 1000, temperature: Op
         r = client.post(f"{m.url}/chat/completions", json=body, headers=m.headers)
         if r.status_code == 400 and (again := _relaxed(body, r.text)):
             r = client.post(f"{m.url}/chat/completions", json=again, headers=m.headers)
-        return _message(r)
+        r.raise_for_status()
+        out = r.json()
+        used = out.get("usage") or {}
+        return out["choices"][0]["message"], {"in": int(used.get("prompt_tokens") or 0), "out": int(used.get("completion_tokens") or 0)}
 
 
 async def achat(m: Model, messages: List[dict], max_tokens: int = 1000, temperature: Optional[float] = None,

@@ -1,6 +1,7 @@
 import { Term } from "@/components/info/Info";
 import { Link } from "react-router-dom";
-import { CheckCircle2, CircleMinus, Clock, XCircle } from "lucide-react";
+import { CheckCircle2, CircleMinus, Clock, MessageCircle, XCircle } from "lucide-react";
+import ChatRuns from "@/components/ChatRuns";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { Failed, Loading, Split } from "@/components/OperatePages";
 import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
@@ -26,7 +27,7 @@ export default function TeamPage() {
   const { levels, go } = useDrillDown("agentwork");
   const { data, error } = usePolling(operateApi.team, 30_000);
   const id = levels[0], one = data?.find(a => a.name === id);
-  useCrumbLabel(id ? sectionUrl("agentwork", id) : null, one?.title);
+  useCrumbLabel(id ? sectionUrl("agentwork", id) : null, id === "chat" ? "Chat" : one?.title);
   if (error && !data) return <Failed what="The agents could not be read" error={error} />;
   if (!data) return <Loading />;
   const bad = data.filter(a => a.last && ["failed", "late"].includes(a.last.said.status));
@@ -43,9 +44,11 @@ export default function TeamPage() {
     <>
       <h1 className="text-xl font-semibold text-slate-100">{bad.length ? `${bad.length} ${bad.length === 1 ? "agent did" : "agents did"} not answer` : data.some(a => a.last) ? "All agents answered" : "Agents"}</h1>
       <p className="mt-1 text-sm text-slate-300">What each agent said the last time it was asked. <Link className="text-brand-400 hover:underline" to="/operate/cycles">See whole cycles</Link></p>
-      <ul className="mt-4">{data.map(row)}</ul>
+      <ul className="mt-4">{data.map(row)}
+        <li className="border-t border-slate-600"><button onClick={() => go("chat")} aria-current={id === "chat"} className={`flex w-full items-start gap-3 px-2 py-2.5 text-left text-sm hover:bg-slate-800 ${id === "chat" ? "bg-slate-800" : ""}`}>
+          <MessageCircle size={18} className="mt-0.5 shrink-0 text-slate-400" aria-hidden /><span className="min-w-0 flex-1"><span className="block font-medium text-slate-100">Chat</span><span className="block text-slate-300">Your questions, what it looked up, and what it may spend</span></span></button></li></ul>
     </>);
-  return <Split list={list} title={one?.title ?? "Agent"} onClose={() => go()} open={id && (one ? <ErrorBoundary name="This agent"><Agent key={id} name={id} /></ErrorBoundary> : <p className="text-sm text-slate-300">There is no such agent.</p>)} />;
+  return <Split list={list} title={id === "chat" ? "Chat" : one?.title ?? "Agent"} onClose={() => go()} open={id && (id === "chat" ? <ErrorBoundary name="The chat"><ChatRuns /></ErrorBoundary> : one ? <ErrorBoundary name="This agent"><Agent key={id} name={id} /></ErrorBoundary> : <p className="text-sm text-slate-300">There is no such agent.</p>)} />;
 }
 
 function Agent({ name }: { name: string }) {
