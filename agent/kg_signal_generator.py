@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from alpaca_data import provider
+from common import clock
 from common.graph import get_db
 from loguru import logger
 
@@ -34,6 +35,8 @@ from loguru import logger
 #   RSI_N         → N-day RSI
 #   ATR_N         → N-day average true range
 #   (arithmetic)  → standard +, -, *, /
+
+ENTRY_THRESHOLD = float(os.getenv("FUSION_THRESHOLD", os.getenv("SELL_THRESHOLD", "0.2")))
 
 # Lookback needed per formula type
 LOOKBACK_DAYS = 504   # ~2 years of daily bars
@@ -146,12 +149,9 @@ class KGSignalGenerator:
         if tickers and not price_data:
             raise RuntimeError("no prices")
 
+        features_of = {t: _compute_features(*price_data[t]) for t in tickers if t in price_data}
         for formula in formulas:
-            for ticker in tickers:
-                if ticker not in price_data:
-                    continue
-                closes, highs, lows = price_data[ticker]
-                features  = _compute_features(closes, highs, lows)
+            for ticker, features in features_of.items():
                 try:
                     raw_score = _evaluate_expression(formula["expression"], features)
                     norm      = _normalise_score(raw_score)
@@ -168,8 +168,8 @@ class KGSignalGenerator:
                 signals.append({
                     "strategy":     f"kg_{formula['formula_id']}",
                     "ticker":       ticker,
-                    "direction":    "long" if norm > 0 else "short",
-                    "signal_score": round(norm, 3),
+                    "direction":    "buy" if norm >= ENTRY_THRESHOLD else "sell" if norm <= -ENTRY_THRESHOLD else "hold",
+                    "score":        norm,
                     "regime":       regime,
                     "source":       "KGFormula",
                     "formula_name": formula.get("name", formula["formula_id"]),
@@ -193,7 +193,7 @@ class KGSignalGenerator:
         self, tickers: list[str]
     ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
         """Fetch OHLC bars for all tickers. Returns {ticker: (closes, highs, lows)}."""
-        end   = datetime.utcnow()
+        end   = clock.utc().replace(tzinfo=None)
         start = end - timedelta(days=LOOKBACK_DAYS)
         out:  dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 

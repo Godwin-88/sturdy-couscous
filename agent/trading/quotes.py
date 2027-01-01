@@ -8,12 +8,12 @@ says so (`source="close_proxy"`); orders are filled at that same price.
 
 from __future__ import annotations
 
-import time
 from datetime import datetime
 from typing import Dict, Iterable, Mapping, Optional
 
 from loguru import logger
 
+from common import clock
 from common.connectors import alpaca_keys
 
 from ._compat import agent_module
@@ -74,7 +74,7 @@ def alpaca_quotes(symbols: Mapping[str, str]) -> Dict[str, "gateway.Quote"]:
 def close_proxy_quotes(symbols: Iterable[str], now: Optional[float] = None,
                        closes: Optional[Mapping[str, float]] = None) -> Dict[str, "gateway.Quote"]:
     """Simulated-book quotes at the last close (bid = ask = close), stamped `now`."""
-    now = now or time.time()
+    now = now or clock.now()
     closes = dict(closes or {})
     missing = [s for s in symbols if s not in closes]
     if missing:

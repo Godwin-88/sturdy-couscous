@@ -1,4 +1,4 @@
-.PHONY: up stop status down logs load-graph verify shell-neo4j shell-api test backtest deploy
+.PHONY: up stop status down logs load-graph verify shell-neo4j shell-api test deploy
 
 # ── Local development ─────────────────────────────────────────────────────────
 up:
@@ -51,20 +51,6 @@ test:
 
 test-agents:
 	docker compose exec api python -m pytest /app/tests/test_agents.py -v
-
-# ── Backtesting ──────────────────────────────────────────────────────────────
-backtest:
-	docker compose --profile backtest run --rm backtest python engine.py \
-		--start 2021-01-01 --end 2023-12-31 --use-graph
-
-backtest-ablation:
-	@echo "Running KG-grounded vs ungrounded comparison..."
-	docker compose --profile backtest run --rm backtest python engine.py \
-		--start 2021-01-01 --end 2023-12-31 --use-graph > /tmp/grounded.json
-	docker compose --profile backtest run --rm backtest python engine.py \
-		--start 2021-01-01 --end 2023-12-31 --no-graph > /tmp/ungrounded.json
-	@echo "=== KG-Grounded ===" && cat /tmp/grounded.json
-	@echo "=== Ungrounded ===" && cat /tmp/ungrounded.json
 
 # ── Production deployment (GCP) ─────────────────────────────────────────────
 deploy:

@@ -15,9 +15,10 @@ Fail closed: if the controls or ledger cannot be read, the order is rejected.
 
 from __future__ import annotations
 
-import time
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Mapping, Optional, Sequence
+
+from common import clock
 
 from loguru import logger
 
@@ -92,7 +93,7 @@ def snapshot(conn, now: Optional[float] = None, sectors: Optional[Mapping[str, s
             ac = _ledger_asset_class(r["asset_class"], sym)
             q = float(r["quantity"]) * (1 if r["direction"] == "buy" else -1)
             holdings.append(gateway.Holding(instrument_for(sym, ac, sectors.get(sym)), q))
-    now = now or time.time()
+    now = now or clock.now()
     series = marks.equity_series(conn, now)
     ks = controls.get_kill_switch(conn)
     return gateway.PortfolioSnapshot(
@@ -142,7 +143,7 @@ def check(
     says that `market.context` was called before, so nothing is downloaded while others wait.
     `venue` names the real broker the order goes to: without a recent good comparison of its
     holdings with the ledger, new risk is refused and exits pass (plan OER1)."""
-    now = now if now is not None else time.time()
+    now = now if now is not None else clock.now()
     # Savepoints keep the caller's transaction (e.g. the new order row) usable after an error.
     with conn.cursor() as cur:
         cur.execute("SAVEPOINT gate_check")

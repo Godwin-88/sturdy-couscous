@@ -64,7 +64,7 @@ graphalpha/
 │   │   ├── positions.py            # /positions, /positions/portfolio
 │   │   ├── market.py               # /market/quotes, /market/data, /market/fred-series
 │   │   ├── graph.py                # /graph/nodes, /graph/edges, /graph/query
-│   │   ├── backtest.py             # /backtest/run, /backtest/status
+│   │   ├── backtest.py             # /backtest/runs, /backtest/live
 │   │   ├── research.py             # 100+ endpoints (KG, strategies, hypotheses, venues)
 │   │   ├── analytics.py            # /analytics/forecast, /analytics/pca, etc.
 │   │   └── intelligence.py         # /intelligence/news, /intelligence/macro
@@ -78,54 +78,17 @@ graphalpha/
 │   │   ├── App.tsx                 # Main app with sidebar + routing
 │   │   ├── components/
 │   │   │   ├── RegimePanel.tsx     # Live regime + confidence
-│   │   │   ├── PnLDashboard.tsx    # NAV, P&L, positions table
+│   │   │   ├── results/            # Performance: growth with its error and the range of luck
 │   │   │   ├── GraphCanvas.tsx     # Sigma.js KG visualization
 │   │   │   ├── AgentLog.tsx        # WebSocket live event stream
 │   │   │   ├── SignalsTable.tsx    # Order history + Place Order + Export
 │   │   │   ├── OrderDetailDrawer.tsx # Attribution, Lifecycle, KG Path
-│   │   │   ├── BacktestWorkspace.tsx # Run, Results, Optimize, Compare, Ablation
-│   │   │   ├── RiskWorkspace.tsx   # Overview, Stress, Rebalance, Agents, Parity
-│   │   │   ├── IntelligencePanel.tsx # News + Macro calendar
-│   │   │   ├── AnalyticsPanel.tsx  # Full quant analytics suite
-│   │   │   ├── HypothesisBoard.tsx # Hypothesis lifecycle management
-│   │   │   ├── CypherConsole.tsx   # Interactive Cypher query editor
-│   │   │   ├── KGEditModal.tsx     # CRUD for KG nodes/edges
-│   │   │   ├── ContradictionManager.tsx # Suppress/unsuppress contradictions
-│   │   │   ├── SimulateModal.tsx   # What-if KG simulation
-│   │   │   ├── SignalLineageModal.tsx # Strategy lineage explorer
-│   │   │   ├── RecommendationsPanel.tsx # Auto-fix KG suggestions
-│   │   │   ├── StressTestModal.tsx # Portfolio stress test
-│   │   │   ├── RebalancePanel.tsx  # Portfolio rebalance
-│   │   │   ├── AgentPerformanceModal.tsx # Agent cycle stats
-│   │   │   ├── ParityStatusModal.tsx # C++/Python parity
-│   │   │   ├── ContextMenu.tsx     # Right-click chart context menu
-│   │   │   └── ContradictionsPanel.tsx # Live contradiction viewer
-│   │   ├── hooks/
-│   │   │   ├── useWebSocket.ts     # Auto-reconnecting WebSocket
-│   │   │   └── usePolling.ts       # Generic polling hook
-│   │   └── lib/
-│   │       ├── api.ts              # All API calls + TypeScript types
-│   │       └── utils.ts            # Formatters (fmt$, fmtPct, relTime)
-│   ├── tailwind.config.js
-│   ├── vite.config.ts
-│   └── Dockerfile
-│
-├── backtest/                       # Walk-forward backtest engine
-│   ├── engine.py                   # Core simulation engine
-│   ├── loaders.py                  # yfinance + Coinbase + FRED data loaders
-│   ├── strategies.py               # Signal computation strategies
-│   ├── metrics.py                  # Sharpe, Calmar, JK test
-│   ├── metrics_breakdown.py        # Per-strategy attribution
-│   ├── schemas.py                  # Pydantic schemas
-│   ├── config.py                   # Configuration
-│   ├── fees.py                     # Fee/slippage models
-│   ├── risk_sim.py                 # Risk simulation
-│   ├── overlays.py                 # Signal overlays
-│   ├── universe.py                 # Asset universe
-│   ├── event_engine.py             # Event-driven simulation
-│   ├── kg_backtest.py              # KG-grounded backtest variant
-│   ├── replay_export.py            # Deterministic replay
-│   └── cli.py                      # CLI entry point
+│   │   │   ├── backtest/                       # Tests over the past, with the live agents, gate and order system
+│   ├── run.py                      # The worker: takes the waiting tests one by one
+│   ├── loop.py                     # Each past session, decided and booked by the live code
+│   ├── judge.py                    # Luck, attempts, closed days, verdict
+│   ├── replay_day.py               # Every evening: the day's decisions made again and compared
+│   └── environment.py              # Practice world for agents that learn
 │
 ├── agent/trading/                  # Trading core: single pre-trade gate (Rust quant_engine),
 │                                   #   OMS, kill switch, autonomy L0-L3, approvals, reconciliation
@@ -247,10 +210,6 @@ erDiagram
     REDIS {
         agent_status "Latest cycle state"
         latest_signals "Current signal list"
-        backtest_status "Running backtest state"
-        backtest_progress "Progress percentage"
-        backtest_result_grounded "KG-grounded result"
-        backtest_result_ungrounded "Baseline result"
         trade_suggestions "Pending suggestions"
         approved_suggestions "Approved queue"
         market_quotes "Cached quotes"
@@ -429,17 +388,14 @@ All endpoints documented at http://localhost:8000/docs.
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/backtest/run` | Trigger walk-forward backtest (async, user-selected tickers) |
-| `GET` | `/backtest/status` | Poll backtest completion + results |
-| `GET` | `/backtest/suggestions` | KG-backed trade suggestions |
-| `POST` | `/backtest/suggestions/action` | Approve/reject a suggestion |
-| `POST` | `/backtest/optimize` | Parameter grid search |
-| `GET` | `/backtest/{run_id}/compare` | KG vs baseline comparison |
-| `GET` | `/backtest/{run_id}/trades` | Trade-by-trade forensics |
-| `GET` | `/backtest/{run_id}/attribution` | Attribution by strategy and ticker |
-| `GET` | `/backtest/{run_id}/ablation` | Ablation matrix |
-| `GET` | `/backtest/{run_id}/by-regime` | Regime breakdown |
-| `POST` | `/backtest/templates` | Save/load backtest templates |
+| `GET` | `/backtest/options` | Names, signals and parameters a test can use |
+| `POST` | `/backtest/check` | What a test would use, and why it would be refused |
+| `GET`, `POST` | `/backtest/runs` | List the tests; order one |
+| `GET`, `DELETE` | `/backtest/runs/{id}` | One test with its verdict; delete it |
+| `GET` | `/backtest/runs/{id}/days`, `/orders` | Its days and orders |
+| `POST` | `/backtest/runs/{id}/stop` | Stop it |
+| `GET` | `/backtest/runs/{id}/export` | The result for others; refused if it could mislead |
+| `GET` | `/backtest/live`, `/backtest/live/{session}` | Each real session against its own replay |
 
 ### Analytics
 
@@ -551,7 +507,7 @@ graph TB
     end
 
     subgraph Workspaces["Workspace Components"]
-        BW[BacktestWorkspace]
+        BW[BacktestsPage]
         RW[RiskWorkspace]
         ST[SignalsTable]
     end
@@ -621,7 +577,7 @@ graph TB
 | **AgentLog** | WebSocket live event stream with status indicator |
 | **SignalsTable** | Order history with sub-tabs (All/Rejected/Fills), Place Order modal, Export, venue status badges |
 | **OrderDetailDrawer** | Bottom drawer with Attribution, Lifecycle, KG Path tabs |
-| **BacktestWorkspace** | Sub-tabs: Run, Results, Optimize, Compare, Ablation. Data Sources modal for ticker/FRED selection |
+| **BacktestsPage** | The tests as a list; one test with result, luck, checks, days and orders; a form for a new one |
 | **RiskWorkspace** | Sub-tabs: Overview, Stress, Rebalance, Agents, Parity |
 | **IntelligencePanel** | News sentiment and macro calendar display |
 | **AnalyticsPanel** | Full quant analytics suite (descriptive, forecast, PCA, GARCH, etc.) |
@@ -647,60 +603,29 @@ graph TB
 
 ---
 
-## Backtest Engine
+## Tests over the past
 
-Walk-forward simulation engine with full academic validation. Users select their own tickers via the Data Sources modal.
+A test runs the live code: the same agents, sizer, pre-trade gate, order system and ledger, with the clock set back and a
+ledger of its own. There is no second engine, so a test cannot be right while the live agent is wrong.
 
 ```mermaid
 flowchart TB
-    Load[User selects tickers<br/>via Data Sources modal] --> Start[POST /backtest/run<br/>with tickers + threshold]
-    Start --> Engine[engine.py subprocess]
-    Engine --> Download[Download prices<br/>yfinance: user-selected tickers + ^VIX]
-    Download --> Classify{Per-step regime<br/>classification}
-    Classify --> KG{Grounded?}
-    KG -->|Yes| Active[Query Memgraph<br/>ACTIVATED_BY strategies]
-    KG -->|No| Default[Use MomentumOverlay only]
-    Active --> Signals[Compute per-strategy signals<br/>GARCH / Momentum / Value / Crisis]
-    Default --> Signals
-    Signals --> Rebal{Rebalance?<br/>every N days}
-    Rebal -->|Yes| Trade[Execute trades<br/>fees + slippage]
-    Rebal -->|No| Next[Next step]
-    Trade --> Next
-    Next -->|More steps?| Classify
-    Next -->|Done| Metrics[Compute metrics<br/>Sharpe, Calmar, Max DD, Profit Factor]
-    Metrics --> JK[Jobson-Korkie test<br/>H0: SharpeGrounded = SharpeUngrounded]
-    JK --> Output[JSON results → Redis<br/>equity curve, trade log, suggestions]
-    Output --> Frontend[Frontend polls /backtest/status<br/>displays Results tab]
+    Order[Research, Backtests, New test] --> Check[Days, attempts and closed days are checked]
+    Check --> Worker[run.py takes it]
+    Worker --> Day[One past session: regime, signals, combination, size]
+    Day --> Gate[Pre-trade gate, as live]
+    Gate --> Fill[Next session's prices, our costs, splits, dividends, interest]
+    Fill -->|next session| Day
+    Fill -->|done| Judge[judge.py: luck, number of attempts, tails, fragility]
+    Judge --> Verdict[Verdict with its reasons]
+    Live[Every evening] --> Replay[replay_day.py decides the real day again]
+    Replay --> Split[Difference split into data, forecast, size, check, price, cost]
 ```
 
-### Metrics Produced
-
-| Metric | Purpose |
-|---|---|
-| Total Return | Raw P&L over the period |
-| Sharpe Ratio | Risk-adjusted return (annualised, rf=5%) |
-| Calmar Ratio | Return / Max Drawdown |
-| Max Drawdown | Worst peak-to-trough loss |
-| Annualised Volatility | Daily std x sqrt(252) |
-| Profit Factor | Gross profit / Gross loss |
-| Win Rate | Fraction of profitable trades |
-| Avg Hold Days | Average position holding period |
-| **Jobson-Korkie z-stat** | Tests H0: Sharpe(grounded) = Sharpe(ungrounded) |
-| **JK p-value** | p < 0.05 indicates statistically significant outperformance |
-
-### Modes
-
-- **KG-grounded**: regime triggers graph query → only graph-sanctioned strategies produce signals
-- **Ungrounded baseline**: always runs MomentumOverlay regardless of regime or graph state
-- **Ablation**: run both, compare via Jobson-Korkie
-
-### Data Sources
-
-Users can select any combination of:
-- **yfinance tickers**: any equity (SPY, QQQ), crypto (BTC-USD), FX (EURUSD=X), commodity (GLD), etc.
-- **FRED series**: GDP, UNRATE, FEDFUNDS, DGS10, T10Y2Y, VIXCLS, CPIAUCSL, etc. (requires `FRED_API_KEY`)
-- **Combine toggle**: merged table or separate per-ticker arrays
-
+- **Nothing is bought without proof.** A signal has to earn its weight inside the test, as live. "Trust from the start" is possible, is named on the result, and cannot be exported.
+- **Attempts count.** Each variant ever run for a family of signals raises the bar (deflated Sharpe ratio, chance of overfitting).
+- **The last days stay closed** and can be opened once, for the final variant.
+- **Left out, and said on each result:** companies that no longer exist, and news, results and the economic calendar before December 2026.
 ---
 
 ## Environment Variables
@@ -872,8 +797,6 @@ make verify-graph        # Print node/edge counts from Memgraph
 make shell-memgraph      # Open mgconsole Cypher shell
 make shell-api           # Bash into running API container
 make shell-agent         # Bash into running agent container
-make backtest            # Run walk-forward backtest (KG-grounded)
-make backtest-ablation   # Run both KG-grounded and ungrounded, print comparison
 make up-monitoring       # Start Prometheus + Grafana
 make enable-live-trading # Prompts for CONFIRM; switches paper -> live in .env
 make deploy              # Deploy to Vultr VM
@@ -917,7 +840,7 @@ Open http://localhost:5173 and verify:
 - **Dashboard**: Regime name displayed, confidence bar non-zero, NAV = $10,000
 - **KG Explorer**: Graph renders within 5s, nodes coloured per type
 - **Signals**: Table renders, Place Order modal works, venue badges show "paper"
-- **Backtest**: Data Sources modal lets you select tickers, Run triggers backtest, Results populate
+- **Backtests**: order a test, follow its progress, read the verdict with its checks
 - **Analytics**: Series list, descriptive stats, charts render
 - **Hypotheses**: Create, edit, deploy hypotheses through lifecycle stages
 - **Risk**: Overview, Stress Test, Rebalance, Agent Performance, Parity tabs
@@ -930,7 +853,7 @@ Open http://localhost:5173 and verify:
 
 2. **CONTRADICTED_BY check** — SignalAgent traverses `CONTRADICTED_BY` edges every cycle and blocks signals from strategies whose concepts are mutually contradicting.
 
-3. **Jobson-Korkie statistical significance** — The backtest engine implements the full Jobson-Korkie (1981) test. p < 0.05 over 3 years of walk-forward data provides publishable evidence of outperformance from KG grounding.
+3. **Results judged against luck**: a test counts every attempt of its family, is compared with the same positions on shuffled markets, and keeps its last days closed.
 
 4. **51 QuizQuestion nodes as validation harness** — The M6-M8 Q&A bank is encoded as `QuizQuestion` nodes with `TESTS` edges, enabling automated KG coverage checks.
 
@@ -938,4 +861,4 @@ Open http://localhost:5173 and verify:
 
 6. **7-agent orchestration with signal overlays** — NewsAgent and MacroCalendarAgent produce per-ticker sentiment and pre-event size modifiers that the orchestrator merges into the signal list before risk evaluation.
 
-7. **User-selectable data sources** — Backtest engine accepts any yfinance tickers and FRED economic series chosen by the user, with configurable trade thresholds.
+7. **Live against backtest**: every session is decided again in the evening, and what only a bug explains opens a case.

@@ -44,14 +44,11 @@ from kg_signal_generator import KGSignalGenerator
 from common import events
 from common.db import connect
 from hedge_agent import HedgeAgent
-from trading import costs as trading_costs, edges, news as news_items, regimes, register, scores, screener, vol
+from trading import edges, register, scores, screener, vol
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
 from common.graph import get_db
-from common.schema_validator import validate_signal
-from jsonschema import ValidationError as SchemaValidationError
-from common.versioning import validate_schema_version
 from common.redis_publisher import publish_signal_batch, publish_heartbeat
 
 load_dotenv()
@@ -240,12 +237,14 @@ class Orchestrator:
             # one calibrated bet per instrument (agent/agency, Rust alpha layer).
             # Fail closed: if the agency store is unavailable nothing is sized.
             ensemble: list[dict] = []
+            weighed = None                  # what the weighing was given, kept for the replay of the day
             try:
                 with events.span("weighing", signals=len(signals)) as ev:
                     ensemble, agency_audit = await asyncio.to_thread(
                         self._agency_step, signals, regime, regime_result, cycle_id,
                         set(getattr(self.signal_agent, "failed", {})) | set(contracts.CARDS["NewsAgent"].sources))
                     ev.set(tradable=sum(e.get("direction") in ("buy", "sell") for e in ensemble))
+                weighed = agency_audit.pop("given", None)
                 audit["agency"] = agency_audit
                 audit["steps"].append({**agency_audit, **self._said("Agency", cycle_id, agency_audit)})
             except Exception as e:
@@ -263,6 +262,7 @@ class Orchestrator:
             # A missing voice might have spoken against a bet, so no new one is made without it (plan MAR1, MAR3).
             proven = set(agency_audit.get("proven_sources", ()))
             held = contracts.missing(heard, proven) + [f"{k}: {v}" for k, v in getattr(self.signal_agent, "failed", {}).items() if k in proven]
+            quiet = bool(held) or not ensemble       # the bets are not known: holdings stay as they are
             if held and tradable:
                 logger.warning(f"{len(tradable)} bets not made: {'; '.join(held)}")
                 audit["held_back"] = {"bets": len(tradable), "why": held}
@@ -272,9 +272,11 @@ class Orchestrator:
             from risk_agent import RiskAgent
             risk_agent = RiskAgent()
             with events.span("sizing", tradable=len(tradable)) as ev:
-                approved_orders = await risk_agent.run(signals=tradable, cycle_id=cycle_id)
+                approved_orders = await risk_agent.run(signals=tradable, cycle_id=cycle_id, hold=quiet)
                 ev.set(sized=len(approved_orders))
             audit["sized_orders"] = approved_orders
+            if weighed is not None:
+                await asyncio.to_thread(self._keep_inputs, cycle_id, regime_result, names, signals, weighed, macro_result.get("pre_event_signals"), held, getattr(risk_agent, "given", None), approved_orders)
             audit["steps"].append({**self._said("RiskAgent", cycle_id, {"approved": len(approved_orders), "rejected": len(tradable) - len(approved_orders)}),
                                    **({"held_back": audit["held_back"]} if "held_back" in audit else {})})
             logger.info(f"Risk sizing: {len(approved_orders)}/{len(tradable)} ensemble signals sized")
@@ -325,6 +327,7 @@ class Orchestrator:
             hedge = await ask("HedgeAgent", self.hedge_agent, advice, lambda r: {"content": {"proposals": len(r[0].get("proposals") or [])}})
             if hedge is not None:
                 hedge_state, option_pnl = hedge
+                await asyncio.to_thread(self._keep_hedge_steps, hedge_state)
                 audit["hedge"] = {**{k: hedge_state.get(k) for k in ("regime", "needs_rebalance", "proposals", "greeks", "tail_sleeve")},
                                   **{k: option_pnl.get(k) for k in ("net_premium_usd", "net_option_pnl_usd", "contracts")}}
 
@@ -384,44 +387,8 @@ class Orchestrator:
         return audit
 
     def _inject_schema_v1(self, signals, cycle_id, timestamp):
-        from backtest.universe import lookup as _lookup
-        from common.versioning import validate_schema_version
-        validate_schema_version(1)
-        out = []
-        for sig in signals:
-            ticker = sig.get("ticker", "")
-            try:
-                u = _lookup(ticker)
-            except KeyError:
-                continue
-            payload = {
-                "schema_version": 1,
-                "cycle_id": cycle_id,
-                "timestamp": timestamp,
-                "regime": sig.get("regime", ""),
-                "strategy": sig.get("strategy", ""),
-                "ticker": ticker,
-                "venue": u.venue,
-                "venue_symbol": u.venue_symbol,
-                "asset_class": u.asset_class,
-                "direction": sig.get("direction", "hold"),
-                "score": float(sig.get("score", 0.0)),
-                "quant_score": float(sig.get("quant_score", 0.0)),
-                "sentiment_score": float(sig.get("sentiment_score", 0.0)),
-                "news_overlay": float(sig.get("news_sentiment", sig.get("news_overlay", 0.0))),
-                "macro_overlay": float(sig.get("macro_reduction", sig.get("macro_overlay", 0.0))),
-                "kg_formula_contribution": float(sig.get("kg_formula_contribution", 0.0)),
-                "graph_path": sig.get("graph_path", []),
-                "contradiction_blocked": bool(sig.get("contradiction_blocked", False)),
-            }
-            try:
-                validate_signal(payload)
-            except (ValueError, SchemaValidationError) as exc:
-                logger.error(f"Signal validation failed for {ticker}: {exc} — skipping publish")
-                continue
-            out.append(payload)
-        return out
-
+        from agency import step
+        return step.contract(signals, cycle_id, timestamp)
 
     # ── Signal overlay helpers ─────────────────────────────────────────────────
 
@@ -434,21 +401,8 @@ class Orchestrator:
         weight by (1 + m); Kelly sizing multiplies the fraction by it. (The old
         overlay edited a `signal_score` field the sizer never read.)
         """
-        if not pre_event_signals:
-            return signals
-        max_reduction = min(pre_event_signals.values())
-        if not (-1.0 < max_reduction < 0):
-            return signals
-        out = []
-        for sig in signals:
-            new_sig = dict(sig)
-            rw = sig.get("risk_weight")
-            base = float(rw) if isinstance(rw, (int, float)) and 0 < rw <= 1 else 1.0
-            new_sig["risk_weight"] = round(base * (1 + max_reduction), 6)
-            new_sig["macro_reduction"] = round(max_reduction, 3)
-            out.append(new_sig)
-        logger.info(f"MacroOverlay: {max_reduction:.0%} size reduction")
-        return out
+        from agency import step
+        return step.overlay(signals, pre_event_signals)
 
     def _said(self, name: str, cycle_id: str, content: dict | None = None, why: str | None = None) -> dict:
         """The step of an agent that runs in the loop itself, in the same form."""
@@ -463,6 +417,7 @@ class Orchestrator:
             await self.execution_agent.sync_open_orders()
         except Exception as exc:
             logger.error(f"fills not synced before the valuation: {exc}")
+        audit["booked"] = self._book_simulated()
         try:
             with events.span("valuation") as ev:
                 valuation = await self.execution_agent.mark_book()
@@ -486,6 +441,18 @@ class Orchestrator:
             logger.critical(f"the backups could not be checked: {exc}")
             audit["backups"] = {"error": str(exc)}
 
+    def _book_simulated(self) -> dict | None:
+        """Splits, dividends and interest of a book that only we keep (plan BR6), before it is valued: a split read
+        as a price would be a loss of half the position. An outside account books its own, so this stays out of it."""
+        try:
+            from trading import corporate
+
+            ex = self.execution_agent.executor
+            return None if ex.real_brokers(self.execution_agent.venue) else corporate.book(ex.connect)
+        except Exception as exc:
+            logger.exception(f"splits, dividends and interest not booked: {exc}")
+            return {"error": f"{type(exc).__name__}: {exc}"}
+
     def _run_breakers(self, valuation: dict | None = None) -> dict:
         try:
             from agent.trading import monitor
@@ -504,81 +471,32 @@ class Orchestrator:
             logger.exception(f"breaker monitor failed: {exc}")
             return {"error": str(exc)}
 
+    def _keep_hedge_steps(self, state: dict) -> None:
+        """Hedge or wait, with its probability and what came of it (plan SBR1). Losing it changes nothing in the cycle."""
+        try:
+            from trading import market, steps
+            from trading.db import connect
+            if market.is_open(time.time()):
+                with connect() as conn:
+                    steps.hedges(conn, state)
+        except Exception as exc:
+            logger.warning(f"the hedge steps were not kept: {type(exc).__name__}: {exc}")
+
+    def _keep_inputs(self, cycle_id: str, regime: dict, names: list, signals: list, weighed: dict, pre_event, held: list, sizer: dict | None, orders: list) -> None:
+        """What this cycle decided on, for the evening's comparison with the backtest (plan CR3). Losing it loses the comparison, not the cycle."""
+        try:
+            from trading import cycle_inputs
+            cycle_inputs.keep(cycle_id, regime, names, signals, weighed, pre_event, held, sizer, orders)
+        except Exception as exc:
+            logger.error(f"the inputs of this cycle were not kept: {type(exc).__name__}: {exc}")
+
     def _agency_step(self, signals: list[dict], regime: str, regime_result: dict,
                      cycle_id: str, also: set[str] = frozenset()) -> tuple[list[dict], dict]:
-        """Resolve due forecasts, weigh sources by skill, build the ensemble, record it."""
-        try:
-            from agent.agency import combiner, feedback, store
-            from agent.trading.db import connect
-        except ModuleNotFoundError as e:
-            if e.name not in ("agent", "agent.agency", "agent.trading"):
-                raise
-            from agency import combiner, feedback, store
-            from trading.db import connect
-        now = datetime.now(timezone.utc)
-        tickers = sorted({s["ticker"] for s in signals if s.get("ticker")})
-        prices: dict[str, float] = {}
-
-        def price(tk: str):
-            if tk not in prices:
-                try:
-                    ser = provider.get_close_series(tk, days=10, today=True)
-                    prices[tk] = float(ser.dropna().iloc[-1]) if ser is not None and len(ser.dropna()) else None
-                except Exception as exc:
-                    logger.warning(f"Agency price for {tk} unavailable: {exc}")
-                    prices[tk] = None
-            return prices[tk]
-
-        market: dict[str, tuple] = {}
-
-        def cost(tk: str, px: float, score: float):
-            """Round-trip cost of trading the prediction at the reference size (Rust cost model)."""
-            if tk not in market:
-                vol = adv = None
-                try:
-                    df = provider.get_ohlcv(tk, days=90)
-                    if df is not None and "Close" in df:
-                        r = df["Close"].pct_change().dropna().tail(60)
-                        vol = float(r.std(ddof=1)) if len(r) >= 20 else None
-                    if df is not None and "Volume" in df:
-                        v = df["Volume"].dropna().tail(20)
-                        adv = float(v.mean()) if len(v) >= 5 and float(v.mean()) > 0 else None
-                except Exception as exc:
-                    logger.debug(f"cost inputs for {tk} unavailable: {exc}")
-                market[tk] = (vol, adv)
-            vol, adv = market[tk]
-            agency_config = store.config
-            c = trading_costs.trade(
-                tk, px, agency_config.COST_REF_NOTIONAL / px, "buy" if score > 0 else "sell",
-                adv=adv, vol=vol, holding_days=agency_config.HORIZON_DAYS, opens_short=score < 0)
-            return c.round_trip
-
-        news = (self._last_news or {}).get("ticker_sentiment") or {}
-        sources = {s["strategy"] for s in signals if s.get("strategy")} | {"news_sentiment"} | set(also)   # silent ones too: does their silence matter?
-        with connect() as conn:
-            store.adopt_legacy(conn)
-            resolved = store.resolve_due(conn, now, lambda tk: provider.get_close_series(tk, days=400))
-            states = {regimes.GRAPH[s]: p for s, p in (regime_result.get("probabilities") or {}).items() if s in regimes.GRAPH and p >= 0.01}
-            evidence = store.evidence(conn, sources, regime, now, states=states)
-            statuses = store.statuses(conn)
-        ensemble = combiner.build_ensemble(
-            signals, regime, evidence=evidence, statuses=statuses,
-            mode=TRADING_MODE, news_sentiment=news, regime_confidence=regime_result.get("confidence"),
-            state_weights={s["name"]: s["state_weight"] for s in regime_result.get("active_strategies") or [] if "state_weight" in s},
-        )
-        raw = [(c["source"], e["ticker"], c["score"]) for e in ensemble for c in e["components"]]
-        with connect() as conn:
-            recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, price, cost=cost)
-            # Does news go on or turn around? Both are recorded; neither has weight before its outcomes show skill (TUR3).
-            for source, days, tk, z in news_items.forecasts({k: {"score": v} for k, v in news.items()}):
-                recorded += store.record_predictions(conn, cycle_id, regime, now, [(source, tk, z)], [], price, horizon_days=days, cost=cost)
-        skills = {src: combiner.skill_for(evidence[src]) for src in sources}
-        kg_written = feedback.write_skills(get_db(write=True), regime, skills, now.isoformat())
-        for e in ensemble:
-            logger.info(f"Ensemble {e['ticker']}: {e['rationale']}")
-        return ensemble, {"tickers": len(tickers), "ensemble": len(ensemble), "resolved": resolved,
-                          "recorded": recorded, "kg_skills_written": kg_written,
-                          "proven_sources": sorted(s for s, sk in skills.items() if sk["weight"] > 0)}
+        """Resolve due forecasts, weigh sources by skill, build the ensemble, record it (agency/step.py)."""
+        from agency import feedback, step
+        return step.run(signals, {**regime_result, "regime": regime}, cycle_id, mode=TRADING_MODE, provider=provider,
+                        news=(self._last_news or {}).get("ticker_sentiment"), also=also,
+                        write_skills=lambda r, skills, at: feedback.write_skills(get_db(write=True), r, skills, at))
 
     # ── Background cycles ──────────────────────────────────────────────────────
 

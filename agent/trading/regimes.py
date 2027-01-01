@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import json
 import math
-import time
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from loguru import logger
 
+from common import clock
 from common.db import connect
 
 from . import market, prices
@@ -80,7 +80,7 @@ def _fall(credit, i: int) -> Optional[float]:
 
 def refresh(now: Optional[float] = None) -> int:
     """Fit what is missing and store the sessions that have no row. Returns how many were added."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     end = prices.last_final(market.MARKET, now)
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT max(session) FROM regime_states")
@@ -126,9 +126,9 @@ def refresh(now: Optional[float] = None) -> int:
 
 def current(now: Optional[float] = None) -> Dict[str, Any]:
     """{session, p: {calm, nervous, crisis}, state, graph} of the last finished session; NoRegime when it is too old."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT session, p FROM regime_states ORDER BY session DESC LIMIT 1")
+        cur.execute("SELECT session, p FROM regime_states WHERE session <= %s ORDER BY session DESC LIMIT 1", (prices.last_final(market.MARKET, now),))
         row = cur.fetchone()
     if row is None:
         raise NoRegime("no session has been judged yet")

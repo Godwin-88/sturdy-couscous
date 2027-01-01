@@ -8,13 +8,13 @@ the gate asks through `problems`. Universes are named lists or saved filters who
 from __future__ import annotations
 
 import json
-import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from loguru import logger
 from psycopg2.extras import RealDictCursor, execute_values
 
+from common import clock
 from common.db import connect
 
 from . import assets, prices
@@ -114,7 +114,7 @@ def _put(cur, rows: Iterable[Mapping[str, Any]], source: str, now: float) -> Non
 # ── keeping it up to date ────────────────────────────────────────────────────
 def ensure(symbols: Iterable[str], now: Optional[float] = None) -> Dict[str, str]:
     """Look up what is missing or a day old. Returns the names without a record, with the reason."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     names = sorted({prices.canonical(s) for s in symbols})
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT symbol, EXTRACT(EPOCH FROM updated_at), profile_at IS NOT NULL FROM assets WHERE symbol = ANY(%s)", (names,))
@@ -142,7 +142,7 @@ def ensure(symbols: Iterable[str], now: Optional[float] = None) -> Dict[str, str
 
 def refresh_all(now: Optional[float] = None) -> Dict[str, int]:
     """Once a day (agent): the broker's whole list, then the names in use with their volume and first price."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     listed = None
     try:
         listed = _broker_list()
@@ -170,7 +170,7 @@ def refresh_all(now: Optional[float] = None) -> Dict[str, int]:
 
 def measure(symbols: Iterable[str], now: Optional[float] = None) -> None:
     """Median dollar volume of the last 20 finished days, and the first price we hold."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     names = list(symbols)
     if not names:
         return
@@ -318,7 +318,7 @@ def search(conn, limit: int = 100, universe: Optional[str] = None, symbol: Optio
 
 def status(r: Mapping[str, Any], now: Optional[float] = None) -> Dict[str, Optional[str]]:
     """What can be done with it: None is yes, a text says why not. The live quote is checked with each order."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     fresh = _judge({**r, "at": r["updated_at"].timestamp()}, None, now)
     held = max(r["days"], r.get("stats_days") or 0)   # measured daily, or already in our own history
     view = None if held else "no prices loaded yet"

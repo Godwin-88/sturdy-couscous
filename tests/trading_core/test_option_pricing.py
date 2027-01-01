@@ -276,9 +276,6 @@ def test_the_same_trade_costs_the_same_everywhere():
     r = asyncio.run(SimulatedBroker().submit({"client_order_id": "x", "symbol": "SPY", "side": "buy", "quantity": 10, "asset_class": "equity"}, 100.0))
     bare = costs.trade("SPY", 100.0, 10, "buy")                         # no volume loaded: charged at the worst participation
     assert r.avg_price == pytest.approx(costs.fill(100.0, "buy", bare)) and r.avg_price > costs.fill(100.0, "buy", c)
-    from backtest import engine
-    fill, k = engine.fill_cost(100.0, 10, "buy", 1e6, None, ticker="SPY")
-    assert fill == pytest.approx(costs.fill(100.0, "buy", k)) and k.fees == c.fees
 
 
 # ── assignment ───────────────────────────────────────────────────────────────

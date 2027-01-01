@@ -229,7 +229,7 @@ def statuses(conn) -> Dict[str, str]:
         return {r["strategy"]: r["status"] for r in cur.fetchall()}
 
 
-def track_record(conn, source: str) -> List[float]:
+def track_record(conn, source: str, since=None) -> List[float]:
     """Net returns of independent bets, oldest first: sign(score)·return − round-trip cost.
 
     One figure per holding period: the mean over instruments of the forecasts made in
@@ -238,11 +238,12 @@ def track_record(conn, source: str) -> List[float]:
     (Sharpe, promotion, strategy breaker) assume separate bets.
     Money is measured after costs; skill (IC) stays gross, because the sizer charges
     costs separately and charging them there too would count twice.
+    `since`: only forecasts made from that time on.
     """
     with _db()(conn) as cur:
         cur.execute("SELECT session, horizon_days, score, fwd_return, cost FROM signal_outcomes WHERE source = %s "
-                    "AND scored AND resolved_at IS NOT NULL AND excluded IS NULL ORDER BY session, ticker",
-                    (source,))
+                    "AND scored AND resolved_at IS NOT NULL AND excluded IS NULL AND (%s::timestamptz IS NULL OR created_at >= %s) ORDER BY session, ticker",
+                    (source, since, since))
         rows = cur.fetchall()
     by_session: Dict[Any, List[dict]] = {}
     for r in rows:

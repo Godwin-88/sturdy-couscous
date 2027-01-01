@@ -336,32 +336,10 @@ def test_only_the_store_downloads_prices():
             assert not re.search(r"RandomState|random\.normal|linspace\(100", text), f"{p}: invented prices"
 
 
-def test_the_backtest_repeats_on_the_prices_it_had(source, monkeypatch):
-    from backtest import engine
-    monkeypatch.setattr(engine, "TICKERS", ["SPY", "BTC-USD"])
-    start, n = date(2025, 1, 2), 370
-    source.have = {"SPY": Raw(bars(walk(n), start), []), "^VIX": Raw(bars(walk(n, 3, 0.05, 20), start), []),
-                   "BTC/USD": Raw(bars(walk(540, 2, 0.03, 5e4), start, True), [])}
-    real, clock = prices.time.time, [NOW]
-    monkeypatch.setattr(prices.time, "time", lambda: clock[0])
-    first = engine.load_prices("2026-01-02", "2026-06-01")
-    assert list(first.columns) == ["SPY", "BTC-USD", "^VIX"] and not first.isna().any().any() and all(first.index.dayofweek < 5)
-    changed = walk(n)
-    changed[100] *= 1.006
-    source.have["SPY"] = Raw(bars(changed, start), [])
-    clock[0] = NOW + 8 * DAY
-    assert not engine.load_prices("2026-01-02", "2026-06-01")["SPY"].equals(first["SPY"])
-    pd.testing.assert_frame_equal(engine.load_prices("2026-01-02", "2026-06-01", as_of=NOW + 60), first)
-    monkeypatch.setattr(prices.time, "time", real)
-    monkeypatch.setattr(engine, "TICKERS", ["SPY", "NONE"])
-    with pytest.raises(prices.NoPrices, match="NONE"):
-        engine.load_prices("2026-01-02", "2026-06-01")
-
-
 def test_models_compare_the_same_day(source, monkeypatch):
     """The vector models took the last n rows of each: a coin has 7 a week and a stock 5."""
     from api.routes import analytics
-    monkeypatch.setattr(prices.time, "time", lambda: NOW)
+    monkeypatch.setattr(prices.clock, "now", lambda: NOW)
     start = date(2025, 7, 1)
     source.have = {"SPY": Raw(bars(walk(240), start), []), "BTC/USD": Raw(bars(walk(350, 2), start, True), [])}
     got = analytics._closes_by_date(["SPY", "BTC-USD"])

@@ -11,7 +11,7 @@ import { sectionUrl } from "@/lib/nav";
 const time = (s: string) => new Date(s).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 const NAME: Record<string, string> = {
   risk_model: "Risk figure", expiry: "Option expiry", kill_switch: "Trading switch", backup: "Backups", disk: "Disk", agent: "Agent", broker: "Broker",
-  cycles: "Cycles", quotes: "Quotes", comparison: "Comparison with the broker", answers: "Answers of the broker", fills: "Fills",
+  cycles: "Cycles", quotes: "Quotes", comparison: "Comparison with the broker", answers: "Answers of the broker", fills: "Fills", strategy: "Loss plan", replay: "Live against backtest",
 };
 
 /** Operate, Cases: what went wrong stays here until a person has looked and says why it can be closed. */

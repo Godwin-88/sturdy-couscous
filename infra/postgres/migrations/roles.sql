@@ -5,6 +5,8 @@
 --   ga_app     the API and the agent: read and write, but audit tables only take new rows.
 --   ga_read    dashboards: read, without users, keys or connector settings.
 --   ga_backup  copies the database and records its runs.
+--   ga_test    a test over the past: reads here, writes only in a schema of its own (agent/trading/sandbox.py). Nobody logs in
+--              with it; ga_app puts it on.
 --
 -- Passwords are set by start.sh, never here.
 \set ON_ERROR_STOP on
@@ -12,7 +14,7 @@ BEGIN;
 DO $$
 DECLARE r RECORD;
 BEGIN
-    FOR r IN SELECT * FROM (VALUES ('ga_owner', 'NOLOGIN'), ('ga_app', 'LOGIN'), ('ga_read', 'LOGIN'), ('ga_backup', 'LOGIN REPLICATION')) t(name, opts)
+    FOR r IN SELECT * FROM (VALUES ('ga_owner', 'NOLOGIN'), ('ga_test', 'NOLOGIN'), ('ga_app', 'LOGIN'), ('ga_read', 'LOGIN'), ('ga_backup', 'LOGIN REPLICATION')) t(name, opts)
     LOOP
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r.name) THEN
             BEGIN
@@ -71,7 +73,7 @@ DECLARE t TEXT;
 BEGIN
     FOREACH t IN ARRAY ARRAY['risk_decisions', 'order_events', 'fills', 'reconciliation_runs', 'evidence_entries', 'evidence_checks',
                              'evidence_store', 'cash_entries', 'trading_control_log', 'connector_log', 'system_events', 'system_event_days', 'yield_curve', 'news_items',
-                             'regime_models', 'regime_states', 'iv_surface', 'risk_forecasts', 'risk_results']
+                             'regime_models', 'regime_states', 'iv_surface', 'risk_forecasts', 'risk_results', 'trial_log', 'locked_looks', 'loss_plans', 'decision_steps', 'decision_results']
     LOOP
         IF to_regclass('public.' || t) IS NOT NULL THEN
             EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON public.%I FROM ga_app', t);
@@ -109,6 +111,23 @@ BEGIN
             EXECUTE format('REVOKE ALL ON public.%I FROM ga_read', t);
         ELSE
             EXECUTE format('GRANT SELECT ON public.%I TO ga_read', t);
+        END IF;
+    END LOOP;
+END $$;
+
+-- ga_test: reads what ga_read does, and may make a schema in this database. ga_app does not inherit any of it.
+GRANT USAGE ON SCHEMA public TO ga_test;
+DO $$
+DECLARE t TEXT;
+BEGIN
+    EXECUTE format('GRANT CREATE, TEMPORARY ON DATABASE %I TO ga_test', current_database());
+    EXECUTE 'GRANT ga_test TO ga_app WITH INHERIT FALSE, SET TRUE';
+    FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public'
+    LOOP
+        IF t ~ '(user|credential|connector|secret|password|token|api_key)' THEN
+            EXECUTE format('REVOKE ALL ON public.%I FROM ga_test', t);
+        ELSE
+            EXECUTE format('GRANT SELECT ON public.%I TO ga_test', t);
         END IF;
     END LOOP;
 END $$;

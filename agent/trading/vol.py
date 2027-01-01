@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import json
 import math
-import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from loguru import logger
 
+from common import clock
 from common.db import connect
 
 from . import agenda, market, prices
@@ -74,7 +74,7 @@ def _ask(symbol: str, horizon: int, now: float, history: bool = False) -> Tuple[
 def forecast(symbol: str, horizon: int, now: Optional[float] = None) -> Dict[str, Any]:
     """Volatility of the next `horizon` sessions. `daily` for a price or a size, `daily_risk` for a limit; `vol` the
     same as a yearly figure on 252 sessions (365 days for a coin)."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     out = dict(_ask(symbol, horizon, now)[0])
     per_year = 365 if prices.kind(symbol) == "crypto" else YEAR
     out["daily"], out["daily_risk"] = out["vol"] / math.sqrt(YEAR), out["vol_risk"] / math.sqrt(YEAR)
@@ -157,7 +157,7 @@ def _kind(r: Mapping[str, Any]) -> str:
 
 def surface(underlying: str, now: Optional[float] = None) -> Dict[str, Any]:
     """The surface of this moment, kept for five minutes, with our forecast beside each level."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     key = ("s", underlying)
     if key in _kept and 0 <= now - _kept[key][0] < 300:
         return _kept[key][1]
@@ -183,7 +183,7 @@ def store(conn, underlying: str, s: Mapping[str, Any], now: float) -> bool:
 
 def refresh(names: Sequence[str], now: Optional[float] = None) -> Dict[str, str]:
     """In the last half hour of a session: the day's surface of each name that has none yet. {name: what happened}"""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     s, day = agent_module("agency.sessions"), pc.today(now)
     t = datetime.fromtimestamp(now, timezone.utc)
     if not s.place(t)[1] or s.place(t + timedelta(minutes=30))[1]:
@@ -224,7 +224,7 @@ def stored(conn, underlying: str, horizon: int, before: date) -> List[Tuple[date
 
 def iv_rank(underlying: str, now: Optional[float] = None) -> Optional[float]:
     """Share of the last 252 stored days with a lower 30-day volatility than the newest (HR5); None under 60 days."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     with connect() as conn:
         rows = stored(conn, underlying, 21, pc.today(now) + timedelta(days=1))[-253:]
     return _rank([r[1] for r in rows[:-1]], rows[-1][1]) if len(rows) > 60 else None
@@ -245,7 +245,7 @@ def premium(underlying: str, now: Optional[float] = None, live: bool = True) -> 
     It is a comparison, not an order: selling what is dear still loses most in a crash."""
     import numpy as np
 
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     f = _bars(underlying, now)
     r = np.diff(np.log(f["Close"].to_numpy())).tolist()
     fitted, why = None, None

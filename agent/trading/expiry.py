@@ -14,9 +14,10 @@ as possible, the gate refuses new risk in the name, and reconciliation waits.
 
 from __future__ import annotations
 
-import time as _time
 from datetime import datetime, time, timezone
 from typing import Any, Dict, List, Mapping, Optional
+
+from common import clock
 
 from loguru import logger
 
@@ -75,7 +76,7 @@ def quotes_for(insts) -> Dict[str, Any]:
 
 
 def report(conn, now: Optional[float] = None, quotes: Optional[Mapping[str, Any]] = None) -> Dict[str, List[dict]]:
-    now = now if now is not None else _time.time()
+    now = now if now is not None else clock.now()
     held = [h for h in gate.snapshot(conn, now).holdings if h.instrument.option and h.quantity]
     due = [(h, market.sessions_until(h.instrument.option.expiry, now)) for h in held]
     today = market.today(now)
@@ -93,7 +94,7 @@ def report(conn, now: Optional[float] = None, quotes: Optional[Mapping[str, Any]
         quotes = quotes_for([h.instrument for h in [*(h for h, _ in near), *calls]])
     out["assignments"] = assignments(conn, now, quotes, calls)
     limits = gate.controls.load_limits(conn)
-    clock = datetime.fromtimestamp(now, tz=timezone.utc).astimezone(market._sessions().NEW_YORK).time()
+    local = datetime.fromtimestamp(now, tz=timezone.utc).astimezone(market._sessions().NEW_YORK).time()
     for h, n in near:
         i, o = h.instrument, h.instrument.option
         s, q = quotes.get(o.underlying), quotes.get(i.symbol)
@@ -104,7 +105,7 @@ def report(conn, now: Optional[float] = None, quotes: Optional[Mapping[str, Any]
         out["alerts"].append({"symbol": i.symbol, "underlying": o.underlying, "sessions": n, "contracts": h.quantity,
                               "spot": spot, "strike": o.strike, "day_loss_share": ratio})
         gap = abs(spot - o.strike) / spot if spot else None
-        late = n == 1 and clock >= PROPOSE_FROM
+        late = n == 1 and local >= PROPOSE_FROM
         if n <= 0 and (gap is None or gap <= EXPIRY_DAY_BAND):
             why = "expires today and is within 2% of its strike"
         elif late and (gap is None or vol is None or gap <= vol):

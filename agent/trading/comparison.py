@@ -9,13 +9,12 @@ real broker need a good comparison at most `MAX_AGE` old; an exit never does.
 from __future__ import annotations
 
 import asyncio
-import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
 from loguru import logger
 
-from common import events
+from common import clock, events
 from common.connectors import BrokerUnavailable
 from common.connectors.venues import VenueError
 
@@ -131,7 +130,7 @@ def moving(conn, venue: str) -> set:
 
 def status(conn, venues, now: Optional[float] = None) -> List[Dict[str, Any]]:
     """For the screens: each broker in use, when it was last compared, and what is wrong."""
-    now = now if now is not None else time.time()
+    now = now if now is not None else clock.now()
     iso = lambda t: datetime.fromtimestamp(t, tz=timezone.utc).isoformat() if t is not None else None  # noqa: E731
     out = []
     for v in venues:

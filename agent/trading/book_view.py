@@ -14,9 +14,9 @@ What cannot be known is None and named in `unknown`; it is never left out silent
 
 from __future__ import annotations
 
-import time
 from typing import Any, Dict, List, Mapping, Optional
 
+from common import clock
 from common.db import connect
 
 from . import controls, expiry, gate, market, pricing_context as pc, scores
@@ -45,7 +45,7 @@ def _rows(conn) -> Dict[str, Dict[str, Any]]:
 
 
 def view(now: Optional[float] = None, quotes: Optional[Mapping[str, "gateway.Quote"]] = None) -> Dict[str, Any]:
-    now = now or time.time()
+    now = now or clock.now()
     with connect() as conn:
         snap, limits, rows = gate.snapshot(conn, now), controls.load_limits(conn), _rows(conn)
         charge = scores.charge(conn)

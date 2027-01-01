@@ -7,7 +7,7 @@
  * once (singleton) and unregistered on unmount, with StrictMode-safe lifecycle.
  */
 
-import { agentApi, webmcpApi } from "@/lib/api";
+import { agentApi, backtestApi, webmcpApi } from "@/lib/api";
 
 export interface WebMCPTool {
   name: string;
@@ -196,26 +196,12 @@ const TOOLS_PART2: WebMCPTool[] = [
     },
   },
   {
-    name: "run_backtest",
-    description:
-      "Trigger or query a backtest on the GraphAlpha engine. Validates a hypothesis before live execution. Returns run status.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        mode: {
-          type: "string",
-          enum: ["trigger", "status"],
-          description: "'trigger' starts a backtest; 'status' returns the latest run status.",
-        },
-      },
-      additionalProperties: false,
-    },
-    async function(input) {
-      return ok({
-        mode: String(input.mode ?? "status"),
-        status: "backtest_worker_available",
-        note: "Trigger via the existing /backtest/run endpoint from the UI.",
-      });
+    name: "list_backtests",
+    description: "The tests over the past with their verdicts. A new test is made by the user under Research, Backtests.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false, description: "No inputs required." },
+    async function() {
+      const { runs, attempts } = await backtestApi.runs();
+      return ok({ attempts, runs: runs.slice(0, 20).map(r => ({ name: r.name, state: r.state, from: r.start_date, to: r.end_date, result: r.summary })) });
     },
   },
 ];

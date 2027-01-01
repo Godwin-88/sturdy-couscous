@@ -15,11 +15,10 @@ TRADING_ALLOW_LIVE=true (see agent/trading/live.py).
 from __future__ import annotations
 
 import os
-import time
 from datetime import datetime, timezone
 from typing import Any
 
-from common import events
+from common import clock, events
 from loguru import logger
 
 try:  # imported as agent.execution_agent (API) or execution_agent (agent container)
@@ -97,7 +96,7 @@ class ExecutionAgent:
         """An option order still moving along its prices belongs to that task: between a cancel
         and the next attempt the broker's view would read as cancelled."""
         n = len((o.get("payload") or {}).get("ladder") or [])
-        age = (datetime.now(timezone.utc) - o["created_at"]).total_seconds()
+        age = (clock.utc() - o["created_at"]).total_seconds()
         return n > 0 and age < (n + 1) * (option_orders.STEP_SECONDS + 10)
 
     async def sync_open_orders(self) -> int:
@@ -158,7 +157,7 @@ class ExecutionAgent:
                 updated += int(applied)
                 if applied:
                     at = info.get("filled_at")  # when the broker filled it, if it says so
-                    lag = time.time() - at if at else None
+                    lag = clock.now() - at if at else None
                     events.event("fill", client_order_id=coid, symbol=row["symbol"], broker=row["venue"], filled_qty=info["filled_qty"],
                                  lag_s=lag, duration_ms=lag * 1000 if lag is not None else None)
             end = _ALPACA_TERMINAL.get(info["status"])

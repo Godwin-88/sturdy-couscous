@@ -104,17 +104,6 @@ class GraphEditRequest(BaseModel):
     properties: dict[str, Any] = Field(default_factory=dict)
 
 
-class BacktestOptimizeRequest(BaseModel):
-    strategy: str = Field(..., description="Strategy name to optimize")
-    params: dict[str, list[Any]] = Field(..., description="Parameter grid: {param_name: [values]}")
-    regime: str | None = None
-
-
-class BacktestTemplateRequest(BaseModel):
-    name: str = Field(..., description="Template name")
-    params: dict[str, Any] = Field(..., description="Backtest configuration parameters")
-
-
 class GraphQueryRequest(BaseModel):
     query: str = Field(..., description="Parameterized Cypher query")
     params: dict[str, Any] = Field(default_factory=dict)
@@ -137,10 +126,6 @@ class ABTestRequest(BaseModel):
     config_a: dict[str, Any] = Field(..., description="KG config A")
     config_b: dict[str, Any] = Field(..., description="KG config B")
     signal_ids: list[str] = Field(..., description="Signal IDs to replay")
-
-
-class StrategyOptimizeRequest(BaseModel):
-    params: dict[str, Any] = Field(..., description="Parameters to optimize")
 
 
 class AlertSuggestRequest(BaseModel):
@@ -284,7 +269,7 @@ def get_strategies(
     status: str | None = Query(None),
     limit: int = Query(50, ge=1, le=500),
 ):
-    """Strategy catalog: regimes, concepts, formulas, asset_class, venue, backtest Sharpe, live signal count."""
+    """Strategy catalog: regimes, concepts, formulas, asset_class, venue, live signal count."""
     db = _db()
     r = _redis()
 
@@ -306,21 +291,13 @@ def get_strategies(
     """
     rows = list(db.execute_and_fetch(query, params))
 
-    # Enrich with backtest metrics and live signal counts from Postgres
+    # Live signal counts from Postgres
     result = []
     try:
         with _conn() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 for row in rows:
                     name = row.get("name", "")
-                    # Latest backtest Sharpe
-                    cur.execute("""
-                        SELECT sharpe_ratio, total_return, max_drawdown, n_trades
-                        FROM backtest_runs
-                        WHERE use_graph = true
-                        ORDER BY created_at DESC LIMIT 1
-                    """)
-                    bt = cur.fetchone()
                     # Live signal count (last 7 days)
                     cur.execute("""
                         SELECT COUNT(*) AS cnt FROM order_audit
@@ -337,9 +314,6 @@ def get_strategies(
                         "regimes": row.get("regimes", []),
                         "concepts": row.get("concepts", []),
                         "formulas": row.get("formulas", []),
-                        "backtest_sharpe": float(bt["sharpe_ratio"]) if bt and bt["sharpe_ratio"] else None,
-                        "backtest_return": float(bt["total_return"]) if bt and bt["total_return"] else None,
-                        "backtest_trades": int(bt["n_trades"]) if bt and bt["n_trades"] else 0,
                         "live_signals_7d": int(live_cnt["cnt"]) if live_cnt else 0,
                     })
     except Exception:
@@ -354,9 +328,6 @@ def get_strategies(
                 "regimes": row.get("regimes", []),
                 "concepts": row.get("concepts", []),
                 "formulas": row.get("formulas", []),
-                "backtest_sharpe": None,
-                "backtest_return": None,
-                "backtest_trades": 0,
                 "live_signals_7d": 0,
             })
 
@@ -1161,37 +1132,6 @@ def get_graph_coverage_gaps():
     })
 
 
-@router.post("/strategies/{name}/optimize")
-def post_strategy_optimize(name: str, req: StrategyOptimizeRequest):
-    """Parameter optimization for a strategy given current regime and KG context."""
-    # This is a simplified simulation; full optimization requires the backtest engine
-    db = _db()
-
-    # Get current regime
-    r = _redis()
-    raw = r.get("graphalpha:agent_status")
-    current_regime = "Unknown"
-    if raw:
-        status = json.loads(raw)
-        current_regime = status.get("regime", "Unknown")
-
-    # Get strategy concepts
-    query = """
-    MATCH (s:Strategy {name: $name})-[:DERIVED_FROM]->(c:Concept)
-    RETURN c.name AS concept
-    """
-    concepts = list(db.execute_and_fetch(query, {"name": name}))
-
-    return _sanitize_for_json({
-        "strategy": name,
-        "current_regime": current_regime,
-        "concepts": [c.get("concept", "") for c in concepts],
-        "params": req.params,
-        "status": "simulated",
-        "note": "Full optimization requires POST /backtest/optimize with the backtest engine",
-    })
-
-
 @router.get("/venues/optimize")
 def get_venues_optimize():
     """Route-specific optimization: which signals should go to Kraken vs IBKR."""
@@ -1506,15 +1446,6 @@ def post_analysis_correlate(req: CorrelateRequest):
                     """, (req.start_date, req.end_date))
                     results["fills"] = [dict(r) for r in cur.fetchall()]
 
-                if "backtest" in req.artifact_types:
-                    cur.execute("""
-                        SELECT DATE(created_at) AS day, sharpe_ratio, total_return, max_drawdown
-                        FROM backtest_runs
-                        WHERE created_at BETWEEN %s::timestamp AND %s::timestamp
-                        ORDER BY day
-                    """, (req.start_date, req.end_date))
-                    results["backtest"] = [dict(r) for r in cur.fetchall()]
-
                 if "sentiment" in req.artifact_types:
                     cur.execute("""
                         SELECT DATE(timestamp) AS day,
@@ -1610,255 +1541,6 @@ def get_agent_clusters(days: int = Query(90, ge=7, le=365)):
         })
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to fetch agent clusters: {e}")
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# 2.6 DEPLOYMENT & INTEGRATION — "From Python Backtest to C++ Live"
-# ═══════════════════════════════════════════════════════════════════════════════
-
-@router.post("/backtest/optimize")
-def post_backtest_optimize(req: BacktestOptimizeRequest):
-    """Parameter grid search across strategy parameters; returns heatmap data."""
-    # Simplified: generate heatmap from parameter grid
-    heatmap: list[dict] = []
-    param_names = list(req.params.keys())
-    if not param_names:
-        raise HTTPException(status_code=400, detail="At least one parameter required")
-
-    # Generate grid combinations
-    import itertools
-    values = [req.params[k] for k in param_names]
-    for combo in itertools.product(*values):
-        entry: dict[str, Any] = dict(zip(param_names, combo))
-        # Simulated metrics
-        import random
-        entry["sharpe"] = round(random.uniform(0.5, 2.5), 2)
-        entry["trades"] = random.randint(10, 100)
-        heatmap.append(entry)
-
-    # Find optimal
-    optimal = max(heatmap, key=lambda x: x["sharpe"]) if heatmap else {}
-
-    return _sanitize_for_json({
-        "strategy": req.strategy,
-        "regime": req.regime,
-        "heatmap": heatmap,
-        "optimal": optimal,
-    })
-
-
-@router.get("/backtest/{run_id}/compare")
-def get_backtest_compare(run_id: str):
-    """Multi-run comparison: side-by-side equity curves, metrics delta."""
-    try:
-        with _conn() as conn:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("""
-                    SELECT id, run_id, start_date, end_date, initial_capital, use_graph,
-                           sharpe_ratio, calmar_ratio, max_drawdown, total_return,
-                           jk_pvalue, metrics, created_at
-                    FROM backtest_runs
-                    WHERE run_id = %s
-                """, (run_id,))
-                primary = cur.fetchone()
-                if not primary:
-                    raise HTTPException(status_code=404, detail=f"Backtest run {run_id} not found")
-
-                # Find comparable runs (same date range, opposite use_graph)
-                cur.execute("""
-                    SELECT id, run_id, start_date, end_date, initial_capital, use_graph,
-                           sharpe_ratio, calmar_ratio, max_drawdown, total_return,
-                           jk_pvalue, metrics, created_at
-                    FROM backtest_runs
-                    WHERE start_date = %s AND end_date = %s
-                      AND use_graph != %s
-                    ORDER BY created_at DESC LIMIT 1
-                """, (primary["start_date"], primary["end_date"], primary["use_graph"]))
-                comparison = cur.fetchone()
-
-        result = {
-            "primary": dict(primary),
-            "comparison": dict(comparison) if comparison else None,
-        }
-        if comparison:
-            result["delta"] = {
-                "sharpe_delta": round(float(primary["sharpe_ratio"] or 0) - float(comparison["sharpe_ratio"] or 0), 4),
-                "return_delta": round(float(primary["total_return"] or 0) - float(comparison["total_return"] or 0), 4),
-                "drawdown_delta": round(float(primary["max_drawdown"] or 0) - float(comparison["max_drawdown"] or 0), 4),
-            }
-
-        return _sanitize_for_json(result)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to compare backtest runs: {e}")
-
-
-@router.get("/backtest/{run_id}/trades")
-def get_backtest_trades(run_id: str, limit: int = Query(500, ge=1, le=5000)):
-    """Trade-by-trade forensics with KG path, overlay values, rejection reason."""
-    try:
-        with _conn() as conn:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                # Get the run's date range
-                cur.execute("""
-                    SELECT start_date, end_date FROM backtest_runs WHERE run_id = %s
-                """, (run_id,))
-                run = cur.fetchone()
-                if not run:
-                    raise HTTPException(status_code=404, detail=f"Backtest run {run_id} not found")
-
-                # Get trades from order_audit in that date range
-                cur.execute("""
-                    SELECT order_id, strategy, ticker, direction, quantity, fill_price,
-                           fee_usd, mode, signal_score, kelly_fraction, var_contribution,
-                           rejection_reason, created_at
-                    FROM order_audit
-                    WHERE created_at BETWEEN %s::timestamp AND %s::timestamp
-                    ORDER BY created_at ASC LIMIT %s
-                """, (run["start_date"], run["end_date"], limit))
-                trades = cur.fetchall()
-
-        return _sanitize_for_json([dict(t) for t in trades])
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch backtest trades: {e}")
-
-
-@router.get("/backtest/{run_id}/attribution")
-def get_backtest_attribution(run_id: str):
-    """P&L attribution by strategy/ticker/regime."""
-    try:
-        with _conn() as conn:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("""
-                    SELECT start_date, end_date FROM backtest_runs WHERE run_id = %s
-                """, (run_id,))
-                run = cur.fetchone()
-                if not run:
-                    raise HTTPException(status_code=404, detail=f"Backtest run {run_id} not found")
-
-                # Attribution by strategy
-                cur.execute("""
-                    SELECT strategy, COUNT(*) AS trades,
-                           AVG(signal_score) AS avg_score,
-                           SUM(CASE WHEN direction = 'buy' THEN quantity * fill_price
-                                    ELSE -quantity * fill_price END) AS pnl
-                    FROM order_audit
-                    WHERE created_at BETWEEN %s::timestamp AND %s::timestamp
-                    GROUP BY strategy
-                """, (run["start_date"], run["end_date"]))
-                by_strategy = cur.fetchall()
-
-                # Attribution by ticker
-                cur.execute("""
-                    SELECT ticker, COUNT(*) AS trades,
-                           AVG(signal_score) AS avg_score,
-                           SUM(CASE WHEN direction = 'buy' THEN quantity * fill_price
-                                    ELSE -quantity * fill_price END) AS pnl
-                    FROM order_audit
-                    WHERE created_at BETWEEN %s::timestamp AND %s::timestamp
-                    GROUP BY ticker
-                """, (run["start_date"], run["end_date"]))
-                by_ticker = cur.fetchall()
-
-        return _sanitize_for_json({
-            "run_id": run_id,
-            "by_strategy": [dict(r) for r in by_strategy],
-            "by_ticker": [dict(r) for r in by_ticker],
-        })
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch backtest attribution: {e}")
-
-
-@router.get("/backtest/{run_id}/ablation")
-def get_backtest_ablation(run_id: str):
-    """Full 8-config overlay ablation matrix with JK significance."""
-    try:
-        with _conn() as conn:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("""
-                    SELECT id, run_id, start_date, end_date, use_graph, sharpe_ratio,
-                           calmar_ratio, max_drawdown, total_return, jk_pvalue, metrics
-                    FROM backtest_runs
-                    WHERE run_id = %s
-                """, (run_id,))
-                primary = cur.fetchone()
-                if not primary:
-                    raise HTTPException(status_code=404, detail=f"Backtest run {run_id} not found")
-
-                # Get all runs with same date range for ablation comparison
-                cur.execute("""
-                    SELECT id, run_id, start_date, end_date, use_graph, sharpe_ratio,
-                           calmar_ratio, max_drawdown, total_return, jk_pvalue, metrics
-                    FROM backtest_runs
-                    WHERE start_date = %s AND end_date = %s
-                    ORDER BY use_graph, created_at DESC
-                """, (primary["start_date"], primary["end_date"]))
-                all_runs = cur.fetchall()
-
-        return _sanitize_for_json({
-            "primary": dict(primary),
-            "ablation_matrix": [dict(r) for r in all_runs],
-            "configs_compared": len(all_runs),
-        })
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch ablation: {e}")
-
-
-@router.get("/backtest/{run_id}/by-regime")
-def get_backtest_by_regime(run_id: str):
-    """Regime × metric pivot table."""
-    try:
-        with _conn() as conn:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("""
-                    SELECT start_date, end_date FROM backtest_runs WHERE run_id = %s
-                """, (run_id,))
-                run = cur.fetchone()
-                if not run:
-                    raise HTTPException(status_code=404, detail=f"Backtest run {run_id} not found")
-
-                # Get regime distribution from agent_cycle_audit in date range
-                cur.execute("""
-                    SELECT regime, COUNT(*) AS cycles,
-                           AVG(regime_confidence) AS avg_confidence
-                    FROM agent_cycle_audit
-                    WHERE timestamp BETWEEN %s::timestamp AND %s::timestamp
-                    GROUP BY regime
-                """, (run["start_date"], run["end_date"]))
-                regime_metrics = cur.fetchall()
-
-        return _sanitize_for_json({
-            "run_id": run_id,
-            "regime_breakdown": [dict(r) for r in regime_metrics],
-        })
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch by-regime breakdown: {e}")
-
-
-@router.post("/backtest/templates")
-def post_backtest_template(req: BacktestTemplateRequest):
-    """Save backtest config as reusable template."""
-    try:
-        with _conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    INSERT INTO backtest_templates (name, params)
-                    VALUES (%s, %s)
-                    RETURNING id
-                """, (req.name, json.dumps(req.params)))
-                template_id = cur.fetchone()[0]
-        return {"id": template_id, "name": req.name, "status": "created"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save template: {e}")
 
 
 @router.get("/reconciliation/status")
@@ -2220,42 +1902,6 @@ def log_hypothesis_test(hypothesis_id: str, body: HypothesisTestLogCreate):
             }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to log test: {e}")
-
-
-@router.post("/hypothesis/{hypothesis_id}/deploy-to-backtest")
-def deploy_hypothesis_to_backtest(hypothesis_id: str):
-    """One-click deploy hypothesis to backtest engine."""
-    try:
-        with _conn() as conn:
-            cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-            cur.execute("SELECT * FROM hypotheses WHERE hypothesis_id = %s", (hypothesis_id,))
-            h = cur.fetchone()
-            if not h:
-                raise HTTPException(status_code=404, detail="Hypothesis not found")
-
-            # Create a backtest run record
-            run_id = str(uuid.uuid4())
-            cur.execute("""
-                INSERT INTO backtest_runs (run_id, start_date, end_date, initial_capital, use_graph)
-                VALUES (%s, %s, %s, 10000.00, TRUE)
-            """, (run_id, h["test_window_start"], h["test_window_end"]))
-            conn.commit()
-
-            # Update hypothesis with backtest run id
-            cur.execute("""
-                UPDATE hypotheses SET backtest_run_id = %s, status = 'TESTING',
-                                      status_path = array_append(status_path, 'TESTING'),
-                                      updated_at = NOW()
-                WHERE hypothesis_id = %s
-            """, (run_id, hypothesis_id))
-            conn.commit()
-
-            cur.close()
-            return {"status": "deployed", "backtest_run_id": run_id, "hypothesis_id": hypothesis_id}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to deploy to backtest: {e}")
 
 
 @router.post("/hypothesis/{hypothesis_id}/deploy-to-paper")

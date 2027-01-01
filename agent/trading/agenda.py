@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import html
 import re
-import time
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from loguru import logger
 
+from common import clock
 from common.connectors import env
 from common.db import connect
 
@@ -92,7 +92,7 @@ def _fred() -> List[Event]:
     if not key:
         raise NotSet("FRED")
     try:
-        return fred(key, time.time(), lambda url, params: httpx.get(url, params=params, timeout=20))
+        return fred(key, clock.now(), lambda url, params: httpx.get(url, params=params, timeout=20))
     except httpx.HTTPError as exc:
         raise ConnectionError(type(exc).__name__) from None
 
@@ -107,7 +107,7 @@ def results(symbol: str) -> List[Event]:
     f = yf.Ticker(symbol.replace(".", "-")).get_earnings_dates(limit=24)
     if f is None or f.empty:
         raise ValueError("no dates of results")
-    now, out = datetime.now(timezone.utc), {}
+    now, out = clock.utc(), {}
     for t in f.index:
         t = t.tz_convert("America/New_York")
         # Midnight stands for "time not known". A date ahead comes without a confirmation, so it is an estimate.
@@ -162,7 +162,7 @@ def _class(symbol: str) -> Optional[str]:
 
 def refresh(symbols: Iterable[str] = (), now: Optional[float] = None) -> Dict[str, str]:
     """Read what is over a day old: the economic calendar, and the results of these companies. {source or symbol: what happened}"""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     stocks = [s for s in dict.fromkeys(symbols) if _class(s) == "stock"]
     have, out = _loaded([US, *stocks]), {}
     due = lambda name, source: (name, source) not in have or now - have[(name, source)][0].timestamp() > AGAIN      # noqa: E731
@@ -190,7 +190,7 @@ def _rows(name: str, day: date, until: date, sources: Sequence[str]) -> List[Dic
 
 def reports(until: date, now: Optional[float] = None) -> Tuple[List[Dict[str, Any]], List[str]]:
     """(economic reports from today to `until`, what is not known and why)."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     have, good, unknown = _loaded([US]), [], []
     for s, what in MACRO.items():
         t, reach = have.get((US, s), (None, None))
@@ -205,7 +205,7 @@ def reports(until: date, now: Optional[float] = None) -> Tuple[List[Dict[str, An
 
 def coming(symbol: str, until: date, now: Optional[float] = None) -> List[Dict[str, Any]]:
     """Results of `symbol` from today to `until`. Raises `Unknown`."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     name, day = prices.canonical(symbol), _today(now)
     kind = _class(name)
     if kind in ("fund", "crypto"):
@@ -229,7 +229,7 @@ def coming(symbol: str, until: date, now: Optional[float] = None) -> List[Dict[s
 # ── the move ─────────────────────────────────────────────────────────────────
 def past_moves(symbol: str, now: Optional[float] = None) -> List[Dict[str, Any]]:
     """Close-to-close move over each past publication of results, oldest first. One without a time of day is left out."""
-    now = time.time() if now is None else now
+    now = clock.now() if now is None else now
     name, day = prices.canonical(symbol), _today(now)
     with connect() as conn, conn.cursor() as cur:
         cur.execute("""SELECT day, at FROM calendar_events WHERE name = %s AND kind = 'results' AND dropped_at IS NULL AND NOT estimated AND day < %s

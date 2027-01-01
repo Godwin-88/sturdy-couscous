@@ -47,6 +47,17 @@ def test_nobody_else_opens_a_connection():
     assert sorted(found) == ["api/test_arima.py", "common/db.py"]
 
 
+def test_one_worker_at_a_time_and_the_lock_ends_with_it(db):
+    with pool.only_one(987_001) as first:
+        with pool.only_one(987_001) as second, pool.only_one(987_002) as other:
+            assert first and not second and other
+    with pytest.raises(ZeroDivisionError), pool.only_one(987_001) as mine:
+        assert mine
+        1 / 0
+    with pool.only_one(987_001) as again:
+        assert again
+
+
 def test_every_connection_has_its_limits_and_a_name(db):
     with connect() as conn:
         assert [ask(conn, f"SHOW {k}") for k in ("statement_timeout", "lock_timeout", "idle_in_transaction_session_timeout")] \

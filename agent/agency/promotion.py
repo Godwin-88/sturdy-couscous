@@ -3,7 +3,7 @@
 López de Prado (AFML ch. 14), Bailey & López de Prado (2014): a track record
 earns autonomy only if its Sharpe survives deflation for every trial ever run.
 The trial count is every distinct signal source ever scored plus every logged
-hypothesis test (`hypothesis_test_log`), so testing many ideas raises the bar
+hypothesis test (`hypothesis_test_log`) plus every variant of a backtest (`trial_log`), so testing many ideas raises the bar
 for each of them. The request and decision are stored; replay must agree.
 """
 
@@ -13,8 +13,23 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from common import clock
+
 from . import config, store
 from .combiner import _quant
+
+
+def _plans():
+    from .step import _trading
+    return _trading("loss_plan")
+
+
+def decide(req: Dict[str, Any]) -> Dict[str, Any]:
+    """The engine's rule, and above it the plan's (TUR4): no real money without a loss plan written before."""
+    d = _quant().alpha.promotion({k: v for k, v in req.items() if k != "loss_plan"})
+    if d["approved"] and req.get("requested") == "live" and req.get("current") != "live" and req.get("loss_plan") is False:
+        return {**d, "approved": False, "reason": "it has no loss plan: write down first where it is halved and stopped"}
+    return d
 
 
 def n_trials(conn) -> int:
@@ -26,7 +41,9 @@ def n_trials(conn) -> int:
         if cur.fetchone()[0]:
             cur.execute("SELECT COUNT(*) FROM hypothesis_test_log")
             tests = cur.fetchone()[0] or 0
-    return max(1, int(sources) + int(tests))
+        cur.execute("SELECT count(*) FROM trial_log")          # every variant ever tested on the past, the abandoned ones too (CR2)
+        variants = cur.fetchone()[0]
+    return max(1, int(sources) + int(tests) + int(variants))
 
 
 def current_status(conn, strategy: str) -> str:
@@ -43,6 +60,7 @@ def build_request(conn, strategy: str, requested: str, thresholds: Optional[Dict
         "rules": 2,
         "sells_options": strategy in config.OPTION_SELLERS,
         "first_pass_at": first_pass(conn, strategy, requested),
+        "loss_plan": _plans().current(conn, strategy) is not None,
     }
     th = dict(thresholds or {})
     th.setdefault("label_horizon", 1)  # the record holds one figure per non-overlapping holding period
@@ -72,7 +90,7 @@ def decide_and_apply(conn, strategy: str, requested: str, who: str,
     """Run the promotion decision, store it, and change the status only if approved."""
     q = _quant()
     req = build_request(conn, strategy, requested, thresholds)
-    d = q.alpha.promotion(req)
+    d = decide(req)
     with conn.cursor() as cur:
         cur.execute(
             """INSERT INTO strategy_promotions (strategy, current_status, requested, approved, reason, request,
@@ -127,11 +145,19 @@ def replay(conn, decision_id: int) -> dict:
         raise KeyError(decision_id)
     if "breaker" in row[0]:  # a demotion by the strategy breaker
         b = row[0]["breaker"]
-        again_b = _quant().gateway.strategy_breaker(b["returns"], **b["params"])
+        again_b = _plans().decide(b) if "stop_at" in b else _quant().gateway.strategy_breaker(b["returns"], **b["params"])
         return {"decision_id": decision_id, "identical": again_b == row[1]["breaker"],
                 "recorded": row[1], "replayed": again_b}
-    again = _quant().alpha.promotion(row[0])
+    again = decide(row[0])
     return {"decision_id": decision_id, "identical": again == row[1], "recorded": row[1], "replayed": again}
+
+
+def _brief(conn, source: str) -> dict:
+    """The loss plan in a few fields, and how near the strategy is to it."""
+    st = _plans().state(conn, source)
+    p = st["plan"]
+    return {"fall": st["fall"], "size": st["size"], "says": st["says"], "since": st["since"], "bets": st["bets"],
+            **({k: p[k] for k in ("halve_at", "stop_at", "at", "reason", "made_by", "run_id")} if p else {"halve_at": None, "stop_at": None})}
 
 
 def summary(conn) -> list:
@@ -142,7 +168,7 @@ def summary(conn) -> list:
         sources = [r[0] for r in cur.fetchall()]
     statuses = store.statuses(conn)
     trials = n_trials(conn)
-    evidence = store.evidence(conn, sources, "*", datetime.now(timezone.utc))
+    evidence = store.evidence(conn, sources, "*", clock.utc())
     out = []
     for s in sources:
         r = store.track_record(conn, s)
@@ -160,5 +186,8 @@ def summary(conn) -> list:
             "dsr": sh.get("dsr"),
             "min_track_record": sh.get("min_track_record"),
             "n_trials": trials,
+            "record": q.alpha.record(r, 252 / config.HORIZON_DAYS) if r else None,
+            "sells_options": s in config.OPTION_SELLERS,
+            "plan": _brief(conn, s) if s != "ensemble" else None,
         })
     return out

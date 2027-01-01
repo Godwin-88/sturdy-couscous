@@ -8,8 +8,9 @@ not be read gives `unknown` (comparison.py): no break, no kill switch, and no ch
 from __future__ import annotations
 
 import os
-import time
 from typing import Any, Dict, Iterable, Mapping, Optional
+
+from common import clock
 
 from loguru import logger
 
@@ -58,7 +59,7 @@ def _store(conn, state: str, venue: str, now: Optional[float], checked: int = 0,
         cur.execute("""INSERT INTO reconciliation_runs (ok, state, venue, reason, checked, breaks, halted, created_at)
                        VALUES (%s,%s,%s,%s,%s,%s,%s,to_timestamp(%s))""",
                     (state == "ok", state, venue, reason, checked, jsonb(list(breaks)), halted,
-                     now if now is not None else time.time()))
+                     now if now is not None else clock.now()))
 
 
 def unknown(conn, venue: str, reason: str, now: Optional[float] = None, awaiting=()) -> Dict[str, Any]:
@@ -94,7 +95,7 @@ def _being_filled(conn, venue: str, breaks, tolerance: float, now: Optional[floa
                        AND reason LIKE %s AND id > COALESCE((SELECT MAX(id) FROM reconciliation_runs WHERE venue = %s AND state <> 'unknown'), 0)""",
                     (venue, f"%{FILLING}", venue))
         since = cur.fetchone()[0]
-    return since is None or 0 <= (now if now is not None else time.time()) - since < FILLING_SECONDS
+    return since is None or 0 <= (now if now is not None else clock.now()) - since < FILLING_SECONDS
 
 
 def run(conn, broker_raw: Iterable[Mapping[str, Any]], venue: str = "alpaca",
@@ -104,7 +105,7 @@ def run(conn, broker_raw: Iterable[Mapping[str, Any]], venue: str = "alpaca",
     one side only; a difference in such a symbol is then unknown, and the next cycle decides. In a cycle only
     differences that open orders explain by their size are unknown, and for `FILLING_SECONDS` at most."""
     ledger, broker, awaiting = expiry.split_awaiting(conn, ledger_positions(conn, venue),
-                                                     broker_positions(broker_raw), time.time())
+                                                     broker_positions(broker_raw), clock.now())
     result = gateway.reconcile(ledger, broker, abs_tolerance, rel_tolerance)
     if awaiting:
         logger.warning(f"expired options not settled yet: {[a['symbol'] for a in awaiting]}")

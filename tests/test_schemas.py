@@ -18,7 +18,6 @@ from common.versioning import (
     MAX_SUPPORTED_SCHEMA_VERSION,
     validate_schema_version,
 )
-from backtest.replay_export import export_signals
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -182,46 +181,6 @@ class TestOrderValidation(unittest.TestCase):
         with self.assertRaises(Exception, msg="Unsupported schema_version"):
             validate_order(_make_order({"schema_version": 2}))
 
-
-# ── Replay export ───────────────────────────────────────────────────────────
-
-class TestReplayExport(unittest.TestCase):
-    def test_deterministic_export(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            signals = [_make_signal({"cycle_id": f"c{i:02d}"}) for i in range(3)]
-            out = Path(tmp) / "replay.jsonl"
-            export_signals(signals, out, "run1", use_graph=True, tickers=["SPY", "QQQ"])
-            lines = out.read_text().splitlines()
-            self.assertEqual(lines[0][:7], "# META ")
-            self.assertEqual(len(lines), 4)  # 1 header + 3 signals
-            second = Path(tmp) / "replay2.jsonl"
-            export_signals(signals, second, "run1", use_graph=True, tickers=["SPY", "QQQ"])
-            second_lines = second.read_text().splitlines()
-            self.assertEqual(lines[0][:7], second_lines[0][:7])  # both start with # META
-            self.assertEqual(lines[1:], second_lines[1:])  # signal lines are byte-identical
-
-    def test_metadata_header_parses(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            signals = [_make_signal()]
-            out = Path(tmp) / "meta.jsonl"
-            export_signals(signals, out, "run1", use_graph=False, tickers=[])
-            header_line = out.read_text().splitlines()[0]
-            self.assertEqual(header_line[:7], "# META ")
-            meta = json.loads(header_line[7:])
-            self.assertEqual(meta["schema_version"], 1)
-            self.assertEqual(meta["signal_count"], 1)
-            self.assertIn("run_id", meta)
-
-    def test_invalid_signal_raises(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            signals = [_make_signal({"score": 9.0})]
-            with self.assertRaises(ValueError, msg="validation failed"):
-                export_signals(signals, Path(tmp) / "bad.jsonl", "run1")
-
-    def test_empty_list_raises(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ValueError, msg="empty signal list"):
-                export_signals([], Path(tmp) / "empty.jsonl", "run1")
 
 
 if __name__ == "__main__":

@@ -9,9 +9,10 @@ change, and each leg gets an order row and booked fills.
 from __future__ import annotations
 
 import os
-import time
 import uuid
 from typing import Any, Dict, List, Optional
+
+from common import clock
 
 from loguru import logger
 
@@ -46,7 +47,7 @@ def _routed() -> Optional[Executor]:
 
 
 def _new_coid(agent_name: str) -> str:
-    return f"{agent_name}-{int(time.time())}-{uuid.uuid4().hex[:12]}"
+    return f"{agent_name}-{int(clock.now())}-{uuid.uuid4().hex[:12]}"
 
 
 async def gated_place(

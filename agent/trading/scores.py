@@ -11,10 +11,10 @@ fewer than 250 days are "not enough history", never "passed".
 
 from __future__ import annotations
 
-import time
-from datetime import date, datetime, time as clock
+from datetime import date, datetime, time as time_of_day
 from typing import Any, Dict, List, Optional
 
+from common import clock
 from common.db import connect
 from loguru import logger
 
@@ -27,7 +27,7 @@ LINK = "/protect/risk/record"
 
 
 def _opens(day: date) -> float:
-    return datetime.combine(day, clock(9, 30), market._sessions().NEW_YORK).timestamp()
+    return datetime.combine(day, time_of_day(9, 30), market._sessions().NEW_YORK).timestamp()
 
 
 def charge(conn) -> float:
@@ -119,7 +119,7 @@ def judge(conn, now: float) -> Dict[str, Any]:
 
 def run(now: Optional[float] = None) -> List[str]:
     """What is due: results first, then the score, then the next forecast. Cheap when nothing is."""
-    now = now if now is not None else time.time()
+    now = now if now is not None else clock.now()
     said = []
     if n := results(now):
         with connect() as conn:
