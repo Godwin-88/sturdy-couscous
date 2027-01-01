@@ -9,6 +9,7 @@ import { MarketState, MarketStateCard } from "@/components/MarketState";
 import PerformancePage, { BookCard } from "@/components/results/PerformancePage";
 import GraphCanvas         from "@/components/GraphCanvas";
 import OrdersPage          from "@/components/orders/OrdersPage";
+import PortfoliosPage      from "@/components/portfolios/PortfoliosPage";
 import BacktestsPage       from "@/components/backtest/BacktestsPage";
 import LivePage            from "@/components/backtest/LivePage";
 import ContradictionsPanel from "@/components/ContradictionsPanel";
@@ -164,6 +165,7 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "alarms":       return <AlarmsPage />;
     case "backups":      return <BackupsPage />;
     case "orders":       return <OrdersPage />;
+    case "portfolios":   return <PortfoliosPage />;
     case "options":      return <OptionsPage />;
     case "crypto":       return <AssetsFrame><CryptoPanel /></AssetsFrame>;
     case "controls":     return <TradingControls />;

@@ -1,47 +1,18 @@
-"""Loss-averse ranking engine tests — the rating that protects the account.
-
-Verifies that options suggestions are HARD-GATED by max-loss-as-%NAV and RANKED
-by the Kahneman–Tversky loss-aversion score (raw score - lambda * max_loss_pct_nav)
-rather than raw expected value, so a Bear Call with maxP $91 / maxL $408 is never
-ranked #1 over a defined-risk trade.
-"""
-import numpy as np  # noqa: F401 (np used via _score elsewhere)
-
-from agent.option_signal import (
-    LOSS_AVERSION_LAMBDA,
-    _hedge_requirement,
-    _loss_aversion_score,
-)
+"""The order of option ideas: what each is worth after costs, for each dollar that it can lose (plan BR8)."""
+from agent.option_signal import _dedupe_cards, _hedge_requirement, _rank
 
 
-def test_loss_aversion_penalizes_high_max_loss():
-    # Same raw score, vastly different max-loss exposure -> penalty crushes the
-    # maxL=4080 one (4% NAV on 100k) vs the maxL=408 one (0.4% NAV).
-    risky = _loss_aversion_score(60.0, 4080.0, 100000.0, lambda_=LOSS_AVERSION_LAMBDA)
-    safe = _loss_aversion_score(60.0, 408.0, 100000.0, lambda_=LOSS_AVERSION_LAMBDA)
-    assert safe > risky
-    # Defensive lens penalises harder than average for the same exposure.
-    dfl = _loss_aversion_score(60.0, 5000.0, 100000.0, lambda_=3.5)
-    avg = _loss_aversion_score(60.0, 5000.0, 100000.0, lambda_=LOSS_AVERSION_LAMBDA)
-    assert dfl < avg
+def card(edge, max_loss, worth_it=True, **more):
+    return {"strategy": "x", "expiration": "2027-01-15", "contract_type": "call", "max_loss": max_loss, "worth_it": worth_it, "value": {"edge": edge}, **more}
 
 
-def test_loss_aversion_never_above_raw_score():
-    la = _loss_aversion_score(55.0, 500.0, 100000.0, lambda_=LOSS_AVERSION_LAMBDA)
-    assert la <= 55.0 + 1e-9
+def test_what_is_worth_its_price_comes_first_and_the_risk_counts():
+    small, large, dear, unknown = card(20, 400), card(40, 4000), card(-5, 100, False), card(None, 100, False)
+    assert sorted([unknown, dear, large, small], key=_rank) == [small, large, dear, unknown]
 
 
-def test_loss_aversion_score_scale():
-    # 0 max loss -> unchanged; negative/zero nav -> unchanged raw.
-    assert _loss_aversion_score(42.0, 0.0, 100000.0) == 42.0
-    assert _loss_aversion_score(42.0, 500.0, 0.0) == 42.0
-
-
-def test_defined_risk_spread_beats_naked_on_defensive():
-    # Naked short straddle (max loss unbounded/large) vs iron condor (defined).
-    straddle = _loss_aversion_score(80.0, 20000.0, 100000.0, lambda_=3.5)
-    condor = _loss_aversion_score(65.0, 1200.0, 100000.0, lambda_=3.5)
-    assert condor > straddle
+def test_of_two_copies_the_better_one_stays():
+    assert _dedupe_cards([card(5, 400), card(20, 400), card(None, 400, False)]) == [card(20, 400)]
 
 
 def test_hedge_requirement_flags_short_gamma_in_stress():

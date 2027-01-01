@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 from common import clock, events
 from loguru import logger
 
-from . import assets, comparison, controls, gate, market, marks, oms, option_orders, pricing_context, routes
+from . import assets, comparison, controls, gate, market, marks, oms, option_orders, pricing_context, routes, thesis
 from .brokers import AlpacaBroker, Broker, BrokerResult, KrakenBroker, SimulatedBroker
 from .db import Busy, connect
 from .live import LiveTradingNotAllowed, trading_mode
@@ -43,6 +43,7 @@ class OrderIntent:
     client_order_id: Optional[str] = None
     sector: Optional[str] = None
     meta: Dict[str, Any] = field(default_factory=dict)
+    thesis: Optional[str] = None          # bet, exit, hedge or arbitrage (thesis.py); without it the order is refused
 
     def problems(self) -> list:
         """Reasons this intent cannot even be recorded as an order."""
@@ -74,6 +75,8 @@ class OrderIntent:
             out.append("symbol must be 1-32 characters")
         if not str(self.agent_name or "").strip():
             out.append("agent_name is required")
+        if why := thesis.problem(self.thesis, self.agent_name, self.meta):
+            out.append(why)
         return out
 
     def proposal(self) -> "gateway.OrderProposal":
@@ -387,7 +390,7 @@ class Executor:
                 conn,
                 oms.NewOrder(coid, intent.agent_name, intent.symbol, intent.side, float(intent.quantity),
                              intent.asset_class, intent.order_type, intent.limit_price, intent.venue, self.mode,
-                             intent.cycle_id, {**intent.meta, "sector": intent.sector}),
+                             intent.cycle_id, {**intent.meta, "sector": intent.sector, "thesis": intent.thesis}),
             )
         if not created:
             logger.info(f"order {coid} already exists in state {row['state']}: not resubmitted")
@@ -408,6 +411,12 @@ class Executor:
                 conn.commit()
                 self._record("order_risk_rejected", base)
                 return ExecutionResult(coid, "risk_rejected", True, False, decision.reason)
+
+            if not_so := thesis.refused(conn, intent.thesis, decision, coid, [intent], quotes, self.clock()):
+                oms.transition(conn, coid, "risk_rejected", {"reason": not_so}, reason=not_so)
+                conn.commit()
+                self._record("order_risk_rejected", {**base, "approved": False, "reason": not_so})
+                return ExecutionResult(coid, "risk_rejected", True, False, not_so)
 
             if autonomy.level == 0:
                 why = f"agent {intent.agent_name} is L0 (advisory)"
@@ -497,7 +506,8 @@ class Executor:
             intent = OrderIntent(row["agent_name"], row["symbol"], row["side"], float(row["quantity"]),
                                  row["asset_class"], row["order_type"],
                                  float(row["limit_price"]) if row["limit_price"] is not None else None,
-                                 row["venue"], row["cycle_id"], coid, (row["payload"] or {}).get("sector"))
+                                 row["venue"], row["cycle_id"], coid, (row["payload"] or {}).get("sector"), row["payload"] or {},
+                                 (row["payload"] or {}).get("thesis") or "bet")       # older orders did not say
         broker = self.broker_for(row["venue"], row["asset_class"])
         venue = await self.compared(broker)
         quotes = await self.quotes_for([intent], broker)
@@ -509,20 +519,21 @@ class Executor:
                 intent.order_type, intent.limit_price = "market", None
                 self._price_option(conn, intent, quotes, coid)
             decision = self._gate(conn, intent, quotes, coid, venue)
+            not_so = thesis.refused(conn, intent.thesis, decision, coid, [intent], quotes, self.clock()) if decision.approved else None
+            approved, reason = decision.approved and not not_so, not_so or decision.reason
             with conn.cursor() as cur:
                 cur.execute(
                     "UPDATE order_approvals SET status = %s, decided_by = %s, decided_at = NOW(), note = %s "
                     "WHERE client_order_id = %s",
-                    ("approved" if decision.approved else "declined", approver, note, coid),
+                    ("approved" if approved else "declined", approver, note, coid),
                 )
             payload = {"client_order_id": coid, "approver": approver, "note": note,
-                       "approved": decision.approved, "reason": decision.reason}
-            if not decision.approved:
-                oms.transition(conn, coid, "risk_rejected", {"approver": approver, "reason": decision.reason},
-                               reason=decision.reason)
+                       "approved": approved, "reason": reason}
+            if not approved:
+                oms.transition(conn, coid, "risk_rejected", {"approver": approver, "reason": reason}, reason=reason)
                 conn.commit()
                 self._record("approval_risk_rejected", payload)
-                return ExecutionResult(coid, "risk_rejected", False, False, decision.reason)
+                return ExecutionResult(coid, "risk_rejected", False, False, reason)
             row = oms.transition(conn, coid, "accepted", {"approver": approver, "note": note})
         self._record("approval_granted", payload)
         return await self._send(row, broker, decision.reference_price)

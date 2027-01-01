@@ -56,11 +56,12 @@ def test_healthy_book_does_not_trip(db):
 def _record(db, source, k, ret, cost=0.001):
     """One bet a session, held to the next session's close."""
     d0, d1 = sessions.add(T0.date(), k), sessions.add(T0.date(), k + 1)
+    past, before = [sessions.add(d0, i - 30) for i in range(30)], [100.0 + 0.5 * (i % 2) for i in range(30)]       # .5% a day, known beforehand
     store.record_predictions(db, f"c{source}{k}", "Trending", datetime.combine(d0, time(16, tzinfo=timezone.utc)),
                              [(source, "SPY", 0.5)], [], lambda t: 100.0, horizon_days=1,
                              cost=lambda tk, px, z: cost)
     store.resolve_due(db, sessions.settled_at(d1),
-                      lambda t: pd.Series([100.0, 100.0 * (1 + ret)], index=pd.DatetimeIndex([d0, d1])))
+                      lambda t: pd.Series([*before, 100.0, 100.0 * (1 + ret)], index=pd.DatetimeIndex([*past, d0, d1])))
 
 
 def test_losing_strategy_is_demoted_and_the_demotion_replays(agency_db):
@@ -82,6 +83,8 @@ def test_losing_strategy_is_demoted_and_the_demotion_replays(agency_db):
 
 
 def test_few_observations_never_trip(agency_db):
+    """Ten losses of the usual size in a row are no proof: with S = -10, n = 10 the odds are .85·e^1.43 = 3.5 to 1, not 100."""
     for k in range(10):
-        _record(agency_db, "new", k, -0.02)
+        _record(agency_db, "new", k, -0.004)
+    assert store.standard_record(agency_db, "new") == pytest.approx([-1.0] * 10, rel=0.03)
     assert monitor.strategies(agency_db)["tripped"] == []

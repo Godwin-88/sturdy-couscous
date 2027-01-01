@@ -4,6 +4,8 @@ import uuid
 from datetime import date, datetime, timedelta
 from common.db import reports
 from fastapi import APIRouter, HTTPException, Query
+from typing import Literal
+
 from pydantic import BaseModel
 import os
 import redis
@@ -130,6 +132,7 @@ class PlaceOrderRequest(BaseModel):
     order_type: str = "market"  # "market" or "limit"
     limit_price: float | None = None
     venue: str = "alpaca"
+    thesis: Literal["bet", "exit", "hedge", "arbitrage"] = "bet"         # what kind of trade this is; its claim is tested
     signal_id: str | None = None  # optional link back to a suggested signal
 
     # ── Two-phase commit (WebMCP agent surface) ─────────────────────────────
@@ -338,10 +341,10 @@ def place_order(req: PlaceOrderRequest):
                 import asyncio
                 if _is_crypto_ticker(req.ticker):
                     result = asyncio.run(alpaca.place_crypto_order(req.ticker, req.direction, req.quantity,
-                                                                   req.order_type, req.limit_price))
+                                                                   req.order_type, req.limit_price, thesis=req.thesis))
                 else:
                     result = asyncio.run(alpaca.place_order(req.ticker.upper(), req.direction, req.quantity,
-                                                            req.order_type, req.limit_price))
+                                                            req.order_type, req.limit_price, thesis=req.thesis))
                 if result.status == "error":
                     raise HTTPException(status_code=getattr(result, "http_status", 502) or 502,
                                         detail=str(result.raw.get("error", "order failed")))

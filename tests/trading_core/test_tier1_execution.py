@@ -51,7 +51,7 @@ def event_executor(relay):
 def ev_intent(qty=100, outcome="up", n=0):
     sym = events.symbol_for(MID, outcome)
     return OrderIntent("manual", sym, "buy", qty, "event", venue="dreamdex", cycle_id="ev",
-                       client_order_id=f"ev:{sym}:{n}", meta={"market_id": MID, "outcome": outcome})
+                       client_order_id=f"ev:{sym}:{n}", meta={"market_id": MID, "outcome": outcome}, thesis="bet")
 
 
 def position(db, ticker):

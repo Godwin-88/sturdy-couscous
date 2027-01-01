@@ -63,6 +63,7 @@ async def gated_place(
     position_intent: Optional[str] = None,
     order_class: str = "simple",
     legs: Optional[List[Dict[str, Any]]] = None,
+    thesis: str = "bet",
 ):
     """Check and place one order; returns an AlpacaOrderResult like the old place_* methods."""
     ex = _routed()
@@ -83,11 +84,11 @@ async def gated_place(
                            raw={"error": "option spreads need Alpaca: choose it for shares and options in Settings",
                                 "client_order_id": coid, "state": "invalid"})
         return await _place_multileg(client, agent_name, coid, symbol, side, qty, order_type, limit_price,
-                                     position_intent, order_class, legs)
+                                     position_intent, order_class, legs, thesis)
 
     ex = ex or Executor(broker=AlpacaBroker(client))
     intent = OrderIntent(agent_name, symbol, side, float(qty), asset_class, order_type, limit_price,
-                         client_order_id=coid, meta={"position_intent": position_intent} if position_intent else {})
+                         client_order_id=coid, meta={"position_intent": position_intent} if position_intent else {}, thesis=thesis)
     r = await ex.submit(intent)
     if r.state in _STATUS:
         status, code = _STATUS[r.state]
@@ -105,14 +106,14 @@ async def gated_place(
 
 
 async def _place_multileg(client, agent_name, coid, symbol, side, qty, order_type, limit_price,
-                          position_intent, order_class, legs):
+                          position_intent, order_class, legs, thesis):
     """A spread as one package: one gate decision, one broker order, a booked row per leg."""
     from . import packages
 
     ex = Executor(broker=AlpacaBroker(client))  # spreads: Alpaca is the only broker that takes them
     out = await packages.place(ex, client, agent_name=agent_name, pkg=coid, symbol=symbol, side=side, qty=qty,
                                order_type=order_type, limit_price=limit_price, position_intent=position_intent,
-                               order_class=order_class, legs=list(legs))
+                               order_class=order_class, legs=list(legs), thesis=thesis)
     if out["state"] != "submitted":
         code = {"risk_rejected": 422, "invalid": 400, "advisory": 403, "submit_failed": 400}.get(out["state"], 502)
         return _result(client, order_id="error", symbol=symbol, side=side, qty=float(qty), filled_qty=0,

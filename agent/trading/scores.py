@@ -18,7 +18,7 @@ from common import clock
 from common.db import connect
 from loguru import logger
 
-from . import cases, market
+from . import cases, controls, market
 from .db import dict_cursor, jsonb
 from .quant import engine_version, gateway
 
@@ -33,7 +33,8 @@ def _opens(day: date) -> float:
 def charge(conn) -> float:
     """What the gate multiplies VaR by now: above 1 only while a case about the model is open."""
     c = cases.open_case(conn, KIND)
-    return max(1.0, float(c["evidence"].get("charge", 1.0))) if c else 1.0
+    charge = float(c["evidence"].get("charge", 1.0)) if c else 1.0
+    return max(1.0, charge, float(controls.setting(conn, "red_var_multiplier"))) if charge > 1 else 1.0
 
 
 def forecast(now: float) -> Optional[str]:

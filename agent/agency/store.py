@@ -223,10 +223,37 @@ def evidence(conn, sources: Iterable[str], regime: str, now: datetime,
     return out
 
 
+def correlations(conn, sources: Iterable[str]) -> Dict[str, Any]:
+    """How alike the forecasts of each pair of sources were: the correlation of their scores where both spoke of the same
+    name on the same session, and the number of sessions. Under 20 sessions a pair is unknown."""
+    names = sorted(set(sources))
+    if len(names) < 2:
+        return {"pairs": []}
+    with _db()(conn) as cur:
+        cur.execute("""SELECT a.source AS a, b.source AS b, corr(a.score, b.score)::float8 AS rho, count(DISTINCT a.session) AS days
+                       FROM signal_outcomes a JOIN signal_outcomes b ON b.ticker = a.ticker AND b.session = a.session AND b.scored AND b.source > a.source
+                       WHERE a.scored AND a.source = ANY(%s) AND b.source = ANY(%s) GROUP BY 1, 2""", (names, names))
+        return {"pairs": [dict(r) for r in cur.fetchall() if r["rho"] is not None and r["days"] >= 20]}
+
+
 def statuses(conn) -> Dict[str, str]:
     with _db()(conn) as cur:
         cur.execute("SELECT strategy, status FROM strategy_status")
         return {r["strategy"]: r["status"] for r in cur.fetchall()}
+
+
+def _apart(rows: Iterable[Mapping[str, Any]]) -> List[List[Mapping[str, Any]]]:
+    """The forecasts of each session that do not overlap with the ones taken before it."""
+    by_session: Dict[Any, List[Mapping[str, Any]]] = {}
+    for r in rows:
+        by_session.setdefault(r["session"], []).append(r)
+    out, free_from = [], None
+    for session, group in sorted(by_session.items()):
+        k = sessions.number(session)
+        if free_from is None or k >= free_from:
+            free_from = k + max(r["horizon_days"] for r in group)
+            out.append(group)
+    return out
 
 
 def track_record(conn, source: str, since=None) -> List[float]:
@@ -245,20 +272,24 @@ def track_record(conn, source: str, since=None) -> List[float]:
                     "AND scored AND resolved_at IS NOT NULL AND excluded IS NULL AND (%s::timestamptz IS NULL OR created_at >= %s) ORDER BY session, ticker",
                     (source, since, since))
         rows = cur.fetchall()
-    by_session: Dict[Any, List[dict]] = {}
-    for r in rows:
-        by_session.setdefault(r["session"], []).append(r)
     out: List[float] = []
-    free_from = None
-    for session, group in sorted(by_session.items()):
-        k = sessions.number(session)
-        if free_from is not None and k < free_from:
-            continue
-        free_from = k + max(r["horizon_days"] for r in group)
+    for group in _apart(rows):
         nets = [(1.0 if r["score"] > 0 else -1.0) * r["fwd_return"]
                 - (r["cost"] if r["cost"] is not None else config.LEGACY_ROUND_TRIP_COST) for r in group]
         out.append(sum(nets) / len(nets))
     return out
+
+
+def standard_record(conn, source: str) -> List[float]:
+    """The bets of `track_record` in units of the volatility that was known when each was made: net return over σ of its horizon,
+    the mean over the instruments of a session. Their mean varies by at most 1, however alike they are, so a test that takes
+    1 is never too quick. A forecast without that volatility says nothing here."""
+    with _db()(conn) as cur:
+        cur.execute("SELECT session, horizon_days, score, fwd_return, cost, sigma_h FROM signal_outcomes WHERE source = %s AND scored AND resolved_at IS NOT NULL "
+                    "AND excluded IS NULL AND sigma_h > 0 ORDER BY session, ticker", (source,))
+        rows = cur.fetchall()
+    return [sum(((1.0 if r["score"] > 0 else -1.0) * r["fwd_return"] - (r["cost"] if r["cost"] is not None else config.LEGACY_ROUND_TRIP_COST)) / r["sigma_h"] for r in g) / len(g)
+            for g in _apart(rows)]
 
 
 def calibration_report(conn) -> dict:

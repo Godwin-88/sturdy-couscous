@@ -450,8 +450,9 @@ export interface OptionSuggestion {
   max_loss:        number;
   max_loss_pct_nav: number | null;
   risk_reward_pct: number | null;
-  score:           number;
-  loss_aversion_score?: number;
+  /** What it is worth to us beside its price. null: it could not be valued, and `value.why_not` or a note says why. */
+  value: { before_costs: number; from_direction: number; from_volatility: number; cost: number; models: number | null; edge: number; sigma: number; implied?: number; contracts: number | null; fraction: number | null; odd: boolean; why_not: string | null } | null;
+  worth_it: boolean;
   rank?:           number;
   lens?:           string;
   hedge?:          { hedge_req: boolean; hedge_reason: string };
@@ -536,8 +537,9 @@ export interface OrderDraft {
   strategy?: string;
   signal_method?: string;
   regime?: string;
-  score?: number;
-  loss_aversion_score?: number;
+  expected_edge?: number | null;
+  worth_it?: boolean;
+  why_not?: string | null;
   graph_path?: string[];
   legs: OrderDraftLeg[];
   est_premium?: number;
@@ -1191,28 +1193,6 @@ export interface FactorExposure {
   interpretation: string;
 }
 
-export interface PortfolioOptimizationResult {
-  method: string;
-  tickers: string[];
-  optimal_weights: Record<string, number>;
-  optimal_portfolio: { expected_return: number; expected_volatility: number; sharpe_ratio: number };
-  equal_weight_portfolio: { expected_return: number; expected_volatility: number; sharpe_ratio: number };
-  min_variance_portfolio?: { weights: Record<string, number>; expected_return: number; expected_volatility: number };
-  efficient_frontier?: { return: number; volatility: number }[];
-  covariance_matrix: Record<string, Record<string, number>>;
-  correlation_matrix: Record<string, Record<string, number>>;
-  label: string;
-  shared_days: number;
-  from: string;
-  to: string;
-  later_data: {
-    quarters: number;
-    quarters_without_answer: number;
-    method: { return: number; volatility: number; sharpe_ratio: number };
-    equal_weight: { return: number; volatility: number; sharpe_ratio: number };
-  } | null;
-}
-
 export interface AIInterpretation {
   panel: string;
   model: string;
@@ -1311,7 +1291,7 @@ export interface PCAResult {
   cumulative_variance: number[];
   factor_loadings: Record<string, Record<string, number>>;
   risk_decomposition: Record<string, { n_components: number; variance_explained_pct: number }>;
-  kaiser_significant_components: number;
+  significant_components: number;
   components_for_90pct_variance: number;
   pc1_interpretation: string;
   pc2_interpretation: string | null;
@@ -1388,8 +1368,6 @@ export const analyticsApi = {
     if (endDate) p.set("end_date", endDate);
     return apiFetch<FactorExposure>(`/analytics/factors?${p.toString()}`);
   },
-  optimize:        (req: { tickers: string[]; method?: string; constraint_long_only?: boolean; max_weight?: number; risk_free_rate?: number }) =>
-    apiFetch<PortfolioOptimizationResult>("/analytics/optimize", { method: "POST", body: JSON.stringify(req) }),
   interpret:       (panel: string, computedData: Record<string, unknown>, context?: Record<string, unknown>) =>
     apiFetch<AIInterpretation>("/analytics/interpret", { method: "POST", body: JSON.stringify({ panel, computed_data: computedData, context: context ?? {} }) }),
   garch:           (req: { ticker: string; variants?: string[]; p?: number; q?: number; power?: number; horizon?: number }) =>
@@ -1844,8 +1822,17 @@ export interface Tails { n: number; falls: TailIndex; rises: TailIndex; largest_
 export interface PerformanceReport {
   label: string; days: { day: string; worth: number; flow: number; return: number | null }[]; n: number; least: number; enough: boolean; rare: boolean; options: boolean;
   record: (CurveRecord & { worst_over_average_win: number | null }) | null; luck: { low: number[]; high: number[]; p_value: number } | null; tails: Tails | null; trades: number; fees: number;
+  kinds: { thesis: string; orders: number; result: number }[];
   claim: Record<string, unknown> | null; withheld: string[];
 }
+/** The agents' last whole-book decision: what each limit costs, the old rule beside the new one, and what each source brings. */
+export interface BookPlan {
+  plan: { id: number; at: string; nav: number; status: "solved" | "restored" | "no proof"; why: string | null; volatility: number | null; proof: { gap: number } | null; fraction: number } | null;
+  limits: { limit: string; bound: number; used: number; a_year: number }[]; rows: { symbol: string; before: number; weight: number | null; alone: number | null; expected: number | null }[];
+  sources: { source: string; expected: number; share: number | null; risk: number; realised: number | null; mean: number | null; error: number | null; n: number }[]; expected?: number; shared: number | null; session?: string;
+}
+interface Chances { target_before_floor: number; ever_to_floor: number; target_in_time: number | null; floor_in_time: number | null; warning: string | null }
+export interface Goals extends Chances { half_edge: Chances | null; careful_fraction: number; fraction: number; in_force: number; cap: number | null; sharpe: number | null; largest_loss_accepted: number; goal_gain: number; goal_years: number; enforce_drawdown_size_cap: boolean }
 export interface BookTails { rows: (Tails & { name: string; value: number })[]; book: (Tails & { name: string; value: number }) | null; options: number; lost: string[] }
 export interface LossPlanSuggestion { halve_at: number; stop_at: number; years: number; bets: number; horizon_days: number }
 export interface LossPlanView {
@@ -1929,6 +1916,36 @@ export const assetsApi = {
 
 export interface PriceIssue { symbol: string; session: string; source: string; kind: "held" | "bad_bar" | "sources_differ"; detail: string; at: string }
 
+// ── Portfolios ────────────────────────────────────────────────────────────────
+export interface PortfolioRequest { names: string[]; universe?: string | null; exclude: string[]; method: "least" | "equal" | "growth"; amount: number; cap: number; sector_cap?: number | null; most_beta?: number | null; locked: Record<string, number> }
+interface LaterFigures { return: number; error: number; volatility: number; worst_fall: number }
+export interface PortfolioAnswer {
+  method: PortfolioRequest["method"]; amount: number; day: string; shared_days: number; left_out: Record<string, string>; proof: { gap: number } | null; invested: number;
+  limits: { limit: string; bound: number; used: number; risk_less: number | null; a_year?: number }[];
+  rows: { symbol: string; sector: string | null; weight: number; dollars: number; price: number; volatility: number; beta: number; locked: boolean; risk_share: number }[];
+  risk: { volatility: number; day: number; worst_day: number; largest_loss: number; bets: number; beta: number; causes: { cause: string; share: number }[] } | null;
+  later: { quarters: number; without_answer: number; method: LaterFigures; equal: LaterFigures } | null;
+}
+export interface PortfolioDrift { rows: { symbol: string; target: number; now: number; apart: number }[]; apart: number; held: number }
+export interface PortfolioLine { id: number; name: string; version: number; at: string; method: PortfolioRequest["method"]; amount: number; names: number; volatility: number | null; apart: number; held: number }
+export interface PortfolioOrder { symbol: string; side: "buy" | "sell"; quantity: number; price: number; dollars: number; cost: number; thesis: string }
+export interface PortfolioView {
+  id: number; name: string; version: number; at: string; request: PortfolioRequest; answer: PortfolioAnswer; drift: PortfolioDrift; versions: { version: number; at: string; method: PortfolioRequest["method"] }[];
+  proposals: { id: number; at: string; version: number; orders: { client_order_id: string; symbol: string; side: string; quantity: number; state: string; reason: string | null; avg_fill_price: number | null }[] }[];
+}
+type SentOrder = PortfolioOrder & { state: string; reason: string | null; filled: number };
+export interface PortfolioSent { id: number; orders: SentOrder[]; refused: SentOrder[]; after: PortfolioDrift }
+export const portfoliosApi = {
+  list: () => apiFetch<PortfolioLine[]>("/portfolios"),
+  one: (id: number) => apiFetch<PortfolioView>(`/portfolios/${id}`),
+  solve: (r: PortfolioRequest) => apiFetch<PortfolioAnswer>("/portfolios/solve", { method: "POST", body: JSON.stringify(r) }),
+  create: (name: string, request: PortfolioRequest) => apiFetch<{ id: number; version: number }>("/portfolios", { method: "POST", body: JSON.stringify({ name, request }) }),
+  change: (id: number, name: string, request: PortfolioRequest) => apiFetch<{ id: number; version: number }>(`/portfolios/${id}`, { method: "PUT", body: JSON.stringify({ name, request }) }),
+  close: (id: number) => apiFetch<{ closed: boolean }>(`/portfolios/${id}`, { method: "DELETE" }),
+  orders: (id: number, version: number) => apiFetch<{ version: number; orders: PortfolioOrder[]; cost: number; buys: number; sales: number }>(`/portfolios/${id}/orders?version=${version}`),
+  propose: (id: number, version: number) => adminFetch<PortfolioSent>(`/portfolios/${id}/propose`, { method: "POST", body: JSON.stringify({ version }) }),
+};
+
 export const operateApi = {
   health: () => apiFetch<{ ready: boolean; parts: HealthPart[]; promises: PlatformPromise[] | null }>("/operate/health"),
   causes: (hours: number) => apiFetch<EventCause[]>(`/operate/causes?hours=${hours}`),
@@ -1981,6 +1998,8 @@ export const tradingApi = {
   strategies: () => apiFetch<StrategySummary[]>("/trading/strategies"),
   performance: () => apiFetch<PerformanceReport>("/trading/performance"),
   tails: () => apiFetch<BookTails>("/trading/tails"),
+  plan: () => apiFetch<BookPlan>("/trading/plan"),
+  goals: (fraction?: number) => apiFetch<Goals>(`/trading/goals${fraction ? `?fraction=${fraction}` : ""}`),
   lossPlan: (strategy: string) => apiFetch<LossPlanView>(`/trading/strategies/${encodeURIComponent(strategy)}/loss-plan`),
   putLossPlan: (strategy: string, body: { halve_at: number; stop_at: number; reason: string; run_id?: string }) =>
     adminFetch<LossPlanView>(`/trading/strategies/${encodeURIComponent(strategy)}/loss-plan`, { method: "PUT", body: JSON.stringify(body) }),

@@ -85,6 +85,7 @@ class ExecutionAgent:
                                                 "components", "evidence", "confidence", "expected_edge", "regime",
                                                 "round_trip_cost", "cost_detail")
                       if order.get(k) is not None},
+                thesis=order.get("thesis"),
             )
             res = await self.executor.submit(intent)
             logger.info(f"{res.client_order_id}: {res.state} ({res.reason or 'ok'})")

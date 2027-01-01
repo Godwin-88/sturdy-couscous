@@ -194,7 +194,7 @@ def send(symbol, side, qty, quotes):
     async def quote_fn(symbols):
         return {s: q for s, q in quotes.items() if s in symbols}
     ex = Executor(broker=SimulatedBroker(), quote_fn=quote_fn, mode="paper", evidence=None, clock=lambda: NOW)
-    return asyncio.run(ex.submit(OrderIntent("manual", symbol, side, qty, "option", cycle_id="p5", client_order_id=f"p5:{next(_n)}")))
+    return asyncio.run(ex.submit(OrderIntent("manual", symbol, side, qty, "option", cycle_id="p5", client_order_id=f"p5:{next(_n)}", thesis="bet")))
 
 
 def last_request(db):

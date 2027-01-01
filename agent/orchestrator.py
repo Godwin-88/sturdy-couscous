@@ -269,10 +269,15 @@ class Orchestrator:
                 tradable = []
 
             # ── Step 4: Risk sizing (Python + Rust quant_engine) ──────────────
+            from agency import step
             from risk_agent import RiskAgent
             risk_agent = RiskAgent()
             with events.span("sizing", tradable=len(tradable)) as ev:
-                approved_orders = await risk_agent.run(signals=tradable, cycle_id=cycle_id, hold=quiet)
+                less = step.without(signals, regime, weighed, agency_audit.get("proven_sources", ())) if weighed and tradable else {}
+                less = {k: step.overlay(v, macro_result.get("pre_event_signals")) for k, v in less.items()}
+                approved_orders = await risk_agent.run(signals=tradable, cycle_id=cycle_id, hold=quiet, without=less)
+                if getattr(risk_agent, "plan", None) and not await asyncio.to_thread(self._keep_plan, cycle_id, risk_agent.plan):
+                    approved_orders = [o for o in approved_orders if o.get("thesis") == "exit"]      # not on record, so not opened
                 ev.set(sized=len(approved_orders))
             audit["sized_orders"] = approved_orders
             if weighed is not None:
@@ -481,6 +486,18 @@ class Orchestrator:
                     steps.hedges(conn, state)
         except Exception as exc:
             logger.warning(f"the hedge steps were not kept: {type(exc).__name__}: {exc}")
+
+    def _keep_plan(self, cycle_id: str, plan: dict) -> bool:
+        """The decision on the whole book with its proof (plan GOR1)."""
+        try:
+            from trading import whole_book
+            from trading.db import connect
+            with connect() as conn:
+                whole_book.store(conn, cycle_id, plan)
+            return True
+        except Exception as exc:
+            logger.error(f"the book's plan could not be stored, nothing is opened: {type(exc).__name__}: {exc}")
+            return False
 
     def _keep_inputs(self, cycle_id: str, regime: dict, names: list, signals: list, weighed: dict, pre_event, held: list, sizer: dict | None, orders: list) -> None:
         """What this cycle decided on, for the evening's comparison with the backtest (plan CR3). Losing it loses the comparison, not the cycle."""

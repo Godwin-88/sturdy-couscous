@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from quant_engine import alpha
 from quant_engine.risk import scenarios
 
-from . import market, prices, pricing_context
+from . import market, prices, pricing_context, thesis
 from ._compat import agent_module
 from .db import dict_cursor
 
@@ -28,9 +28,9 @@ class Refused(ValueError):
         self.missing = list(missing)
 
 
-def days(conn) -> List[Dict[str, Any]]:
+def days(conn, until: Optional[date] = None) -> List[Dict[str, Any]]:
     """{day, worth, flow, return} for each session from the first money on. Days without a cycle are not invented: the change
-    since the last known worth falls on the next one."""
+    since the last known worth falls on the next one. A session after `until` has not been held and is left out."""
     sessions = agent_module("agency.sessions")
     with dict_cursor(conn) as cur:
         cur.execute("""SELECT (updated_at AT TIME ZONE 'America/New_York')::date AS day, (array_agg(nav ORDER BY id))[1]::float8 AS first,
@@ -42,6 +42,8 @@ def days(conn) -> List[Dict[str, Any]]:
         d = r["day"]
         while not sessions.is_session(d):       # a coin moves on Saturday; its change belongs to Monday
             d += timedelta(days=1)
+        if until and d > until:
+            continue
         if out and out[-1]["day"] == d:
             out[-1].update(worth=r["worth"], flow=out[-1]["flow"] + r["flow"])
         else:
@@ -92,7 +94,7 @@ def rare(options: bool, r: Optional[Mapping[str, Any]]) -> bool:
 
 
 def report(conn, now: float, seed: int = 0) -> Dict[str, Any]:
-    points = days(conn)
+    points = days(conn, market.today(now))
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FILTER (WHERE o.asset_class = 'option'), count(*) FILTER (WHERE o.mode = 'live'), count(*), coalesce(sum(f.fee), 0)::float8 FROM fills f JOIN orders o USING (client_order_id)")
         options, live, trades, fees = cur.fetchone()
@@ -113,7 +115,7 @@ def report(conn, now: float, seed: int = 0) -> Dict[str, Any]:
     enough = len(r) >= (LEAST_RARE if is_rare else LEAST)
     chance = _luck(conn, points, seed) if enough and not options else None
     out = {"label": "real money" if live else "paper money", "days": [{k: p[k] for k in ("day", "worth", "flow", "return")} for p in points], "n": len(r), "least": LEAST_RARE if is_rare else LEAST,
-           "enough": enough, "rare": is_rare, "options": bool(options), "record": record, "luck": chance, "tails": scenarios.tails(r) if len(r) >= LEAST else None, "trades": trades, "fees": fees}
+           "enough": enough, "rare": is_rare, "options": bool(options), "record": record, "luck": chance, "tails": scenarios.tails(r) if len(r) >= LEAST else None, "trades": trades, "fees": fees, "kinds": thesis.results(conn)}
     try:
         out["claim"], out["withheld"] = claim(out["label"], record, points[0]["day"] if points else None, points[-1]["day"] if points else None, out["least"]), []
     except Refused as exc:

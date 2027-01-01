@@ -117,16 +117,16 @@ class AlpacaClient:
 
     async def place_order(self, symbol: str, side: str, qty: float,
                           order_type: str = "market", limit_price: float | None = None,
-                          *, agent_name: str = "manual") -> AlpacaOrderResult:
+                          *, agent_name: str = "manual", thesis: str = "bet") -> AlpacaOrderResult:
         return await _trading().gated_place(self, agent_name=agent_name, symbol=symbol, side=side, qty=qty,
-                                 asset_class="equity", order_type=order_type, limit_price=limit_price)
+                                 asset_class="equity", order_type=order_type, limit_price=limit_price, thesis=thesis)
 
     async def place_crypto_order(self, symbol: str, side: str, qty: float,
                                  order_type: str = "market",
                                  limit_price: float | None = None,
-                                 *, agent_name: str = "manual") -> AlpacaOrderResult:
+                                 *, agent_name: str = "manual", thesis: str = "bet") -> AlpacaOrderResult:
         return await _trading().gated_place(self, agent_name=agent_name, symbol=symbol, side=side, qty=qty,
-                                 asset_class="crypto", order_type=order_type, limit_price=limit_price)
+                                 asset_class="crypto", order_type=order_type, limit_price=limit_price, thesis=thesis)
 
     async def place_option_order(self, contract_symbol: str, qty: int, side: str,
                                  position_intent: str = "buy_to_open",
@@ -134,10 +134,10 @@ class AlpacaClient:
                                  limit_price: float | None = None,
                                  order_class: str = "simple",
                                  legs: list[dict] | None = None,
-                                 *, agent_name: str = "manual") -> AlpacaOrderResult:
+                                 *, agent_name: str = "manual", thesis: str = "bet") -> AlpacaOrderResult:
         return await _trading().gated_place(self, agent_name=agent_name, symbol=contract_symbol, side=side, qty=qty,
                                  asset_class="option", order_type=order_type, limit_price=limit_price,
-                                 position_intent=position_intent, order_class=order_class, legs=legs)
+                                 position_intent=position_intent, order_class=order_class, legs=legs, thesis=thesis)
 
     def _live_guard(self) -> None:
         if not self.paper:

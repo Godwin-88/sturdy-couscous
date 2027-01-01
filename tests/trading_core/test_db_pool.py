@@ -37,7 +37,7 @@ def order(coid="c:SPY:0"):
         return {s: gateway.Quote(499.95, 500.05, ts=NOW - 1) for s in need}
 
     ex = Executor(broker=SimulatedBroker(), quote_fn=quotes, mode="paper", evidence=None, clock=lambda: NOW)
-    return asyncio.run(ex.submit(OrderIntent("manual", "SPY", "buy", 1, client_order_id=coid)))
+    return asyncio.run(ex.submit(OrderIntent("manual", "SPY", "buy", 1, client_order_id=coid, thesis="bet")))
 
 
 def test_nobody_else_opens_a_connection():

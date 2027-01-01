@@ -213,7 +213,7 @@ def suggestions(underlying: str, expiration: str | None = None,
                     out["suggestions"].append({**s, "regime": r})
             for rej in (partial.get("rejected") or []):
                 out["rejected"].append({**rej, "regime": r})
-        out["suggestions"].sort(key=lambda x: x.get("score") or 0, reverse=True)
+        out["suggestions"].sort(key=lambda x: (not x.get("worth_it"), -((x.get("value") or {}).get("edge") or 0.0) / max(float(x.get("max_loss") or 0), 1.0)))
         out["suggestions"] = out["suggestions"][:10]
     out.setdefault("lens", lens)
     return {"ok": True, "result": out}
@@ -263,8 +263,8 @@ def prefill_order(underlying: str, expiration: str | None = None,
             "strategy": top.get("strategy"),
             "signal_method": top.get("signal_method"),
             "regime": top.get("regime"),
-            "score": top.get("score"),
-            "loss_aversion_score": top.get("loss_aversion_score"),
+            "expected_edge": (top.get("value") or {}).get("edge"),
+            "worth_it": top.get("worth_it"), "why_not": (top.get("value") or {}).get("why_not"),
             "graph_path": (top.get("graph_path") or [])[:6],
             "legs": [
                 {"symbol": l.get("symbol"), "strike": l.get("strike"),

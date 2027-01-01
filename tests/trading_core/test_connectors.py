@@ -295,7 +295,7 @@ def choose(c, stocks="simulated", crypto="binance_testnet"):
 def intent(side="buy", qty=0.123456789, symbol="BTC-USD", ac="crypto", **kw):
     from trading.executor import OrderIntent
 
-    return OrderIntent("manual", symbol, side, qty, ac, **kw)
+    return OrderIntent("manual", symbol, side, qty, ac, **{"thesis": "bet", **kw})
 
 
 @pytest.fixture

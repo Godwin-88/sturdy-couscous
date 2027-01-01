@@ -24,6 +24,8 @@ from common.db import reports
 import psycopg2.extras
 from fastapi import APIRouter, HTTPException
 from loguru import logger
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 try:
@@ -199,11 +201,9 @@ def get_suggestions(underlying: str, expiration: str | None = None,
     """
     Agent-generated, KG-grounded strategy suggestions for the selected chain.
 
-    `lens` selects the ranking lens: "average" (lambda=2.25, max-loss cap 10% NAV)
-    or "defensive" (lambda=3.5, max-loss cap 5% NAV) — a loss-averse ranking that
-    never surfaces a trade that breaches your loss budget. `nav` defaults to the net
-    worth of the book. Suggestions are ranked by the loss-aversion
-    score and every card cites its graph trail (DERIVED_FROM concepts).
+    `lens`: "average" lets one set lose at most 10% of the account, "defensive" 5%. `nav` defaults
+    to the net worth of the book. Suggestions are ranked by their expected edge after costs for each
+    dollar at risk; a card that is not worth its price says why. Every card cites its graph trail.
     `strategy` (optional) narrows the response to a single strategy name; the
     dashboard's regime card uses this to filter SPY suggestions per click.
     """
@@ -506,6 +506,7 @@ async def place_option_order(req: "PlaceOptionOrderRequest"):
         limit_price=req.limit_price,
         order_class=req.order_class,
         legs=legs or None,
+        thesis=req.thesis,
     )
     if result.status == "error":
         code = getattr(result, "http_status", 502) or 502
@@ -575,6 +576,7 @@ class PlaceOptionOrderRequest(BaseModel):
     position_intent: str = "buy_to_open"    # buy_to_open/close, sell_to_open/close
     order_type: str = "market"              # market or limit
     limit_price: float | None = None
+    thesis: Literal["bet", "exit", "hedge", "arbitrage"] = "bet"
     label: str = "manual"                   # or an agent strategy name
     order_class: str = "simple"             # simple | vertical | mleg
     legs: list[dict] | None = None          # multi-leg spread legs:

@@ -412,7 +412,12 @@ All endpoints documented at http://localhost:8000/docs.
 | `POST` | `/analytics/garch` | Multi-variant GARCH comparison |
 | `POST` | `/analytics/pca` | PCA risk decomposition |
 | `POST` | `/analytics/covariance-health` | Covariance matrix condition |
-| `POST` | `/analytics/optimize` | Portfolio optimization (mean-variance, min vol) |
+| `GET` `POST` | `/portfolios` | Saved portfolios; a new one is solved on the server and kept as version 1 |
+| `POST` | `/portfolios/solve` | Least risk, equal risk or best expected growth over chosen names, with risk by cause |
+| `GET` | `/portfolios/{id}/orders` | What would be traded now; sends nothing |
+| `POST` | `/portfolios/{id}/propose` | Sends the list through the risk check, sales first (admin key) |
+| `GET` | `/trading/plan` | The agents' whole-book decision, the price of each limit, what each signal brings |
+| `GET` | `/trading/goals` | Chances that the size in force implies for the owner's goal |
 | `GET` | `/analytics/signals/ic` | Information coefficient analysis |
 | `GET` | `/analytics/factors` | Market factor exposure |
 | `POST` | `/analytics/interpret` | AI interpretation of computed data |

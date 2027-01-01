@@ -86,7 +86,7 @@ class Setting:
     high: float = float("inf")
 
 
-BUILT = 4  # steps of the plan in force; a later setting is stored but not used yet
+BUILT = 9  # steps of the plan in force; a later setting is stored but not used yet
 SETTINGS: Dict[str, Setting] = {
     "require_evidence": Setting("No trades until a source has shown skill", True, 4, bool),
     "evidence_half_life": Setting("Sessions until old evidence counts half", 252.0, 1, float, 20, 5000),
@@ -96,12 +96,15 @@ SETTINGS: Dict[str, Setting] = {
     "short_vol_trade_pct": Setting("Short-volatility loss per trade, share of equity", 0.01, 11, float, 0, 1),
     "short_vol_total_pct": Setting("Short-volatility loss together, share of equity", 0.05, 11, float, 0, 1),
     "option_loss_total_pct": Setting("Largest possible loss on all options, share of equity", 0.10, 7, float, 0, 1),
-    "market_exposure": Setting("Stock book: market exposure", 0.05, 9, float, 0, 1),
-    "sector_exposure": Setting("Stock book: sector exposure", 0.05, 9, float, 0, 1),
-    "style_exposure": Setting("Stock book: style exposure", 0.25, 9, float, 0, 1),
+    "market_exposure": Setting("Stock book: market exposure", 0.05, 10, float, 0, 1),
+    "sector_exposure": Setting("Stock book: sector exposure", 0.05, 10, float, 0, 1),
+    "style_exposure": Setting("Stock book: style exposure", 0.25, 10, float, 0, 1),
     "red_var_multiplier": Setting("VaR charge while the model is scored red", 1.5, 7, float, 1, 10),
     "hedge_risk_aversion": Setting("Risk aversion in hedging, divided by equity", 10.0, 11, float, 0, 1000),
-    "enforce_drawdown_size_cap": Setting("Cut size to respect the drawdown limit", False, 9, bool),
+    "enforce_drawdown_size_cap": Setting("Cut size to respect the largest loss you accept", False, 9, bool),
+    "largest_loss_accepted": Setting("Largest loss you accept at any time, share of equity", 0.20, 9, float, 0.01, 0.99),
+    "goal_gain": Setting("Gain you aim for, share of equity", 1.0, 9, float, 0.01, 100),
+    "goal_years": Setting("Years you give it", 10.0, 9, float, 0.25, 50),
 }
 
 
@@ -150,10 +153,22 @@ def set_setting(conn, name: str, value: Any, who: str, reason: str) -> Optional[
     return refused
 
 
+def goals(conn, fraction: float, sharpe: Optional[float] = None) -> Dict[str, Any]:
+    """What a size implies for the owner's goal: the chance to get there before the largest loss, and of ever losing that much
+    (plan SR8; Sinclair, Volatility Trading ch. 8). `cap` is the size in force when the owner has it cut, else None."""
+    from quant_engine import portfolio
+
+    s = {k: get_settings(conn)[k]["value"] for k in ("largest_loss_accepted", "goal_gain", "goal_years", "enforce_drawdown_size_cap")}
+    known = sharpe is not None and sharpe > 0
+    got = portfolio.goals(fraction, 1 + float(s["goal_gain"]), 1 - float(s["largest_loss_accepted"]), float(sharpe) if known else None, float(s["goal_years"]) if known else None)
+    return {**got, "fraction": fraction, **s, "sharpe": sharpe if known else None, "cap": got["careful_fraction"] if s["enforce_drawdown_size_cap"] else None}
+
+
 def load_limits(conn, name: str = "default") -> "gateway.RiskLimits":
-    """Engine defaults with the stored overrides applied (validated)."""
-    return gateway.RiskLimits.from_dict({**get_limit_overrides(conn, name),
-                                         "allow_uncovered_calls": bool(setting(conn, "uncovered_calls"))})
+    """Engine defaults, then the owner's settings, then the stored overrides of the Limits page (validated)."""
+    s = get_settings(conn)
+    return gateway.RiskLimits.from_dict({"scenario_limit_pct": s["worst_scenario_pct"]["value"], "max_option_loss_pct": s["option_loss_total_pct"]["value"],
+                                         **get_limit_overrides(conn, name), "allow_uncovered_calls": bool(s["uncovered_calls"]["value"])})
 
 
 def save_limits(conn, overrides: Dict[str, Any], changed_by: str, name: str = "default",

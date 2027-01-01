@@ -24,6 +24,11 @@ def _plans():
     return _trading("loss_plan")
 
 
+def _monitor():
+    from .step import _trading
+    return _trading("monitor")
+
+
 def decide(req: Dict[str, Any]) -> Dict[str, Any]:
     """The engine's rule, and above it the plan's (TUR4): no real money without a loss plan written before."""
     d = _quant().alpha.promotion({k: v for k, v in req.items() if k != "loss_plan"})
@@ -145,7 +150,7 @@ def replay(conn, decision_id: int) -> dict:
         raise KeyError(decision_id)
     if "breaker" in row[0]:  # a demotion by the strategy breaker
         b = row[0]["breaker"]
-        again_b = _plans().decide(b) if "stop_at" in b else _quant().gateway.strategy_breaker(b["returns"], **b["params"])
+        again_b = _plans().decide(b) if "stop_at" in b else _monitor().decide(b)
         return {"decision_id": decision_id, "identical": again_b == row[1]["breaker"],
                 "recorded": row[1], "replayed": again_b}
     again = decide(row[0])

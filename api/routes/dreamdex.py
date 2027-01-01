@@ -130,7 +130,7 @@ async def order(body: dict):
 
     symbol = symbol_for(str(market_id), side)
     intent = OrderIntent("manual", symbol, "buy", float(qty), "event", venue="dreamdex",
-                         meta={"market_id": str(market_id), "outcome": side})
+                         meta={"market_id": str(market_id), "outcome": side}, thesis="bet")
     r = await Executor().submit(intent)
     code = {"risk_rejected": 422, "invalid": 400, "advisory": 403, "broker_rejected": 400,
             "submit_failed": 502, "unknown": 202, "pending_approval": 202}.get(r.state, 200)

@@ -77,7 +77,7 @@ class Spec:
 PARAMS: Dict[str, Tuple[str, float, float, Callable[[], Tuple[Any, str]]]] = {
     "kelly": ("Share of the full Kelly size", 0.05, 1.0, lambda: (config, "KELLY_MULTIPLIER")),
     "position_cap": ("Largest position, share of the book", 0.01, 0.5, lambda: (agent_module("risk_agent"), "MAX_POSITION_PCT")),
-    "band": ("No trade within this share of the target", 0.0, 1.0, lambda: (agent_module("risk_agent"), "REBALANCE_BAND")),
+    "band": ("How far prices alone may carry a holding over a limit", 0.0, 1.0, lambda: (agent_module("risk_agent"), "REBALANCE_BAND")),
     "threshold": ("Weakest combined score that is a bet", 0.0, 0.9, lambda: (config, "ENTRY_THRESHOLD")),
     "cost": ("Trading costs, times the usual", 0.0, 10.0, lambda: (None, "")),
 }

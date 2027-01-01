@@ -333,7 +333,7 @@ class HedgeAgent:
             if price is None:
                 return {"status": "error", "error": f"no usable quote for {pp['symbol']}: no hedge sent",
                         "hedge_state": st}
-            res = await alpaca.place_order(pp["symbol"], pp["side"], float(pp["qty"]), "limit", price)
+            res = await alpaca.place_order(pp["symbol"], pp["side"], float(pp["qty"]), "limit", price, thesis="hedge")
             return {"status": "executed", "order": {
                 "symbol": res.symbol, "side": pp["side"], "qty": pp["qty"],
                 "order_id": res.order_id, "status": res.status,

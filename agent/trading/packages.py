@@ -99,8 +99,10 @@ def _follow(ex, client, pkg, symbol, side, qty, position_intent, order_class, le
 
 async def place(ex, client, *, agent_name: str, pkg: str, symbol: str, side: str, qty: float,
                 order_type: str, limit_price: Optional[float], position_intent: Optional[str],
-                order_class: str, legs: List[Mapping[str, Any]]) -> Dict[str, Any]:
+                order_class: str, legs: List[Mapping[str, Any]], thesis: Optional[str] = None,
+                meta: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Gate, record and send one package. Returns {state, reason, legs, broker}."""
+    from . import thesis as claims
     from .executor import OrderIntent
     from .live import LiveTradingNotAllowed
 
@@ -108,14 +110,14 @@ async def place(ex, client, *, agent_name: str, pkg: str, symbol: str, side: str
         return {"state": "invalid", "reason": "a limit order needs a price"}
     intents = [OrderIntent(agent_name, str(l["symbol"]), str(l.get("side", "buy")).lower(),
                            float(l.get("qty", 1) or 1) * float(qty), "option", "market", None,
-                           client_order_id=leg_coid(pkg, i)) for i, l in enumerate(legs)]
+                           client_order_id=leg_coid(pkg, i), meta=dict(meta or {}), thesis=thesis) for i, l in enumerate(legs)]
     bad = [f"leg {i}: {'; '.join(p)}" for i, it in enumerate(intents) if (p := it.problems())]
     if bad:
         return {"state": "invalid", "reason": " | ".join(bad)}
     broker = ex.broker_for("alpaca", "option")
     with connect() as conn:
         rows, created = create_legs(conn, pkg, agent_name, legs, qty, "alpaca", ex.mode, order_type,
-                                    limit_price, {"order_class": order_class})
+                                    limit_price, {**(meta or {}), "order_class": order_class, "thesis": thesis})
     if not created:
         return {"state": rows[0]["state"], "reason": "duplicate package id", "legs": rows}
     venue = await ex.compared(broker)
@@ -130,11 +132,12 @@ async def place(ex, client, *, agent_name: str, pkg: str, symbol: str, side: str
         proposals = [it.proposal() for it in intents]
         d = gate.check(conn, proposals[0], need_quotes, client_order_id=pkg, legs=proposals[1:], now=ex.clock(),
                        loaded=True, venue=venue)
-        if not d.approved:
+        why = d.reason if not d.approved else claims.refused(conn, thesis, d, pkg, intents, need_quotes, ex.clock())
+        if why:
             for r in rows:
-                oms.transition(conn, r["client_order_id"], "risk_rejected", {"reason": d.reason}, reason=d.reason)
+                oms.transition(conn, r["client_order_id"], "risk_rejected", {"reason": why}, reason=why)
             conn.commit()
-            return {"state": "risk_rejected", "reason": d.reason}
+            return {"state": "risk_rejected", "reason": why}
         auto = controls.get_autonomy(conn, agent_name)
         if auto.level == 0 or (auto.level == 1) or (
             auto.level == 2 and not d.risk_reducing and (d.order_notional or 0) > (auto.max_auto_notional or 0)

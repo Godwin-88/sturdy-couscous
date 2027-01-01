@@ -145,8 +145,8 @@ def test_a_new_member_is_priced_and_sized_without_a_code_change(reg, db, monkeyp
 
     def many(names, days, today=False):
         asked.append(list(names))
-        days_ = pd.bdate_range(end="2026-06-25", periods=90)
-        return pd.DataFrame({n: 100 * np.exp(np.cumsum(np.random.default_rng(i).normal(0, 0.01, 90))) for i, n in enumerate(names)}, index=days_)
+        days_ = pd.bdate_range(end="2026-06-25", periods=300)
+        return pd.DataFrame({n: 100 * np.exp(np.cumsum(np.random.default_rng(i).normal(0, 0.01, 300))) for i, n in enumerate(names)}, index=days_)
     monkeypatch.setattr(provider, "get_close_series_many", many)
     monkeypatch.setattr(a, "_adv", lambda t: 5e7)
     monkeypatch.setattr(a, "_marginal_var", lambda *x, **k: 0.0)
