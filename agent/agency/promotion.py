@@ -202,15 +202,22 @@ def summary(conn) -> list:
 MODEL = "model:"        # a source whose forecasts come from a fitted model has a name that begins so
 
 
-def admit(conn, source: str, request: Dict[str, Any]) -> Dict[str, Any]:
+def admit(conn, source: str, request: Dict[str, Any], ladder: Optional[Dict[str, Any]] = None, weights: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Judge a model on ordered folds against equal weights and linear regression, and keep the card (plan QMR4). An admitted model
-    may record forecasts and starts without weight, like any source. A request that cannot be judged raises and admits nothing."""
+    may record forecasts and starts without weight, like any source. A request that cannot be judged raises and admits nothing.
+    `ladder`: steps from the simplest way up to this model (plan GDR6); one that was not won refuses the model whatever the card says.
+    `weights` with their fingerprint are kept beside it, and the evidence is then kept as its folds and sums only."""
     if not source.startswith(MODEL):
         raise ValueError(f"the name of a model begins with {MODEL}")
     card = _quant().alpha.model_card(request)
+    kept: Dict[str, Any] = request
+    if ladder is not None:
+        lost = [f"{s['of']} over {s['over']}: lower loss by {s['gain']:+.4f}, one standard error is {s['error']:.4f}" for s in ladder["steps"] if not s["passed"]]
+        card = {**card, "admitted": bool(card["admitted"] and ladder["passed"] and not lost), "why": [*card["why"], *lost]}
+        kept = {"ladder": ladder, **(weights or {}), "rows": len(request["outcome"]), "folds": [{k: f[k] for k in ("train", "test")} for f in request["folds"]]}
     with conn.cursor() as cur:
         cur.execute("INSERT INTO model_cards (source, at, request, card, admitted, engine) VALUES (%s, %s, %s, %s, %s, %s)",
-                    (source, clock.utc(), json.dumps(request), json.dumps(card), card["admitted"], _quant().engine_version()))
+                    (source, clock.utc(), json.dumps(kept), json.dumps(card), card["admitted"], _quant().engine_version()))
     return card
 
 

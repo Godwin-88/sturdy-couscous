@@ -104,6 +104,9 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `common/db.py` | The one pool to Postgres: `connect()` (10 s a statement), `reports()` (30 s), limits, `Busy` |
 | `api/routes/trading.py` | `/trading/*`: controls, approvals, orders, reconcile, replay, `positions/adopt` (dry-run first), `positions/settle` (admin key) |
 | `infra/postgres/migrations/002_trading_core.sql` | Trading tables |
+| `agent/trading/learned.py`, `infra/postgres/migrations/033_learning.sql` | Learned corrections to theory and their five gates; which correction applies today (theory whenever anything is missing); Research → Learning |
+| `research/` | The only place with PyTorch, in its own image (`./start.sh --with research`): `graph_net/` (network over linked companies, its ladder), `rl/train.py` (corrections), `quarterly.py` |
+| `agent/research_team.py`, `evals/research_team.py` | Researcher, critic and tester: a proposed rule ends as a candidate at weight 0; the team is off until it beats one researcher |
 | `infra/postgres/migrations/005_evidence_once.sql` | One scored forecast per source, ticker and session |
 | `infra/postgres/migrations/006_owner_settings.sql` | Owner settings and a reason for every limit change |
 | `infra/postgres/migrations/007_marks_and_cash.sql` | Marks, `cash_entries` (their sum is the balance), `pending_fills`, reason and outside capital per `portfolio_state` row |
@@ -187,7 +190,10 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - Targets, not trades: the sizer says what should be held, and the order is the difference from what is held and on its way.
 - The last days of a signal family are closed (`judge.locked`) and can be opened once. A result of fitting is never called an expectation.
 - A loss plan is loosened only while its signal is not losing, and no signal reaches real money without one.
-- Learning agents train in `environment.py` only, never on the last two years, and `open_for_training` must pass first.
+- A learned rule is a bounded correction to a formula, never a direction or a size. It acts only through `learned.correction`, which answers with theory on any doubt; a gate
+  is judged once; real money is opened by the owner alone (`learned.let_live`). PyTorch is never imported outside `research/`: what leaves is weights, and the engine calculates.
+- `research_team.py` names nothing that sends an order; each proposal, refused or not, is a row in `trial_log`.
+- Learning agents train in the engine's simulator (`learning.hedge_scores`) or `environment.py` only, never on the last two years, and `open_for_training` must pass first.
 - Every performance figure stands with its error or says that it is too early; under 60 days there is no Sharpe ratio (250 with options).
 - No date of an event is guessed. `agenda.coming` raises `Unknown`; whoever sells volatility asks `agenda.sells_event` first, and an unknown calendar refuses.
 - A volatility is not a direction, and past volatility is never called the VIX. "Dear" or "cheap" needs 250 stored days of the name's own implied volatility.

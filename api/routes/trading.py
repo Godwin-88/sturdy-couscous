@@ -671,3 +671,25 @@ def put_clearance(req: ClearanceReq, who: str = Depends(require_admin)):
         except ValueError as e:
             raise HTTPException(400, str(e))
     return {"ok": True}
+
+
+@router.get("/learning")
+def learning() -> Dict[str, Any]:
+    """What was learned and how far each has come through the five gates; the last trial of the graph network; the research team."""
+    from agent import research_team
+    from agent.trading import learned
+
+    with connect() as conn:
+        return _jsonable({**learned.view(conn), "team": research_team.view(conn)})
+
+
+@router.post("/learning/{rule_id}/live")
+def let_rule_live(rule_id: int, who: str = Depends(require_admin)):
+    """The fifth gate: the owner lets a learned rule act with real money. It sends nothing and turns no real money on."""
+    from agent.trading import learned
+
+    with connect() as conn:
+        try:
+            return _jsonable(learned.let_live(conn, rule_id, who))
+        except (TypeError, learned.Refused) as e:
+            raise HTTPException(404 if isinstance(e, TypeError) else 409, "there is no such rule" if isinstance(e, TypeError) else str(e))

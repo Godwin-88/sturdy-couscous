@@ -3,7 +3,7 @@
 #
 #   ./start.sh                     build if needed, start everything, wait until healthy
 #   ./start.sh --with dreamdex     also start optional services (comma-separated):
-#                                  dreamdex, monitoring, creditgraph, web3, ibkr
+#                                  dreamdex, monitoring, research, creditgraph, web3, ibkr
 #   ./start.sh --rebuild           rebuild images (e.g. after QUANT_ENGINE_REF changes)
 #   ./start.sh --reload-graph      reload the knowledge graph even if it is populated
 #   ./start.sh stop                stop containers, keep data
@@ -82,10 +82,11 @@ for p in "${PROFILES[@]}"; do
   case "$p" in
     dreamdex)    EXTRA+=(somnia-relay) ;;
     monitoring)  EXTRA+=(prometheus grafana) ;;
+    research)    EXTRA+=(research) ;;
     creditgraph) EXTRA+=(attestation-service execution-service) ;;
     web3)        EXTRA+=(web3-relay) ;;
     ibkr)        EXTRA+=(ib-gateway) ;;
-    *) die "unknown optional service set: $p (dreamdex, monitoring, creditgraph, web3, ibkr)" ;;
+    *) die "unknown optional service set: $p (dreamdex, monitoring, research, creditgraph, web3, ibkr)" ;;
   esac
   PROFILE_ARGS+=(--profile "$p")
 done

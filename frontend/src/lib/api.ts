@@ -2090,7 +2090,17 @@ export interface Duty { id: number; country: string; service: string; duty: stri
 export interface Clearance { id: number; country: string; service: string; granted: boolean; signed_by: string; signed_on: string; valid_until: string; document: string }
 export interface OthersView { services: Record<string, string>; purposes: Record<string, string>; duties: Duty[]; clearances: Clearance[]; open: { country: string; service: string; missing: string[] }[]; consents: { purpose: string; given: number; taken_back: number }[] }
 
+export interface GateAnswer { gate: string; passed: boolean; who: string; at: string; decision: { reason: string } }
+export interface LearnedRule { id: number; stage: string; acts: boolean; made_at: string; fingerprint: string; rule: { correction: Record<string, number> }; card: { learners: unknown[]; months: number }; gates: GateAnswer[] }
+export interface LearnedUse { use: "hedge_band" | "option_order"; title: string; rule: LearnedRule | null; sessions: number; sessions_needed: number; trials: number; trials_needed: number; tries: number }
+export interface TeamView { examined: { at: string; model: string; better: boolean; result: { team: number; single: number; questions: number } } | null; count: number; candidates: number;
+  proposals: { at: string; team: string; question: string; proposal: { rule?: string; reason?: string }; refused: string | null; result: { ic: number; error: number } | null }[] }
+export interface LearningView { uses: LearnedUse[]; explore_share: number; live: boolean; deep: { graph: boolean; months: number; months_needed: number; may: boolean }; team: TeamView;
+  net: { tries: number; last: { source: string; at: string; admitted: boolean; ladder: { steps: { over: string; of: string; gain: number; error: number; passed: boolean }[] } | null }[] } }
+
 export const tradingApi = {
+  learning: () => apiFetch<LearningView>("/trading/learning"),
+  letRuleLive: (id: number) => adminFetch<LearnedRule>(`/trading/learning/${id}/live`, { method: "POST" }),
   controls: () => apiFetch<TradingControlsState>("/trading/controls"),
   orders: (state?: string, limit = 200) =>
     apiFetch<TradingOrder[]>(`/trading/orders?limit=${limit}${state ? `&state=${encodeURIComponent(state)}` : ""}`),
