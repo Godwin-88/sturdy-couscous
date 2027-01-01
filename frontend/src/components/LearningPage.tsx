@@ -37,7 +37,7 @@ function Use({ u, share, done }: { u: LearnedUse; share: number; done: () => voi
   if (!r) return <p className="text-slate-300">Nothing has been learned yet. Start the platform with <code>./start.sh --with research</code> to train once a quarter.</p>;
   const live = async () => { setBusy(true); setError(undefined); try { await tradingApi.letRuleLive(r.id); done(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   return <div className="space-y-4">
-    <p className="text-slate-100">{does(u)}. It {r.acts ? "may act with real money" : NEXT[r.stage]}.</p>
+    <p className="text-slate-100">{does(u)}. It {r.acts ? "may act with real money" : r.stage === "replay" && u.use === "option_order" ? "goes no further for now" : NEXT[r.stage]}.</p>
     <ol className="divide-y divide-slate-800 border-y border-slate-800">{GATES.map(([g, name], i) => { const got = [...r.gates].reverse().find(x => x.gate === g), now = r.stage === g;
       return <li key={g} className="grid grid-cols-[1.25rem_1fr_auto] items-baseline gap-x-3 py-2.5"><span className="tabular-nums text-slate-400">{i + 1}</span>
         <span><span className="text-slate-100">{name}</span>{(got || now) && <span className="block text-slate-400">{got ? got.decision.reason : waiting(u, g, share)}</span>}</span>
@@ -59,11 +59,11 @@ function Net({ d }: { d: LearningView }) {
   const n = d.net;
   return <div className="space-y-4">{!n.last.length ? <p className="text-slate-300">It has not been tried here yet.</p> : n.last.map(x => <div key={x.source}>
     <p className="text-slate-100">{TARGET[x.source] ?? x.source}: {x.admitted ? "admitted, at weight 0 until its record shows skill" : "refused"}</p>
-    {x.ladder && <ul className="mt-2">{x.ladder.steps.map(s => <li key={s.of + s.over} className="flex justify-between gap-4 border-b border-slate-800 py-1.5"><span className="text-slate-300">{STEP[s.of] ?? s.of} against {STEP[s.over] ?? s.over}</span><span className={s.passed ? "text-emerald-400" : "text-slate-400"}>{s.passed ? "Better" : "Not proven"}</span></li>)}</ul>}
+    {x.ladder && <ul className="mt-2">{x.ladder.steps.map(s => <li key={s.of + s.over} className="flex justify-between gap-4 border-b border-slate-800 py-1.5"><span className="text-slate-300">{STEP[s.of] ?? s.of} against {STEP[s.over] ?? s.over}</span><span className={`whitespace-nowrap ${s.passed ? "text-emerald-400" : "text-slate-400"}`}>{s.passed ? "Better" : "Not proven"}</span></li>)}</ul>}
     <p className="mt-2 text-slate-400">Tried {date(x.at)}.</p></div>)}
     <p className="border-t border-slate-800 pt-3 text-slate-300"><Term id="deeper learning">Deeper learning</Term>: {d.deep.may ? "may be built now." : `not yet. It needs an admitted network${d.deep.graph ? " (done)" : ""} and a correction that has beaten theory for ${d.deep.months_needed} months (${d.deep.months.toFixed(0)} so far).`}</p></div>;
 }
-const STEP: Record<string, string> = { own: "own past", market: "with the market", linear: "with neighbours", net: "network", memory: "network with memory", random: "random links", frozen: "old links" };
+const STEP: Record<string, string> = { own: "own past", market: "market added", linear: "neighbours added", net: "network", memory: "network with memory", random: "random links", frozen: "old links" };
 
 const Team = ({ t }: { t: TeamView }) => <div className="space-y-2 text-slate-300">
   <p className="text-slate-100">{!t.examined ? "Off. It has not been compared with a single researcher yet." : t.examined.better ? "On. It did better than a single researcher." : "Off. It was no better than a single researcher."}</p>
