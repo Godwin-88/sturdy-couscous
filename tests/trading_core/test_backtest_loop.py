@@ -110,7 +110,11 @@ def test_what_was_not_filled_is_cancelled_in_the_evening(ready, monkeypatch):
     from backtest import loop
     monkeypatch.setattr(loop, "SHARE_OF_DAY", 1e-5)            # 50 shares a day
     _, out = run(spec(end=date(2019, 1, 8)))
-    assert out["orders"] and all(o["filled"] == pytest.approx(50) and o["state"] == "cancelled" for o in out["orders"]) and out["gap"] < 0.01
+    # Each day asks for what is still missing: 50 come, the rest is cancelled, and the last order is small enough to come whole.
+    orders = out["orders"]
+    assert [o["filled"] for o in orders] == pytest.approx([min(50.0, o["quantity"]) for o in orders]) and out["gap"] < 0.01
+    assert [o["state"] for o in orders] == ["cancelled" if o["quantity"] > 50 else "filled" for o in orders] and sum(o["state"] == "cancelled" for o in orders) >= 3
+    assert all(a["quantity"] - b["quantity"] == pytest.approx(50, abs=5) for a, b in zip(orders, orders[1:]))        # no day asks twice for what came
 
 
 def test_what_cannot_be_borrowed_is_not_sold_short(ready):
