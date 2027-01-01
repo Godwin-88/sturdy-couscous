@@ -384,7 +384,7 @@ def test_email_is_encrypted_and_its_errors_carry_no_password(monkeypatch):
 
 # ── Health ───────────────────────────────────────────────────────────────────
 
-GOOD = {"database": True, "agent": True, "broker": True, "engine": True, "backup": True, "news": True, "prices": True, "messages": True, "graph": True, "disk": True}
+GOOD = {"database": True, "agent": True, "broker": True, "engine": True, "backup": True, "news": True, "prices": True, "messages": True, "graph": True, "theory": True, "disk": True}
 
 
 @pytest.fixture
@@ -392,6 +392,7 @@ def well(db, monkeypatch):
     put(db, datetime.now(timezone.utc))
     health.news.heard(db, "ft", datetime.now(timezone.utc), True, None)
     db.commit()
+    monkeypatch.setattr(health, "_theory", lambda *_: health._part("theory", "Theory search", True, "finds the page"))
     for name in ("_redis", "_graph"):
         monkeypatch.setattr(health, name, lambda: None)
     monkeypatch.setattr(market, "problem", lambda now: None)
