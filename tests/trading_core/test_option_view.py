@@ -102,9 +102,10 @@ def test_a_sold_call_before_a_large_dividend_carries_a_warning(rows, monkeypatch
 STRAT = {"name": "Put spread", "method": "put_credit_spread", "weight": 1.0, "budget_pct": 0.05, "delta_lo": 0.25, "delta_hi": 0.35, "concepts": []}
 
 
-def ideas(rows):
+def ideas(rows, strat=STRAT):
+    from agent import option_signal
     c, p = [[r for r in rows.values() if r["contract_type"] == t] for t in ("call", "put")]
-    return option_signal._build_cards(c, p, [STRAT], "SPY", "2027-01-15", "put", "Neutral", 0.5, 59, 1e6, 10.0, "average")
+    return option_signal._build_cards(c, p, [strat], "SPY", "2027-01-15", "put", "Neutral", 0.5, 59, 1e6, 10.0, "average")
 
 
 def test_volatility_is_not_sold_when_the_calendar_is_unknown(rows):
@@ -116,12 +117,19 @@ def test_volatility_is_not_sold_when_the_calendar_is_unknown(rows):
 def test_an_idea_is_charged_and_dropped_when_the_costs_eat_it(rows, monkeypatch):
     from agent import option_signal
     monkeypatch.setattr(option_signal.agenda, "sells_event", lambda *a, **k: None)      # no results before the expiry
-    cards, _ = ideas(rows)
+    cards, rejected = ideas(rows)
+    assert not cards and "not dear" in rejected[0]["reason"]           # plan SR6: nothing shows that it is
+    # Said to be dear, and with a forecast far below what is paid, it is an idea within 1% of the account.
+    monkeypatch.setattr(option_signal, "_selling", lambda *a: {"verdict": {"says": "dear", "place": 0.9}, "held": 0.0, "trade": 0.01, "total": 0.05})
+    monkeypatch.setattr(option_signal, "_valued", lambda *a: {"now": NOW, "sigma": None, "why": "none", "opinion": None, "surface": None})      # the day of the chain, not of the test
+    monkeypatch.setattr(option_signal, "_edge", lambda *a: {"edge": 50.0, "why_not": None, "contracts": 99})
+    cards, rejected = ideas(rows)
+    assert cards, rejected
     c = cards[0]
+    assert c["worth_it"] and c["value"]["contracts"] == int(0.01 * 1e6 / c["max_loss"]) < 99
     best = sum(100 * l["mid"] * (-1 if l["side"].startswith("buy") else 1) for l in c["legs"])
     assert c["round_trip"] == pytest.approx(2 * (10 + 2 * costs.OPTION_FEE), abs=0.01)
     assert c["max_profit_low"] == pytest.approx(best - c["round_trip"] / 2, abs=0.02)
-    assert c["worth_it"] is False and c["value"]["why_not"]            # nobody forecasts a volatility in the test database
     dear = {s: {**r, "bid": r["bid"] * 0.6, "ask": r["ask"] * 1.4} for s, r in rows.items()}
     cards, rejected = ideas(dear)
     assert not cards and "getting in and out costs" in rejected[0]["reason"]

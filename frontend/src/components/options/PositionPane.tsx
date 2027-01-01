@@ -16,13 +16,14 @@ const WHAT = { delta: "Shares of the underlying it moves like", gamma: "Change o
 /** The position being built: legs, what it can win and lose, then the order. */
 export function PositionPane({ q }: { q: Opt }) {
   const key = writeLegs(q.legs), n = sets(q.legs);
+  const [spread, setSpread] = useState("");
   const [got, setGot] = useState<{ key: string; p?: OptionPosition; error?: string }>();
   useEffect(() => {
     let live = true;
-    const load = () => optionsApi.position(q.legs).then(p => live && setGot({ key, p }), e => live && setGot({ key, error: (e as Error).message }));
+    const load = () => optionsApi.position(q.legs, spread.trim() && +spread >= 0 ? +spread / 100 : undefined).then(p => live && setGot({ key, p }), e => live && setGot({ key, error: (e as Error).message }));
     void load(); const t = window.setInterval(() => { if (!document.hidden) void load(); }, 20_000);
     return () => { live = false; window.clearInterval(t); };
-  }, [key]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, spread]);  // eslint-disable-line react-hooks/exhaustive-deps
   const p = got?.p, stale = got?.key !== key;
   const scale = (to: number) => q.setLegs(q.legs.map(l => ({ ...l, quantity: (l.quantity / n) * to })));
 
@@ -42,7 +43,7 @@ export function PositionPane({ q }: { q: Opt }) {
         <button aria-label="One fewer" disabled={n <= 1} onClick={() => scale(n - 1)} className={`${button} px-2`}><Minus size={14} /></button><span className="w-8 text-center tabular-nums">{n}</span>
         <button aria-label="One more" onClick={() => scale(n + 1)} className={`${button} px-2`}><Plus size={14} /></button></div>}
       {!got ? <p className="text-slate-400">Working it out…</p> : got.error && !stale ? <p role="alert" className="text-amber-300">It cannot be weighed: {got.error}</p>
-        : p && <div className={clsx("space-y-5", stale && "opacity-40")}><Result p={p} /><Drawing p={p} />{!stale && <Order key={key} legs={q.legs} p={p} />}</div>}
+        : p && <div className={clsx("space-y-5", stale && "opacity-40")}><Result p={p} />{p.default.length > 0 && <Failure p={p} spread={spread} set={setSpread} />}<Drawing p={p} />{!stale && <Order key={key} legs={q.legs} p={p} />}</div>}
     </div>
   );
 }
@@ -65,6 +66,12 @@ function Result({ p }: { p: OptionPosition }) {
       {p.warnings.map(w => <p key={w} className="mt-2 flex gap-2 text-amber-300"><AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden />{w.replace(/^\S+/, s => { const o = parseOcc(s); return o ? `The ${occName(o)} you sell` : s; })}.</p>)}
     </div>
   );
+}
+
+/** A put of one company is worth at least what its failure would pay. */
+function Failure({ p, spread, set }: { p: OptionPosition; spread: string; set: (v: string) => void }) {
+  return <div><label className="flex items-center justify-between gap-3 text-slate-400"><Term>Credit spread</Term><span><input inputMode="decimal" value={spread} onChange={e => set(e.target.value.replace(/[^\d.]/g, ""))} placeholder="not known" className={`${field} w-24 text-right`} /> % a year</span></label>
+    {p.default.map(d => { const o = parseOcc(d.symbol)!; return <p key={d.symbol} className={clsx("mt-1 text-xs", d.checked && !d.holds ? "text-amber-300" : "text-slate-400")}>{occName(o)}: {d.says}.</p>; })}</div>;
 }
 
 function Drawing({ p }: { p: OptionPosition }) {

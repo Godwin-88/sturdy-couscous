@@ -101,6 +101,7 @@ TABLES = [
     "agent_cycle_audit", "risk_results", "risk_forecasts", "risk_cases", "regime_models", "regime_states", "iv_surface", "calendar_events", "calendar_loads",
     "backtest_runs", "backtest_days", "backtest_orders", "trial_log", "locked_looks", "loss_plans", "replay_days", "decision_steps", "decision_results",
     "relative_scores", "relative_days", "universe_reviews", "evidence_reports", "signal_studies", "model_cards", "signal_outcomes", "formula_days", "factor_fits", "theory_vectors", "agent_runs", "agent_tests",
+    "book_days", "day_states", "day_results", "day_notes", "trade_journal", "journal_results", "edge_checks", "premium_results",
 ]
 
 

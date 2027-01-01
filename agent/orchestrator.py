@@ -44,7 +44,7 @@ from kg_signal_generator import KGSignalGenerator
 from common import clock, events
 from common.db import connect
 from hedge_agent import HedgeAgent
-from trading import breadth, edges, formulas, market, register, scores, screener, vol
+from trading import breadth, days, edges, formulas, journal, market, premium, register, scores, screener, vol
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
@@ -334,7 +334,7 @@ class Orchestrator:
             if hedge is not None:
                 hedge_state, option_pnl = hedge
                 await asyncio.to_thread(self._keep_hedge_steps, hedge_state)
-                audit["hedge"] = {**{k: hedge_state.get(k) for k in ("regime", "needs_rebalance", "proposals", "greeks", "tail_sleeve")},
+                audit["hedge"] = {**{k: hedge_state.get(k) for k in ("regime", "needs_rebalance", "proposals", "greeks")},
                                   **{k: option_pnl.get(k) for k in ("net_premium_usd", "net_option_pnl_usd", "contracts")}}
 
             # ── Step 6: Circuit breaker check ─────────────────────────────────
@@ -786,6 +786,9 @@ class Orchestrator:
         async def work():
             try:
                 await asyncio.to_thread(scores.run)
+                await asyncio.to_thread(days.run)            # why the book made or lost money
+                await asyncio.to_thread(journal.run)         # expected against realised, also for what was refused
+                await asyncio.to_thread(premium.run)         # what selling dear volatility brought
             except Exception as exc:
                 logger.warning(f"the risk figure was not scored: {exc}")
         self._scoring = asyncio.create_task(work())

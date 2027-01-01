@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import clsx from "clsx";
 import ErrorBoundary from "@/components/ErrorBoundary";
-import { Failed, Loading } from "@/components/OperatePages";
+import { Failed, Loading, Split } from "@/components/OperatePages";
 import { Block, Stat } from "@/components/info/Info";
 import { usd } from "@/components/options/query";
 import { usePolling } from "@/hooks/usePolling";
@@ -16,7 +16,7 @@ const and = (v: string[]) => (v.length < 2 ? v.join("") : `${v.slice(0, -1).join
 /** Protect, Risk, By cause: where the risk comes from, and how much of it is one bet. */
 export function CauseView() {
   const { data: d, error } = usePolling(tradingApi.causes, 120_000);
-  return <div><RiskHead view="causes" />{error && !d ? <Failed what="The causes could not be worked out" error={error} /> : !d ? <Loading /> : <ErrorBoundary name="By cause"><Body d={d} /></ErrorBoundary>}</div>;
+  return <Split onClose={() => undefined} list={<div><RiskHead view="causes" />{error && !d ? <Failed what="The causes could not be worked out" error={error} /> : !d ? <Loading /> : <ErrorBoundary name="By cause"><Body d={d} /></ErrorBoundary>}</div>} />;
 }
 
 function Body({ d }: { d: Causes }) {

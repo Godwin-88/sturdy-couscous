@@ -112,7 +112,7 @@ function Holding({ p, b, done }: { p: BookPosition; b: Book; done: () => void })
   return (
     <div className="space-y-6 text-sm">
       {p.name && <p className="-mt-3 text-slate-300">{p.name}</p>}
-      {p.why && <p role="status" className="text-amber-300">Its risk cannot be measured: {p.why}.</p>}
+      {p.why && <p role="status" className="text-amber-300">Its risk cannot be measured: {p.why}.{p.cautious && ` A careful value is $${p.cautious.price.toFixed(2)} a share, from the tail of the quoted puts below ${p.cautious.from}. It is a guide only.`}</p>}
       <dl>{rows.map(([k, v]) => <div key={k} className="flex justify-between gap-4 border-b border-slate-800 py-2"><dt className="text-slate-400"><Term>{k}</Term></dt><dd className="text-right tabular-nums text-slate-100">{v}</dd></div>)}</dl>
       {x && <section><h3 className="mb-1 font-medium text-slate-100">If {p.underlying} moves far{beside.length > 0 && ", with everything held on it"}</h3>
         <dl>{([["Its price halves", x.pnl_half], ["Its price doubles", x.pnl_double]] as const).map(([k, v]) => <div key={k} className="flex justify-between border-b border-slate-800 py-2"><dt className="text-slate-400"><Term>{k}</Term></dt>

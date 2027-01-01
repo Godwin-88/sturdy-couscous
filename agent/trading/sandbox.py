@@ -22,7 +22,7 @@ ROLE = "ga_test"
 OWN = ("orders", "order_events", "order_approvals", "fills", "pending_fills", "positions", "position_marks", "portfolio_state", "cash_entries",
        "risk_decisions", "risk_config", "owner_settings", "trading_controls", "trading_control_log", "agent_config", "reconciliation_runs",
        "signal_outcomes", "strategy_status", "strategy_promotions", "risk_forecasts", "risk_results", "risk_cases", "evidence_entries",
-       "universes", "universe_members", "loss_plans", "decision_steps")
+       "universes", "universe_members", "loss_plans", "decision_steps", "trade_journal")
 
 
 def name() -> str:

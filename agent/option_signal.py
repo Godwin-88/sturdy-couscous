@@ -33,11 +33,11 @@ except ImportError:  # pragma: no cover
     from option_utils import build_contract_symbol, parse_contract_symbol  # type: ignore
 
 try:
-    from agent.trading import agenda, marks, option_edge as edges, option_view as view, vol
+    from agent.trading import agenda, controls, marks, option_edge as edges, option_view as view, premium, vol
 except ModuleNotFoundError as e:
     if e.name not in ("agent", "agent.trading"):
         raise
-    from trading import agenda, marks, option_edge as edges, option_view as view, vol  # type: ignore
+    from trading import agenda, controls, marks, option_edge as edges, option_view as view, premium, vol  # type: ignore
 
 from common import clock
 from common.db import connect
@@ -427,6 +427,17 @@ def _edge(method: str, legs: list[dict], rows: dict, seen: dict, cost: float, ma
         return {"edge": None, "why_not": f"it cannot be valued: {exc}"}
 
 
+def _selling(underlying: str, nav: float) -> dict:
+    """What decides whether volatility of this name may be sold now: its verdict, what is already at risk, the owner's limits."""
+    now = clock.now()
+    try:
+        verdict = vol.premium(underlying, now)["verdict"]
+    except (ValueError, LookupError) as exc:
+        verdict = {"says": None, "why": str(exc)}
+    with connect() as conn:
+        return {"verdict": verdict, "held": premium.held_loss(conn, now), "trade": float(controls.setting(conn, "short_vol_trade_pct")), "total": float(controls.setting(conn, "short_vol_total_pct"))}
+
+
 def _hedge_requirement(method: str, legs: list[dict], regime: str) -> dict:
     """Flag structures that need a dynamic delta hedge or a tail-hedge sleeve.
 
@@ -739,7 +750,7 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
     cards: list[dict] = []
     rejected: list[dict] = []
     chain_label = f"{dte}DTE/{contract_type}"
-    spot, seen, quoted = _spot(rows_c + rows_p), None, {r.get("symbol"): r for r in rows_c + rows_p}
+    spot, seen, rule, quoted = _spot(rows_c + rows_p), None, None, {r.get("symbol"): r for r in rows_c + rows_p}
 
     for strat in kg:
         method = strat["method"]
@@ -784,6 +795,19 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
             rejected.append({"strategy": strat["name"], "signal_method": method, "max_loss": None, "max_loss_pct_nav": None,
                              "reason": why, "expiration": expiration, "contract_type": contract_type})
             continue
+        sells = method in SELLS_VOLATILITY
+        seen = seen or _valued(underlying, expiration)
+        if sells:      # plan SR6: only when dear, only with a limited loss, only within the owner's limits
+            rule = rule or _selling(underlying, nav)
+            one = None if bounds["max_loss"] is None else bounds["max_loss"] + cost / 2
+            why = premium.may_sell(rule["verdict"], date.fromisoformat(expiration), one, nav, rule["held"], rule["trade"], rule["total"], seen["now"])
+            if why is None:
+                value = _edge(method, legs, quoted, seen, cost, one, nav)
+                why = value["why_not"]
+            if why:
+                rejected.append({"strategy": strat["name"], "signal_method": method, "max_loss": None if one is None else round(one, 2), "max_loss_pct_nav": None,
+                                 "reason": why, "expiration": expiration, "contract_type": contract_type})
+                continue
         # An unlimited loss is ranked and capped on its stress loss, never on 0. Profit and loss are after the way in.
         unlimited = bounds["max_loss"] is None
         max_loss = (bounds["stress_loss"] if unlimited else bounds["max_loss"]) + cost / 2
@@ -805,9 +829,10 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
         card = _card(strat["name"], method, strat["weight"], strat["budget_pct"],
                      regime, confidence, strat["concepts"], legs,
                      max_loss, max_profit, notes, nav=nav)
-        seen = seen or _valued(underlying, expiration)
         card["value"] = _edge(method, legs, quoted, seen, cost, max_loss, nav)
         card["worth_it"] = card["value"]["why_not"] is None
+        if sells and card["value"].get("contracts"):
+            card["value"]["contracts"] = min(card["value"]["contracts"], premium.sets(max_loss, nav, rule["held"], rule["trade"], rule["total"]))
         card["lens"] = lens
         card["loss_unlimited"] = unlimited
         card["round_trip"] = round(cost, 2)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hmac
 import os
 import time
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -378,6 +379,63 @@ def causes_of_the_book() -> Dict[str, Any]:
 
     try:
         return causes.view()
+    except LookupError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/days")
+def days_of_the_book() -> Dict[str, Any]:
+    """The result of each session by cause, newest first (plan TDR1)."""
+    from agent.trading import days
+
+    with reports() as conn:
+        return {"days": days.listing(conn)}
+
+
+@router.get("/days/{session}")
+def day_of_the_book(session: date) -> Dict[str, Any]:
+    from agent.trading import days
+
+    with reports() as conn:
+        got = days.one(conn, session)
+    if got is None:
+        raise HTTPException(404, f"{session} is not in the record")
+    return got
+
+
+class DayNote(BaseModel):
+    note: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/days/{session}/notes")
+def note_of_a_day(session: date, body: DayNote, who: str = Depends(require_admin)) -> Dict[str, Any]:
+    from agent.trading import days
+
+    with connect() as conn:
+        if days.one(conn, session) is None:
+            raise HTTPException(404, f"{session} is not in the record")
+        try:
+            return {"id": days.write(conn, session, body.note, who, time.time())}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/journal")
+def trade_journal() -> Dict[str, Any]:
+    """Every order with what was expected and what came, also for those that were refused (plan SR9)."""
+    from agent.trading import journal, premium
+
+    with reports() as conn:
+        return {**journal.view(conn), "premium": premium.evidence(conn, time.time())}
+
+
+@router.get("/protection")
+def protection_of_the_book(floor: float = Query(0.9, ge=0.5, lt=1), months: float = Query(3, ge=0.5, le=24)) -> Dict[str, Any]:
+    """Index puts that hold the book above a floor at their expiry, and what they cost (plan HR10)."""
+    from agent.trading import protection
+
+    try:
+        return protection.view(floor, months)
     except LookupError as exc:
         raise HTTPException(503, str(exc)) from exc
 

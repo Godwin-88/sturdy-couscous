@@ -168,6 +168,7 @@ class Leg(BaseModel):
 
 class Position(BaseModel):
     legs: list[Leg] = Field(min_length=1, max_length=4)
+    credit_spread: float | None = Field(default=None, ge=0, le=1)     # of the company's bonds, a year: 0.02 is 200 basis points
 
 
 @router.post("/position")
@@ -179,7 +180,7 @@ def weigh_position(req: Position):
     try:
         for root, expiry in {(o.underlying, o.expiry.isoformat()) for l in legs if (o := pricing_context.parse(l["symbol"]))}:
             rows.update({r["symbol"]: r for r in options_provider.get_chain(root, expiry)})
-        return option_view.position(legs, rows, time.time())
+        return option_view.position(legs, rows, time.time(), req.credit_spread)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
 

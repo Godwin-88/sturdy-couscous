@@ -31,6 +31,7 @@ from common import clock, events
 from loguru import logger
 from psycopg2.errors import LockNotAvailable
 
+from . import journal
 from .db import LEDGER, Busy, dict_cursor, jsonb, lock
 
 TRANSITIONS: Dict[str, frozenset] = {
@@ -101,6 +102,7 @@ def create_order(conn, o: NewOrder) -> Tuple[Dict[str, Any], bool]:
                 "INSERT INTO order_events (client_order_id, from_state, to_state) VALUES (%s, NULL, 'proposed')",
                 (o.client_order_id,),
             )
+            journal.write(conn, row)
             return dict(row), True
     return get_order(conn, o.client_order_id, for_update=True), False
 

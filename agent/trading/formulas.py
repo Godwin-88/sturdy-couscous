@@ -69,9 +69,14 @@ def _trade_cost(x: Inputs) -> float:
     return float(c.half_spread + c.impact + c.fees)
 
 
+def _band(x: Inputs) -> float:
+    from quant_engine import learning
+    return float(learning.hedge_band(x["S"], x["gamma"], x["cost"], x["risk_aversion"], x["r"], x["T"]))
+
+
 FUNCTIONS: Dict[str, Callable[[Inputs], float]] = {
     "option_price": _greek("price"), "option_delta": _greek("delta"), "option_gamma": _greek("gamma"), "option_theta_year": _greek("theta", 365.0), "option_vega_unit": _greek("vega", 100.0),
-    "option_worth": _worth, "factor_beta": _line(1), "factor_alpha": _line(0), "mean_correlation": _alike, "absorption_ratio": _absorbed, "expected_shortfall": _shortfall, "trade_cost": _trade_cost,
+    "option_worth": _worth, "factor_beta": _line(1), "factor_alpha": _line(0), "mean_correlation": _alike, "absorption_ratio": _absorbed, "expected_shortfall": _shortfall, "trade_cost": _trade_cost, "hedge_band": _band,
 }
 
 

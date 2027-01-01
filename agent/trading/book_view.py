@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from common import clock
 from common.db import connect
 
-from . import controls, expiry, gate, market, pricing_context as pc, scores
+from . import controls, expiry, far, gate, market, pricing_context as pc, scores
 from .db import dict_cursor
 from .quant import gateway, options
 
@@ -56,6 +56,7 @@ def view(now: Optional[float] = None, quotes: Optional[Mapping[str, "gateway.Quo
         raise LookupError("the books have no balance yet")
     held = [h for h in snap.holdings if h.quantity]
     priced = [h for h in held if h.instrument.asset_class != "event"]
+    ask = quotes is None
     if quotes is None:                      # no connection is open while the network is asked
         quotes = expiry.quotes_for([h.instrument for h in priced])
     quotes = pc.price(quotes, now)
@@ -72,7 +73,7 @@ def view(now: Optional[float] = None, quotes: Optional[Mapping[str, "gateway.Quo
         line = {"symbol": i.symbol, "underlying": i.underlying, "kind": i.asset_class, "name": r.get("name"), "sector": r.get("sector"),
                 "quantity": h.quantity, "entry": r["entry"], "price": r["price"], "marked_at": r["marked_at"].isoformat() if r["marked_at"] else None,
                 "opened_at": r["opened_at"].isoformat() if r["opened_at"] else None, "value": value, "share": value / worth if worth else None,
-                "gain": h.quantity * (r["price"] - r["entry"]) * mult, "moves_like": None, "greeks": None, "why": None, "sessions": None}
+                "gain": h.quantity * (r["price"] - r["entry"]) * mult, "moves_like": None, "greeks": None, "why": None, "sessions": None, "cautious": None}
         if o:
             line["sessions"] = market.sessions_until(o.expiry, now)
             q = quotes.get(i.symbol)
@@ -80,6 +81,11 @@ def view(now: Optional[float] = None, quotes: Optional[Mapping[str, "gateway.Quo
             if g:
                 line["greeks"] = {k: g[k] * h.quantity * mult for k in GREEKS}
                 line["moves_like"] = line["greeks"]["delta"] * q.underlying_price
+            elif ask and o.right == "put" and line["sessions"] > 0:      # plan TFR7: a careful value to look at; the risk stays unknown
+                try:
+                    line["cautious"] = far.held(i.symbol, h.quantity < 0, now)
+                except ValueError:
+                    pass
         elif i.asset_class != "event":
             line["moves_like"] = value
         if i.asset_class == "event":

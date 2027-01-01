@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Term } from "@/components/info/Info";
 import { usePolling } from "@/hooks/usePolling";
 import { optionsApi } from "@/lib/api";
-import { button, expiryName, occName, type Opt, parseOcc, primary, signed } from "./query";
+import { button, expiryName, occName, type Opt, parseOcc, primary, signed, usd } from "./query";
 
 const n = (v: number | null | undefined, d: number) => (v == null ? "Not known" : signed(v, d));
 
@@ -28,8 +28,9 @@ export function Hedge({ q }: { q: Opt }) {
             <td className="px-2 text-right tabular-nums">{n(p.delta, 1)}</td><td className="px-2 text-right tabular-nums">{n(p.gamma, 2)}</td><td className="px-2 text-right tabular-nums">{n(p.theta, 1)}</td><td className="px-2 text-right tabular-nums">{n(p.vega, 1)}</td></tr>; })}
           <tr className="font-medium text-slate-100"><td className="px-2 py-2">Together</td><td className="px-2 text-right tabular-nums">{n(total("delta"), 1)}</td><td className="px-2 text-right tabular-nums">{n(total("gamma"), 2)}</td><td className="px-2 text-right tabular-nums">{n(total("theta"), 1)}</td><td className="px-2 text-right tabular-nums">{n(total("vega"), 1)}</td></tr></tbody></table>
       <div><h3 className="mb-1 font-medium text-slate-100">Hedge</h3>
-        <p className="mb-1 text-slate-400"><Term>Hedge band</Term>: <span className="tabular-nums text-slate-100">{h.band_shares.toFixed(0)} shares</span></p>
-        <p className="text-slate-300">{line?.net_delta == null ? `No hedge can be worked out: ${line?.reason ?? h.reason}.` : order ? `It moves like ${signed(line.net_delta, 0)} shares. ${order.side === "buy" ? "Buying" : "Selling"} ${order.qty} shares takes the direction out.` : `It moves like ${signed(line.net_delta, 0)} shares, inside the band of ${h.band_shares.toFixed(0)}. Nothing to do.`}</p>
+        <p className="mb-1 text-slate-400"><Term>Hedge band</Term>: <span className="tabular-nums text-slate-100">{line?.band == null ? "Not known" : `${line.band.toFixed(0)} shares`}</span>{line?.bands && <span>; {line.bands[0].toFixed(0)} if you accept more risk, {line.bands[2].toFixed(0)} if less</span>}</p>
+        <p className="text-slate-300">{line?.net_delta == null ? `No hedge can be worked out: ${line?.reason ?? h.reason}.` : order ? `It moves like ${signed(line.net_delta, 0)} shares. ${order.side === "buy" ? "Buying" : "Selling"} ${order.qty} shares brings it back to the edge of the band. That costs about ${usd(line.cost ?? 0, 2)} and takes ${usd(line.risk_removed ?? 0)} of ordinary daily risk away.` : `It moves like ${signed(line.net_delta, 0)} shares. ${line.reason.replace(/^./, c => c.toUpperCase())}.`}</p>
+        {line?.skew && <p className="mt-1 text-slate-400">{line.skew.on ? "The delta allows for volatility that moves with the price." : `Plain delta: ${line.skew.why}.`}</p>}
         {order && (ask ? <div className="mt-2 flex gap-2"><button className={primary} disabled={busy} onClick={() => void send()}>{busy ? "Sending…" : `${order.side === "buy" ? "Buy" : "Sell"} ${order.qty} ${order.symbol}`}</button><button className={button} onClick={() => setAsk(false)}>Not now</button></div>
           : <button className={`${button} mt-2`} onClick={() => setAsk(true)}>Hedge it</button>)}
         {said && <p role={said.ok ? "status" : "alert"} className={`mt-2 ${said.ok ? "text-emerald-400" : "text-red-400"}`}>{said.ok ? "" : "Not sent: "}{said.text}</p>}</div>

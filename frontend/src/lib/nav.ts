@@ -39,6 +39,7 @@ export const SECTIONS: Section[] = [
   { id: "alarms", label: "Alarms", entityNoun: "Alarm" },
   { id: "backups", label: "Backups" },
   { id: "planned", label: "Planned" },
+  { id: "days", label: "Days" },
   {
     id: "orders", label: "Orders", entityNoun: "Order",
     subviews: [
@@ -196,7 +197,7 @@ export const PLACES: Place[] = [
 
   { menu: "results", path: "results/account", label: "Performance", section: "account" },
   { menu: "results", path: "results/options", label: "Option income", section: "optionpnl" },
-  planned("results", "days", "Days", { step: "11", answers: "What happened each day, which rule made or lost the money, and what you wrote about it?", meanwhile: { label: "See the performance now", to: "/results/account" } }),
+  { menu: "results", path: "results/days", label: "Days", section: "days" },
   { menu: "results", path: "results/live", label: "Live against backtest", section: "live" },
 
   { menu: "operate", path: "operate/health", label: "Health", section: "health" },

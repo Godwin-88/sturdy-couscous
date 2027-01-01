@@ -81,6 +81,9 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/whole_book.py`, `infra/postgres/migrations/025_whole_book.sql` | All names sized in one problem with its proof; `book_plans` replay; price of each limit, what each source brings |
 | `agent/trading/breadth.py`, `proof.py`, `infra/postgres/migrations/026_breadth.sql` | 200 stocks forecast against market and sector without orders; what each source's record proves, what it needs and when |
 | `agent/trading/thesis.py` | What an order is: `bet`, `exit`, `hedge`, `arbitrage`; a claim that does not hold is refused; results by kind |
+| `agent/trading/days.py`, `infra/postgres/migrations/030_option_book.sql` | The book at the end of each session; its result by cause, adding up to the ledger to the cent (Results → Days) |
+| `agent/trading/journal.py` | Each order with what it promised and what came, refused ones too; option positions whose edge is gone |
+| `agent/trading/premium.py`, `skew.py`, `far.py`, `protection.py` | Proof for selling volatility; delta with the smile; careful value of far puts; index puts for a floor under the book |
 | `agent/trading/option_edge.py` | What an option structure is worth to us after costs and the doubt between two models; how many sets |
 | `agent/trading/builder.py`, `api/routes/portfolio.py`, `frontend/src/components/portfolios/` | Invest → Portfolios: least risk, equal risk, best expected growth; versions, drift, orders as `manual` |
 | `agent/trading/loss_plan.py` | Where each signal is halved and stopped, written before it trades and loosened only out of a loss |
@@ -166,6 +169,10 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - `breadth.py` makes no order. A forecast is made before the next close or not at all; a past study (`signals_past.py`) can rule a signal out, never in.
 - A source named `model:…` records nothing without an admitted card (`promotion.admit`). `proof.explained` may lower a weight, never raise it.
 - The sizer solves the whole book at once. Without a proof (`whole_book.solve` raises) nothing is opened. A stored plan replays identically.
+- Options are hedged at the edge of the engine's band (`quant_engine.hedging.advise`), never to zero and never on a timer. A hedge is a proposal.
+- A day's split that lacks an input is null with its reason; its parts always add up to `pnl`. `day_results` and `trade_journal` only take new rows.
+- Volatility is sold only while `premium.may_sell` says yes, and its size follows the largest possible loss of the set, never the margin.
+- `far.py` and `protection.py` are to look at: no order, limit or mark reads them.
 - A limit's price is information only: no code loosens a limit from it.
 - Every `OrderIntent` names its thesis. A new order source passes the true one; `exit` and `hedge` are checked, not believed.
 - `builder.py` never sends by itself: `propose` needs the admin key, goes through `Executor.submit`, and never sells what the agent opened.
