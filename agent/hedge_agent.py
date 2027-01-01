@@ -175,7 +175,7 @@ class HedgeAgent:
             return await current_regime()
         except Exception as e:
             logger.warning(f"hedge_agent: regime lookup failed: {e}")
-            return {"regime": "Neutral", "confidence": 0.0}
+            return {"regime": "Unknown", "confidence": 0.0}
 
     def band_multiplier(self, regime: str) -> float:
         return _BAND_MULT.get(regime, 1.0)
@@ -250,7 +250,7 @@ class HedgeAgent:
         return {
             "underlying": underlying,
             "regime": regime,
-            "confidence": float(regime_state.get("confidence", 0.0)),
+            "confidence": float(regime_state.get("confidence") or 0.0),
             "greeks": pg["greeks"],
             "positions": pg["positions"],
             "spot": spots[underlying],

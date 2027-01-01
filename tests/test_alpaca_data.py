@@ -11,7 +11,6 @@ from agent.alpaca_data import (
     AlpacaDataProvider,
     CRYPTO_MAP,
     EQUITY_SYMBOLS,
-    realized_vix_proxy,
 )
 
 
@@ -53,24 +52,6 @@ def test_equity_symbol_routing(provider):
 def test_crypto_symbol_routing(provider):
     kind, sym = provider.resolve_symbol("BTC-USD")
     assert kind == "crypto" and sym == "BTC/USD"
-
-
-def test_realized_vix_proxy_warmup():
-    # Too few observations -> empty (no IndexError).
-    short = pd.Series(np.linspace(100, 110, 10))
-    assert realized_vix_proxy(short).empty
-
-
-def test_realized_vix_proxy_output():
-    n = 60
-    rng = np.random.default_rng(0)
-    close = pd.Series(100 * np.exp(np.cumsum(rng.normal(0, 0.01, n))))
-    proxy = realized_vix_proxy(close, mult=1.5)
-    assert not proxy.empty
-    assert (proxy > 0).all()
-    # VIX proxy should be proportional to realized vol * multiplier.
-    spy = close.pct_change().rolling(21).std().iloc[-1] * np.sqrt(252) * 100 * 1.5
-    assert np.isclose(proxy.iloc[-1], spy, atol=1e-6)
 
 
 def test_daily_bars_come_from_the_store(provider, stored_prices):

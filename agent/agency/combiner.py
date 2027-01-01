@@ -33,17 +33,28 @@ def _quant():
 
 
 def skill_for(evidence: Optional[Mapping[str, Any]]) -> dict:
-    """Skill of a source in the current regime from `store.evidence` (None = no history)."""
+    """Skill of a source from `store.evidence` (None = no history): in the current regime, or, when the state of the
+    market is a probability, the mean over the states weighted with it (plan MAR1). `states`: the skill in each."""
     alpha = _quant().alpha
     ev = evidence or {}
 
-    def posterior(key: str, prior_ic: float) -> dict:
-        e = ev.get(key) or {}
+    def posterior(e: Optional[Mapping[str, Any]], prior_ic: float) -> dict:
+        e = e or {}
         return alpha.skill_weight(e.get("estimate", 0.0), e.get("n_eff", 0.0), prior_ic,
                                   config.PRIOR_N, config.MIN_SKILL_PROB)
 
-    elsewhere = posterior("other", 0.0)
-    skill = posterior("regime", elsewhere["ic_post"])
+    def pooled(e: Mapping[str, Any]) -> dict:
+        return posterior(e.get("regime"), posterior(e.get("other"), 0.0)["ic_post"])
+
+    each = {s["name"]: (s["p"], pooled(s)) for s in ev.get("states") or []}
+    total = sum(p for p, _ in each.values())
+    if total > 0:
+        first = next(iter(each.values()))[1]
+        skill = {k: sum(p * s[k] for p, s in each.values()) / total if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+                 for k, v in first.items()}
+    else:
+        skill = pooled(ev)
+    skill["states"] = {name: dict(s) for name, (_, s) in each.items()}
     tail = ev.get("tail") or {}
     if tail.get("applies") and not (tail.get("mean") or 0.0) > 0:
         # Rare large losses eat the whole average profit, or cannot be measured: no trade.
@@ -101,8 +112,12 @@ def build_ensemble(
     mode: str = "paper",
     news_sentiment: Optional[Mapping[str, float]] = None,
     regime_confidence: Optional[float] = None,
+    state_weights: Optional[Mapping[str, float]] = None,
 ) -> List[Dict[str, Any]]:
-    """Ensemble signals (one per ticker) ready for RiskAgent sizing."""
+    """Ensemble signals (one per ticker) ready for RiskAgent sizing.
+
+    `state_weights`: how far each strategy takes part, the probability of the states it is made for. It moves
+    weight between sources; it does not change the size of a bet."""
     alpha = _quant().alpha
     allowed = config.allowed_statuses(mode)
     template = {s["ticker"]: s for s in signals if s.get("ticker")}
@@ -115,7 +130,7 @@ def build_ensemble(
             if src not in skills:
                 skills[src] = skill_for(evidence.get(src))
             status = statuses.get(src, config.DEFAULT_STATUS)
-            w = skills[src]["weight"] if status in allowed else 0.0
+            w = skills[src]["weight"] * (state_weights or {}).get(src, 1.0) if status in allowed else 0.0
             weighted.append({"source": src, "score": z, "weight": w, "status": status,
                              "tradable": status in allowed,
                              "ic_post": skills[src]["ic_post"], "n_eff": skills[src]["n_eff"],

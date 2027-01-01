@@ -1,8 +1,9 @@
 import json
+import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from common.db import reports
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 import os
 import redis
@@ -413,3 +414,30 @@ def place_order(req: PlaceOrderRequest):
         "signal_id": req.signal_id,
         "created_at": now.isoformat(),
     }
+
+
+@router.get("/vol-premium/{ticker}")
+def vol_premium(ticker: str):
+    """Past, expected and implied volatility at 10, 21, 42 and 63 sessions, and whether options are dear (plan SR2)."""
+    from agent.trading import register, vol
+
+    name = ticker.strip().upper()
+    if why := register.problems([name], time.time()).get(name):
+        raise HTTPException(status_code=404, detail=f"{name}: {why}")
+    try:
+        return vol.premium(name)
+    except vol.NoVolatility as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.get("/market-state")
+def market_state(days: int = Query(504, ge=21, le=2520)):
+    """The probabilities of calm, nervous and crisis: now, on each stored day, and the model behind them (plan MAR1)."""
+    from agent.trading import regimes
+
+    now, why = None, None
+    try:
+        now = regimes.current()
+    except regimes.NoRegime as exc:
+        why = str(exc)
+    return {"now": now, "why": why, **regimes.history(date.today() - timedelta(days=int(days * 365 / 252)))}

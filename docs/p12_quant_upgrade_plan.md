@@ -1041,7 +1041,7 @@ Four parts, all needed: a forecast, an edge against the price, cheap hedging, an
 
 ### 9.4 What we tested on real prices
 
-**Forecasting volatility.** Share of next-month variance explained, on the second half of 2005–2026, which the fit never saw:
+**Forecasting volatility.** Share of the differences in next-month variance explained, measured on **logarithms** (in plain variance, where a few crash months decide, SPY reaches only about .18), on the second half of 2005–2026, which the fit never saw:
 
 | | Closes only (EWMA) | Range, EWMA | **Range, four horizons (HAR)** | + VIX |
 |---|---|---|---|---|
@@ -1979,6 +1979,16 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **Every number checked against its source** (AIR1, `agent/answers.py`). 60 planted errors: all found, no correct number refused in that set. A sentence that says an order was placed is replaced, whatever its words. New numbers come from a calculator that accepts only known inputs.
 - **Dated links between companies** (GDR3, 020, `agent/trading/edges.py`). Same sector, same funds (13 State Street lists), same news, same movement without the market; any past day reads the same for ever. *Open:* customers from annual reports are built, but the SEC wants a contact address: Settings, Connections, SEC EDGAR.
 - **Quotes seconds apart** (engine 0.4.0). *Found:* the figure of 279 of 438 above hid that **none** of the 88 SPY quotes within 3% of the price passed. The rules assume one moment, and the test gave up after 40 rounds and refused the rest. Now the chain shows by put-call parity how far apart its quotes are, and a rule is broken only by more than that. SPY within 5%: 455 of 488 usable; AAPL 82 of 82. On its free plan Alpaca modifies option quotes; the page says so.
+
+### 14.13 Step 6 as built so far: HR7, SR1, FR2, GR1, GR2, GR3, HR5, SR2, DR7, MAR1
+
+*Open in this step: the calendar (HR11) and the event move (SR5). Until they are there, a verdict on a single name does not know about its next results.*
+
+- **One forecast** (`agent/trading/vol.py`, engine `vol.forecast`). Sizes use the volatility of the forecast's own horizon in place of the last 60 days. The gate keeps its own history until step 7, where the larger of the two counts. Our SPY figures on logarithms: closes .336, ranges .400 (9.4: .317 and .393).
+- **Surface, index and rank.** One surface a day for each name of the universe "Agent", stored in the last half hour. On real quotes our 30-day index was 17.71 against a VIX of 17.98, and the SPY surface missed its quotes by .3 to .7 points. AAPL's was refused (1.0 point at 8 days): short expiries need weights by the width of their quotes. The past of these figures begins on the first stored day: 60 days for the rank, 250 for "dear" or "cheap". Only SPY can be judged now, from the published VIX.
+- **The state of the market** (`agent/trading/regimes.py`; page Research, Market state). Fitted each January on ten years, stored once for each session, read forwards only. On 2017 to 2026: 2017 has no crisis day, 2020 has 92, 2022 has 197; three states did best on unseen years. A strategy takes part with the probability of its states. Skill is measured in each state and averaged with the same probabilities. Sizes do not follow the state: it did not beat the forecast.
+- **Removed:** the rules with their false "100% confidence"; the VIX made from past volatility, and the 20 in its place when it was missing; GARCH as a direction; the rank of one strike among the others; the card that let you choose another market state.
+- **Unknown is not neutral.** Without a state no strategy is active and no bet is made.
 
 ## 15. Solution architecture
 
@@ -4309,7 +4319,7 @@ With little evidence, exact weights are mostly noise. Moving towards equal weigh
 **FR2. Correct the slope of a volatility forecast** (F1, T162; amends HR7, SR1, GR3)
 - *Spec:* v̂* = max(a + b·v̂, .1·mean of v), with a and b from past, finished, non-overlapping periods only, weighted by 1/v̂², at least 250 of them; fewer: b = .8 and a = .2 × the long average. b outside 0.2 to 1.2: use the bound and report. Refit monthly. Used for sizing and pricing. **The gate charges the larger of corrected and uncorrected.**
 - *Files:* engine `src/vol/`.
-- *Accept:* The slope after correction is between .7 and 1.1 on all six names (ours: .74–.90). Loss (ln v̂ + v/v̂) is lower on all six. No gate decision becomes looser.
+- *Accept:* The slope after correction is between .7 and 1.1 on all six names (ours: .74–.90). Loss (ln v̂ + v/v̂) is lower on all six. No gate decision becomes looser. **As built (engine 0.4.0):** five of six names are inside; JPM's corrected slope is .66. The correction helps the fading average, not the range forecast, so the range forecast is left alone until it has 250 finished periods of its own.
 
 **FR1. A report card for every forecast** (F2, T161, T163–T165; joins HMR3 and TFR2)
 - *Spec:* Per source and horizon h: bias, slope and intercept with errors corrected for h − 1 overlapping days; loss relative to "no change" and to the base rate; the difference in loss tested by Diebold and Mariano with the small-sample factor √((n + 1 − 2h + h(h − 1)/n)/n) and Student-t with n − 1; for ranges and VaR: share outside and independence (TFR2's tests); for distributions: a histogram of the shares u in 20 bars with 95% limits, and correlation of u, u² with yesterday's. For h > 1 the series is split into h separate ones and each is tested at α/h. Each failure is shown with its meaning: "exaggerates", "tails too thin", "clusters". Under 100 independent results: "not enough history". **A good card gives no weight;** DR3 decides on weight.

@@ -13,14 +13,22 @@ weight only through its track record.
 """
 
 import os
+import time
+from datetime import timedelta
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from alpaca_data import provider
-from arch import arch_model
 from common.graph import get_db
 from loguru import logger
+
+try:
+    from trading import market, prices
+except ModuleNotFoundError as exc:          # the API loads this file as a package
+    if exc.name != "trading":
+        raise
+    from agent.trading import market, prices
 
 ENTRY_THRESHOLD = float(os.getenv("FUSION_THRESHOLD", os.getenv("SELL_THRESHOLD", "0.2")))
 
@@ -143,12 +151,11 @@ class SignalAgent:
             return self._bn_signal(prices, ticker, sell_threshold)
         if signal_method == "climate":
             return self._climate_signal(prices, ticker, sell_threshold)
-        if signal_method == "garch_vol":
-            return self._garch_signal(prices, ticker, sell_threshold)
+        if signal_method == "garch_vol" or "GARCH" in name:
+            # A volatility says how far a price moves, not where to (plan HR7): it is used for sizes (trading/vol.py).
+            return {"ticker": ticker, "score": 0.0, "reasoning": "a volatility is not a direction"}
 
         # Legacy name-based fallback (pre-migration nodes / unknown methods)
-        if "GARCH" in name or "Vol" in name:
-            return self._garch_signal(prices, ticker, sell_threshold)
         if "Bayesian" in name or "BN" in name:
             return self._bn_signal(prices, ticker, sell_threshold)
         if "DYNOTEARS" in name or "Contagion" in name:
@@ -157,31 +164,13 @@ class SignalAgent:
             return self._climate_signal(prices, ticker, sell_threshold)
         return self._momentum_signal(prices, ticker, sell_threshold)
 
-    def _garch_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
-        asset = prices.get(ticker)
-        if asset is None or asset.empty:
-            return {"ticker": ticker, "score": 0.0, "reasoning": f"No {ticker} data"}
-        rets = np.log(asset).diff().dropna() * 100
-        try:
-            model = arch_model(rets, vol="Garch", p=1, q=1, dist="t")
-            fit   = model.fit(disp="off", show_warning=False)
-            cond_vol = fit.conditional_volatility.iloc[-1]
-            ann_vol  = cond_vol * np.sqrt(252)
-            score    = -min(1.0, (ann_vol - 0.15) / 0.30)
-            return {
-                "ticker": ticker,
-                "score":  score,
-                "reasoning": f"GARCH(1,1) annualised vol={ann_vol:.1%}"
-            }
-        except Exception as e:
-            return {"ticker": ticker, "score": 0.0, "reasoning": f"GARCH error: {e}"}
-
     def _bn_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
         asset = prices.get(ticker)
         if asset is None or asset.empty:
             return {"ticker": ticker, "score": 0.0, "reasoning": f"No {ticker} data"}
-        vix_series = provider.get_vix_proxy(days=60)
-        vix_now = float(vix_series.iloc[-1]) if not vix_series.empty else 20.0
+        vix_now = self._vix()
+        if vix_now is None:
+            return {"ticker": ticker, "score": 0.0, "reasoning": "the VIX is not known"}
         p_ir_high = min(0.95, 0.30 + vix_now / 100)
         p_sp_low  = 0.626 * p_ir_high
         score     = -(p_sp_low - threshold) / (1 - threshold)
@@ -190,6 +179,19 @@ class SignalAgent:
             "score":  float(np.clip(score, -1, 1)),
             "reasoning": f"BN: P({ticker}=low|macro)={p_sp_low:.3f}, threshold={threshold}"
         }
+
+    @staticmethod
+    def _vix() -> float | None:
+        """The published VIX of the last session, the same series that the backtest reads; None when it is missing or old."""
+        now = time.time()
+        try:
+            f = prices.load(["^VIX"], market.last_session(now) - timedelta(days=10), now=now).get("^VIX")
+        except Exception as e:
+            logger.warning(f"VIX not read: {type(e).__name__}")
+            return None
+        if f is None or market._sessions().number(market.last_session(now)) - market._sessions().number(f.index[-1]) > 1:
+            return None
+        return float(f["Close"].iloc[-1])
 
     def _contagion_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
         if ticker == "XLF":

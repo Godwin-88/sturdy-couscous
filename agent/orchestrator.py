@@ -32,7 +32,7 @@ from dotenv import load_dotenv
 from loguru import logger
 from prometheus_client import Counter, Gauge, start_http_server
 
-from regime_agent import RegimeAgent
+from regime_agent import UNKNOWN, RegimeAgent
 from signal_agent import SignalAgent
 from alpaca_data import provider
 from execution_agent import ExecutionAgent
@@ -43,7 +43,7 @@ from kg_signal_generator import KGSignalGenerator
 from common import events
 from common.db import connect
 from hedge_agent import HedgeAgent
-from trading import costs as trading_costs, edges, news as news_items, register, screener
+from trading import costs as trading_costs, edges, news as news_items, regimes, register, screener, vol
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
@@ -103,6 +103,7 @@ class Orchestrator:
         self._tidied         = float("-inf")
         self._screened       = float("-inf")
         self._screening      = None
+        self._storing        = None
         self._last_news: dict = {}   # NewsAgent runs every NEWS_EVERY ticks; reuse between runs
 
     async def _get_portfolio_state(self) -> dict:
@@ -171,10 +172,9 @@ class Orchestrator:
             provider_data = {
                 "source": provider.source_name(),
                 "alpaca_enabled": provider.is_enabled(),
-                "vix_proxy": "realized_vol(SPY)",
             }
             audit["market_data"] = provider_data
-            logger.info(f"Regime: {regime} (confidence={regime_result['confidence']:.2f}) "
+            logger.info(f"Regime: {regime} ({regime_result['why'] or regime_result['probabilities']}) "
                         f"data={provider.source_name()}")
 
             # ── Step 2a: News sentiment ────────────────────────────────────────
@@ -315,6 +315,10 @@ class Orchestrator:
                                                        "agreement", "rationale", "risk_weight")}
                                  for e in ensemble]
             tradable = [e for e in ensemble if e.get("direction") in ("buy", "sell")]
+            if regime == UNKNOWN and tradable:      # an unknown market is not a neutral one (plan MAR1)
+                logger.warning(f"{len(tradable)} bets not made: {regime_result['why']}")
+                audit["steps"].append({"agent": "RiskAgent", "status": "no_regime", "error": regime_result["why"]})
+                tradable = []
 
             # ── Step 4: Risk sizing (Python + Rust quant_engine) ──────────────
             from risk_agent import RiskAgent
@@ -620,11 +624,13 @@ class Orchestrator:
         with connect() as conn:
             store.adopt_legacy(conn)
             resolved = store.resolve_due(conn, now, lambda tk: provider.get_close_series(tk, days=400))
-            evidence = store.evidence(conn, sources, regime, now)
+            states = {regimes.GRAPH[s]: p for s, p in (regime_result.get("probabilities") or {}).items() if s in regimes.GRAPH and p >= 0.01}
+            evidence = store.evidence(conn, sources, regime, now, states=states)
             statuses = store.statuses(conn)
         ensemble = combiner.build_ensemble(
             signals, regime, evidence=evidence, statuses=statuses,
             mode=TRADING_MODE, news_sentiment=news, regime_confidence=regime_result.get("confidence"),
+            state_weights={s["name"]: s["state_weight"] for s in regime_result.get("active_strategies") or [] if "state_weight" in s},
         )
         raw = [(c["source"], e["ticker"], c["score"]) for e in ensemble for c in e["components"]]
         with connect() as conn:
@@ -836,6 +842,7 @@ class Orchestrator:
                     logger.warning(f"open orders not checked between the cycles: {type(exc).__name__}")
             await self._tidy()
             self._screen()
+            self._surfaces()
 
     async def _tidy(self) -> None:
         """Once a day: events older than 90 days become daily totals."""
@@ -861,6 +868,19 @@ class Orchestrator:
             except Exception as exc:
                 logger.warning(f"asset list not refreshed: {exc}")
         self._screening = asyncio.create_task(work())
+
+    def _surfaces(self) -> None:
+        """In the last half hour of a session, beside the cycles: the day's volatility surfaces."""
+        if self._storing and not self._storing.done():
+            return
+
+        async def work():
+            try:
+                if got := await asyncio.to_thread(lambda: vol.refresh(register.agent_names())):
+                    logger.info(f"volatility surfaces: {got}")
+            except Exception as exc:
+                logger.warning(f"volatility surfaces not stored: {exc}")
+        self._storing = asyncio.create_task(work())
 
     async def main_loop(self):
         logger.info(f"Orchestrator starting | mode={TRADING_MODE} | "

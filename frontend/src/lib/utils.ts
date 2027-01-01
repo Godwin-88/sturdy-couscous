@@ -10,16 +10,6 @@ export function relTime(iso: string | null): string {
   return `${Math.floor(diff / 3600)}h ago`;
 }
 
-export const REGIME_META: Record<string, { color: string; bg: string; desc: string }> = {
-  BullMarket:     { color: "text-emerald-400", bg: "bg-emerald-950 border-emerald-700", desc: "Strong uptrend, low vol" },
-  RecoveryRegime: { color: "text-brand-400",    bg: "bg-brand-950 border-brand-700",       desc: "Recovering from drawdown" },
-  LowVolatility:  { color: "text-brand-400",   bg: "bg-brand-950 border-brand-700",      desc: "Calm, range-bound" },
-  HighVolatility: { color: "text-brand-400",  bg: "bg-brand-950 border-brand-700",   desc: "Elevated realised vol" },
-  BearMarket:     { color: "text-brand-400",  bg: "bg-brand-950 border-brand-700",   desc: "Below 200-day MA" },
-  CrisisRegime:   { color: "text-red-400",     bg: "bg-red-950 border-red-700",         desc: "High VIX + falling market" },
-  SystemicStress: { color: "text-red-300",     bg: "bg-red-950 border-red-500",         desc: "VIX > 35 — systemic risk" },
-};
-
 export const LABEL_COLOR: Record<string, string> = {
   Concept:      "#6a84de",
   Strategy:     "#10b981",

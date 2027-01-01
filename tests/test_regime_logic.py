@@ -1,14 +1,4 @@
-"""Logic-correction tests for regime detection, strategy dispatch and risk sizing.
-
-Covers the REF-grounded changes:
-  * MeanReverting / LowVolatility regimes are now reachable。
-
-
-
-  * SystemicStress requires a multi-cycle persistence gate (no whipsaw。
-  * `signal_agent` dispatches on the Neo4j `signal_method` contract (not name substrings。
-  * RiskAgent honors the KG `risk_weight` scaling and the correlation-breakdown cap。
-"""
+"""The market's state and direction, how strategies take part, and position sizes."""
 import os
 import sys
 
@@ -22,71 +12,64 @@ if _AGENT not in sys.path:
     sys.path.insert(0, _AGENT)
 del os, sys, _REPO, _AGENT
 
+import asyncio
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from agent.regime_agent import RegimeAgent, STRESS_CONFIRM_CYCLES
+from agent.regime_agent import RegimeAgent, direction
 from agent.signal_agent import SignalAgent
 from agent.risk_agent import RiskAgent
 
 
-def _feats(**over):
-    f = RegimeAgent()._empty_features()
-    f.update({
-        "ewma_vol": 0.2,
-        "vol_21":  0.2,
-        "vol_zscore": 0.0,
-        "ret_21":    -0.02,
-        "price_vs_200ma":  0.01,
-        "vr_21":    1.0,
-        "corr_breakdown":   0.5,
-        "cusum_alarm":  False,
-        "hyg_dd_63":      0.0,
-    })
-    f.update(over)
-    return f
+def _closes(r):
+    return pd.Series(100 * np.exp(np.cumsum(r)), index=pd.bdate_range("2024-01-01", periods=len(r)))
 
 
-def test_mean_reverting_reachable():
-    agent = RegimeAgent()
-    assert agent._classify_regime(_feats(vr_21=0.7)) == "MeanReverting"
+def test_direction_is_a_label_apart_from_the_state():
+    assert direction(_closes(np.full(150, 0.001)))[0] == "Neutral"                     # too short to say
+    noise = np.random.default_rng(3).normal(0, 0.01, 300)
+    trend = _closes(np.r_[noise[:200], np.full(100, 0.004)])
+    assert direction(trend)[0] == "Trending"
+    swing = _closes(np.diff(0.02 * np.sin(np.arange(301) * 1.9)))                      # goes nowhere: each move is undone
+    assert direction(swing)[0] == "MeanReverting"
 
 
-def test_low_volatility_reachable():
-    agent = RegimeAgent()
-    assert agent._classify_regime(_feats(vol_zscore=-1.5)) == "LowVolatility"
+class _Graph:
+    def __init__(self, rows): self.rows = rows
+    def execute_and_fetch(self, query, p): return [r for r in self.rows if r["regime"] in p["names"]]
 
 
-def test_crisis_reachable():
-    agent = RegimeAgent()
-    feats = _feats(
-        vol_zscore=2.0,
-        price_vs_200ma=-0.1,
-        corr_breakdown=0.85,
-        cusum_alarm=True,
-        hyg_dd_63=0.08,
-    )
-    assert agent._classify_regime(feats) == "Crisis"
+def test_strategies_take_part_with_the_probability_of_their_states():
+    a = RegimeAgent()
+    a.db = _Graph([{"name": "Calm one", "regime": "LowVolatility"}, {"name": "Both", "regime": "LowVolatility"}, {"name": "Both", "regime": "HighVolatility"},
+                   {"name": "Storm", "regime": "Crisis"}, {"name": "Trend", "regime": "Trending"}, {"name": "Trend and crisis", "regime": "Trending"},
+                   {"name": "Trend and crisis", "regime": "Crisis"}])
+    got = {s["name"]: round(s["state_weight"], 9) for s in a._strategies({"LowVolatility": 0.7, "HighVolatility": 0.28, "Crisis": 0.02}, "Trending")}
+    # Made for the direction only: whole. Made for a state too: that state's probability, here under the least.
+    assert got == {"Calm one": 0.7, "Both": 0.98, "Trend": 1.0}
 
 
-def test_persistence_gate_requires_n_cycles():
-    agent = RegimeAgent()
-    feats = _feats(
-        vol_zscore=1.5,
-        price_vs_200ma=-0.1,
-        corr_breakdown=0.85,
-        cusum_alarm=True,
-        hyg_dd_63=0.08,
-    )
-    # First N-1 consecutive stress-triple cycles: still Crisis (unconfirmed)。
-    for _ in range(STRESS_CONFIRM_CYCLES - 1):
-        assert agent._classify_regime(feats) == "Crisis"
-    # Nth consecutive stress-triple cycle: SystemicStress confirmed。
-    assert agent._classify_regime(feats) == "SystemicStress"
-    # A single non-stress cycle resets the streak (no recalibration on one tick)。
-    assert agent._classify_regime(_feats(vr_21=0.7)) == "MeanReverting"
-    assert agent._classify_regime(feats) == "Crisis"
+def test_a_failed_regime_is_unknown_and_activates_nothing(monkeypatch):
+    a = RegimeAgent()
+    def fail(now): raise RuntimeError("no database")
+    monkeypatch.setattr(a, "_judge", fail)
+    out = asyncio.run(a.run())
+    assert out["regime"] == "Unknown" and out["confidence"] is None and out["active_strategies"] == [] and out["why"]
+
+
+def test_a_volatility_is_not_a_direction():
+    agent = SignalAgent()
+    prices = pd.DataFrame({"SPY": np.linspace(100, 200, 300)})
+    assert agent._compute_quant_signal({"name": "x", "signal_method": "garch_vol"}, prices, None)["score"] == 0
+
+
+def test_without_the_vix_the_macro_signal_says_nothing(monkeypatch):
+    agent = SignalAgent()
+    monkeypatch.setattr(SignalAgent, "_vix", staticmethod(lambda: None))
+    got = agent._compute_quant_signal({"name": "x", "signal_method": "bn_macro"}, pd.DataFrame({"SPY": np.linspace(100, 200, 300)}), None)
+    assert got["score"] == 0 and "VIX" in got["reasoning"]
 
 
 def test_dispatch_routes_by_signal_method():
@@ -122,6 +105,7 @@ def test_size_respects_risk_weight(monkeypatch):
     agent = RiskAgent()
     agent.last_returns_history = {"SPY": [0.01, -0.01] * 30}
     monkeypatch.setattr(agent, "_adv", lambda t: 5e7)
+    monkeypatch.setattr(agent, "_daily_vol", lambda t, h: 0.01)
 
     def fraction(**kw):
         return agent._edge({"ticker": "SPY", "direction": "buy", "evidence": {"n": 1000.0, "z_bar": 0.2}, **kw},

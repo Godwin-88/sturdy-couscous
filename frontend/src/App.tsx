@@ -5,7 +5,7 @@ import {
   Terminal, Search, Lightbulb, Zap, Shield, Edit3, ChevronDown, ChevronUp,
 } from "lucide-react";
 
-import RegimePanel         from "@/components/RegimePanel";
+import { MarketState, MarketStateCard } from "@/components/MarketState";
 import PnLDashboard        from "@/components/PnLDashboard";
 import GraphCanvas         from "@/components/GraphCanvas";
 import OrdersPage          from "@/components/orders/OrdersPage";
@@ -166,6 +166,7 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "controls":     return <TradingControls />;
     case "risk":         return <BookPage key="risk" section="risk" />;
     case "backtest":     return <div className="h-full overflow-hidden"><BacktestWorkspace /></div>;
+    case "marketstate":  return scroll(<MarketState />);
     case "analytics":    return scroll(<div className="p-3"><AnalyticsPanel /></div>);
     case "hypotheses":   return scroll(<div className="p-3"><HypothesisBoard key={spot.rest[0] === "new" ? "new" : "board"} initialMode={spot.rest[0] === "new" ? "create" : undefined} /></div>);
     case "intelligence": return scroll(<NewsPage />);
@@ -191,7 +192,7 @@ function NotFound() {
 function DashboardTab({ onNavigate }: { onNavigate?: (tab: string) => void }) {
   return (
     <div className="grid gap-4 xl:grid-cols-[340px_minmax(0,1fr)]">
-      <div className="space-y-4"><ErrorBoundary name="The market state"><RegimePanel onNavigate={onNavigate} /></ErrorBoundary><ErrorBoundary name="Contradictions"><ContradictionsPanel /></ErrorBoundary></div>
+      <div className="space-y-4"><ErrorBoundary name="The market state"><MarketStateCard /></ErrorBoundary><ErrorBoundary name="Contradictions"><ContradictionsPanel /></ErrorBoundary></div>
       <div className="space-y-4 min-w-0"><ErrorBoundary name="The account"><PnLDashboard onNavigate={onNavigate} /></ErrorBoundary></div>
     </div>
   );

@@ -180,12 +180,13 @@ def _half_life(conn) -> float:
 
 
 def evidence(conn, sources: Iterable[str], regime: str, now: datetime,
-             horizon_days: int = config.HORIZON_DAYS) -> Dict[str, dict]:
+             horizon_days: int = config.HORIZON_DAYS, states: Optional[Mapping[str, float]] = None) -> Dict[str, dict]:
     """What each source's resolved forecasts are worth (Rust `alpha.evidence`).
 
     Per source: `regime` and `other`, its information coefficient in this regime and in
     all the others (kept apart, so no outcome is counted twice), `all`, over every
-    regime, and `timing`, its edge per bet with each instrument's drift removed. `tail`
+    regime, and `timing`, its edge per bet with each instrument's drift removed. With `states`
+    (regime → its probability now) the first two are also given for each of them. `tail`
     says whether rare large losses are possible and the mean profit with them fitted.
     """
     alpha = _quant().alpha
@@ -213,7 +214,9 @@ def evidence(conn, sources: Iterable[str], regime: str, now: datetime,
             everything = worth(lambda _: True)
             out[src] = {"regime": worth(lambda g: g == regime)["information"],
                         "other": worth(lambda g: g != regime)["information"],
-                        "all": everything["information"], "timing": everything["timing"]}
+                        "all": everything["information"], "timing": everything["timing"],
+                        "states": [{"name": s, "p": p, "regime": worth(lambda g: g == s)["information"],
+                                    "other": worth(lambda g: g != s)["information"]} for s, p in sorted((states or {}).items())]}
     for src, e in out.items():
         rare = alpha.rare_loss(track_record(conn, src))
         e["tail"] = {"applies": rare["applies"] or src in config.OPTION_SELLERS, "mean": rare["plug_in_mean"]}

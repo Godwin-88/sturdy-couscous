@@ -8,9 +8,8 @@ the yfinance paths they replace.
 Rules:
   * Equities SPY/QQQ/XLF/XLE/GLD/TLT/HYG (+ JPM/BAC/GS/MS/C) -> stock client.
   * Crypto "BTC"/"BTC-USD"/"ETH"/"ETH-USD" -> "BTC/USD","ETH/USD" crypto client.
-  * ^VIX / ^TNX are NOT on the Alpaca IEX feed. RegimeAgent + Bayesian signal
-    use a realized-volatility VIX proxy from SPY (realized_vix_proxy) — a
-    deliberate, documented calibration change vs yfinance.
+  * ^VIX / ^TNX are not on the Alpaca feed: the published VIX comes from our own store
+    (trading/prices.py). Past volatility is never shown or used as if it were the VIX.
 
 Daily bars come from our own store (trading/prices.py), which loads Alpaca when it is
 configured AND ALPACA_MARKET_DATA=1, else Yahoo. Only hourly and weekly bars are read from
@@ -64,16 +63,6 @@ def _normalize_index(df):
         df = df.tz_localize(None)
     df = df[~df.index.duplicated(keep="last")]
     return df.sort_index()
-
-
-def realized_vix_proxy(spy_close, mult=None):
-    """VIX proxy: annualised 21d realized vol of SPY * MULT (default 1.5)."""
-    mult = mult if mult is not None else float(os.getenv("REGIME_VIX_PROXY_MULT", 1.5))
-    spy = spy_close.dropna()
-    if spy is None or len(spy) < 25:
-        return pd.Series(dtype=float)
-    rv = spy.pct_change().rolling(21, min_periods=21).std() * np.sqrt(252) * 100
-    return (rv * mult).dropna()
 
 
 class AlpacaDataProvider:
@@ -260,12 +249,6 @@ class AlpacaDataProvider:
         except Exception as e:
             logger.debug(f"yfinance range fallback failed for {symbol}: {e}")
             return pd.DataFrame()
-
-    def get_vix_proxy(self, days=90, mult=None):
-        spy = self.get_close_series("SPY", days=days)
-        if spy.empty:
-            return pd.Series(dtype=float)
-        return realized_vix_proxy(spy, mult)
 
 
 provider = AlpacaDataProvider()

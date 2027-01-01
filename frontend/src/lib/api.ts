@@ -3,7 +3,7 @@ export const API_BASE =
 
 export const WS_BASE = API_BASE.replace(/^http/, "ws");
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
@@ -35,28 +35,6 @@ export interface AgentStatus {
   last_cycle_at:     string | null;
   halted:            boolean;
   cycle_duration_s:  number | null;
-}
-
-export interface RegimeBenchSpot {
-  spot:   number | null;
-  d1:     number | null;
-  d5:     number | null;
-  d1_pct: number | null;
-  d5_pct: number | null;
-}
-
-export interface RegimeBenchResult {
-  underlying:      string;
-  spot:            RegimeBenchSpot;
-  regime:          string;
-  confidence:      number;
-  is_override:     boolean;
-  live_regime:     string;
-  live_confidence: number;
-  eligible:        { name: string; description: string }[];
-  eligible_count:  number;
-  top_suggestion:  OptionSuggestion | null;
-  rejected:        { strategy: string; max_loss: number; max_loss_pct_nav: number; reason: string }[];
 }
 
 export interface Position {
@@ -761,19 +739,6 @@ export const agentApi = {
   portfolio:      () => apiFetch<Portfolio>("/positions/portfolio"),
   signals:        (limit = 50) => apiFetch<Signal[]>(`/signals?limit=${limit}`),
   liveSignals:    () => apiFetch<Signal[]>("/signals/live"),
-  regimeOverrideGet: () => apiFetch<{ override: string }>("/agent/regime-override"),
-  regimeOverrideSet: (regime: string) =>
-    apiFetch<{ override: string }>(`/agent/regime-override?regime=${encodeURIComponent(regime)}`, { method: "POST" }),
-  regimeBench:    (opts: { regime?: string; strategy?: string; underlying?: string; contract_type?: string; lens?: string } = {}) => {
-    const p = new URLSearchParams();
-    if (opts.regime) p.set("regime", opts.regime);
-    if (opts.strategy) p.set("strategy", opts.strategy);
-    if (opts.underlying) p.set("underlying", opts.underlying);
-    if (opts.contract_type) p.set("contract_type", opts.contract_type);
-    if (opts.lens) p.set("lens", opts.lens);
-    const qs = p.toString();
-    return apiFetch<RegimeBenchResult>(`/agent/regime-bench${qs ? `?${qs}` : ""}`);
-  },
   graphNodes:     (nodeType?: string, limit = 300) =>
     apiFetch<GraphNode[]>(`/graph/nodes?${nodeType ? `node_type=${nodeType}&` : ""}limit=${limit}`),
   graphEdges:     (limit = 800) => apiFetch<GraphEdge[]>(`/graph/edges?limit=${limit}`),

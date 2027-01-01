@@ -26,10 +26,11 @@ def write_skills(db, regime: str, skills: Mapping[str, dict], at: str) -> int:
     for strategy, sk in skills.items():
         if strategy in ("ensemble", "news_sentiment", "llm_sentiment"):
             continue
-        try:
-            db.execute(UPDATE, {"strategy": strategy, "regime": regime, "ic": float(sk["ic_post"]),
-                                "n_eff": float(sk["n_eff"]), "se": float(min(sk["se"], 1e9)), "at": at})
-            n += 1
-        except Exception as e:  # graph is a mirror; Postgres holds the record
-            logger.warning(f"KG skill write failed for {strategy}/{regime}: {e}")
+        for state, s in (sk.get("states") or {regime: sk}).items():     # each state's own skill, never their mean
+            try:
+                db.execute(UPDATE, {"strategy": strategy, "regime": state, "ic": float(s["ic_post"]),
+                                    "n_eff": float(s["n_eff"]), "se": float(min(s["se"], 1e9)), "at": at})
+                n += 1
+            except Exception as e:  # graph is a mirror; Postgres holds the record
+                logger.warning(f"KG skill write failed for {strategy}/{state}: {e}")
     return n
