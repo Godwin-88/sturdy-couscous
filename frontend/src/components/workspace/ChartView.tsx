@@ -363,9 +363,9 @@ function Curve({ d, w, h }: P<"curve">) {
   return (
     <div>
       <Readout items={[...(at != null ? [{ name: d.x === "term" ? termName(at) : `Strike ${num(at, 0)}% of price`, v: "" }] : []),
-        ...d.lines.map((l, i) => ({ c: hue(i), name: at == null && d.x === "term" ? when(l.date) : l.name, v: at == null ? "" : `${num(near(l)![1], 2)}%` }))]} />
+        ...d.lines.map((l, i) => ({ c: hue(i), name: at == null && d.x === "term" ? when(l.date) : l.name, v: at == null ? "" : `${num(near(l)![1], d.unit === "%" ? 2 : undefined)}${d.unit}` }))]} />
       <svg width={w} height={H + FOOT} role="img" aria-label={d.lines.map(l => l.name).join(", ")}>
-        <YAxis lo={lo} hi={hi} y={y} x0={0} x1={x1} n={H / 34} fmt={v => `${num(v, digitsFor(lo, hi))}%`} />
+        <YAxis lo={lo} hi={hi} y={y} x0={0} x1={x1} n={H / 34} fmt={v => `${num(v, digitsFor(lo, hi))}${d.unit}`} />
         {d.x === "strike" && <line x1={x(100)} x2={x(100)} y1={0} y2={H} stroke={DIM} strokeDasharray="3 3" />}
         {[...d.lines].reverse().map(l => { const i = d.lines.indexOf(l); return (
           <g key={l.name}><path d={l.points.map((p, j) => `${j ? "L" : "M"}${x(warp(p[0])).toFixed(1)} ${y(p[1]).toFixed(1)}`).join("")} fill="none" stroke={hue(i)} strokeWidth={i ? 1.4 : 2.2} />
@@ -557,7 +557,7 @@ export function toTable(d: Drawn): { cols: string[]; rows: (string | number)[][]
     case "tpo": return { cols: ["Price from", "Half hours"], rows: d.rows.map(r => [n(r.p), r.s]).reverse() };
     case "footprint": return { cols: ["Slice from", "Price", "Sold", "Bought"], rows: d.cols.flatMap(c => c.cells.map(z => [when(c.t), n(d.first + z.r * d.step), n(z.sell), n(z.buy)])) };
     case "depth": return { cols: ["Side", "Price", "Amount"], rows: [...[...d.asks].reverse().map(q => ["Sell", n(q.p), n(q.q)]), ...d.bids.map(q => ["Buy", n(q.p), n(q.q)])] };
-    case "curve": return { cols: ["Line", d.x === "term" ? "Term" : "Strike, % of price", "%"], rows: d.lines.flatMap(l => l.points.map(p => [l.name, d.x === "term" ? termName(p[0]) : n(p[0]), n(p[1])])) };
+    case "curve": return { cols: ["Line", d.x === "term" ? "Term" : "Strike, % of price", d.unit || "Value"], rows: d.lines.flatMap(l => l.points.map(p => [l.name, d.x === "term" ? termName(p[0]) : n(p[0]), n(p[1])])) };
     case "matrix": return { cols: ["", ...d.columns], rows: d.rows.map(r => [r.name, ...r.cells.map(n)]) };
     case "months": return { cols: ["Month", "Return"], rows: d.rows.map(r => [`${MONTHS[r.m - 1]} ${r.y}`, pct(r.r, 2)]).reverse() };
     case "rotation": return { cols: ["Name", "Strength", "Momentum"], rows: d.tails.map(t => { const p = t.points[t.points.length - 1]; return [t.name, n(p.x), n(p.y)]; }) };

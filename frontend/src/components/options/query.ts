@@ -38,7 +38,7 @@ export function positionUrl(legs: Leg[]): string {
 export const fromAgent = (legs: { symbol?: string; side?: string; contracts?: number }[]): Leg[] =>
   legs.flatMap(l => (l.symbol ? [{ symbol: l.symbol, quantity: (l.contracts ?? 1) * (l.side?.startsWith("sell") ? -1 : 1) }] : []));
 
-export const VIEWS = [{ id: "chain", label: "Chain" }, { id: "volatility", label: "Volatility" }, { id: "ideas", label: "Ideas" }, { id: "hedge", label: "Holdings and hedge" }] as const;
+export const VIEWS = [{ id: "chain", label: "Chain" }, { id: "greeks", label: "Greeks" }, { id: "volatility", label: "Volatility" }, { id: "ideas", label: "Ideas" }, { id: "hedge", label: "Holdings and hedge" }] as const;
 export type View = (typeof VIEWS)[number]["id"];
 
 export function useOptions() {

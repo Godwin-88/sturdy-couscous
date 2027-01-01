@@ -1,3 +1,4 @@
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
 import { Term } from "@/components/info/Info";
 import { useEffect, useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
@@ -12,6 +13,7 @@ import { agentApi, assetsApi, optionsApi, type AlpacaAsset } from "@/lib/api";
 import { sectionUrl } from "@/lib/nav";
 import { setScreenContext } from "@/lib/screenContext";
 import { Chain } from "./Chain";
+import { Greeks } from "./Greeks";
 import { Hedge } from "./Hedge";
 import { Ideas } from "./Ideas";
 import { PositionPane } from "./PositionPane";
@@ -61,7 +63,7 @@ function Names({ q }: { q: Opt }) {
       {(lists.error || page.error) && <p role="alert" className="text-red-400">Not loaded: {lists.error ?? page.error}</p>}
       {!page.data ? page.loading && <p className="text-slate-400">Loading…</p> : <table className="w-full"><thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className="px-2 py-1.5 text-left font-normal">Name</th><th scope="col" className="px-2 text-right font-normal"><Term>Price</Term></th><th scope="col" title="Of the last 60 daily returns, per year" className="px-2 text-right font-normal"><Term>Moved, per year</Term></th><th scope="col" className="hidden px-2 text-left font-normal sm:table-cell"><Term>Half a year</Term></th></tr></thead>
         <tbody>{rows.map(a => <tr key={a.symbol} onClick={() => q.open(a.symbol)} className="cursor-pointer border-b border-slate-800 hover:bg-slate-900"><td className="px-2 py-2"><button className="font-medium text-slate-100 hover:underline">{a.symbol}</button><span className="block text-xs text-slate-400">{a.name}</span></td>
-          <td className="px-2 text-right tabular-nums text-slate-100">{a.price?.toFixed(2)}</td><td className="px-2 text-right tabular-nums text-slate-300">{a.volatility != null && `${(100 * a.volatility).toFixed(0)}%`}</td><td className="hidden px-2 sm:table-cell"><Trend v={a.trend} /></td></tr>)}</tbody></table>}
+          <td className="px-2 text-right tabular-nums text-slate-100">{a.price?.toFixed(2)}</td><td className="px-2 text-right tabular-nums text-slate-300">{a.volatility != null && `${(100 * a.volatility).toFixed(0)}%`}</td><td className="hidden px-2 sm:table-cell"><span className="flex items-center gap-1"><Trend v={a.trend} /><OpenInWorkspace symbol={a.symbol} /></span></td></tr>)}</tbody></table>}
     </div></div>
   );
 }
@@ -78,7 +80,7 @@ function One({ q, name }: { q: Opt; name: string }) {
   const rows = kept?.rows.filter(r => r.expiration_date === expiry) ?? [], spot = rows.find(r => r.spot)?.spot ?? null, blind = rows.length > 0 && !rows.some(r => r.implied_volatility) ? rows.find(r => r.problem)?.problem : undefined;
   const open = q.legs.length > 0 && parseOcc(q.legs[0].symbol)?.underlying === name;
   useEffect(() => { setScreenContext("options", { underlying: name, expiration: expiry, ...(open ? { contract_symbol: q.legs[0].symbol, strike: parseOcc(q.legs[0].symbol)!.strike } : {}) }); }, [name, expiry, q.legs[0]?.symbol, open]);  // eslint-disable-line react-hooks/exhaustive-deps
-  const needsChain = q.view === "chain" || q.view === "volatility";
+  const needsChain = q.view === "chain" || q.view === "volatility" || q.view === "greeks";
 
   return (
     <div className="flex h-full min-h-0">
@@ -93,7 +95,8 @@ function One({ q, name }: { q: Opt; name: string }) {
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-2"><h1 className="text-lg font-semibold text-slate-100">{name}</h1>
             {spot && <span className="tabular-nums text-slate-100">{spot.toFixed(2)}</span>}
             <select aria-label="Expiry" className={`${field} lg:hidden`} value={expiry ?? ""} onChange={e => q.set({ expiry: e.target.value })}>{list.map(d => <option key={d} value={d}>{expiryName(d)}, {daysTo(d)} days</option>)}</select>
-            {expiry && <span className="hidden text-sm text-slate-400 lg:inline">expiring {expiryName(expiry)}, in {daysTo(expiry)} days</span>}</div>
+            {expiry && <span className="hidden text-sm text-slate-400 lg:inline">expiring {expiryName(expiry)}, in {daysTo(expiry)} days</span>}
+            <span className="ml-auto flex flex-wrap gap-4 text-sm"><OpenInWorkspace symbol={name} text={`${name} in the workspace`} className="text-brand-400 hover:underline" /><OpenInWorkspace symbol={name} about="options" text="Options in the workspace" className="text-brand-400 hover:underline" /></span></div>
           <div role="tablist" aria-label="Views" className="mt-1 flex overflow-x-auto">{VIEWS.map(v => <button key={v.id} role="tab" aria-selected={v.id === q.view} onClick={() => q.go(v.id)}
             className={clsx("whitespace-nowrap border-b-2 px-3 py-2 text-sm", v.id === q.view ? "border-brand-400 text-slate-100" : "border-transparent text-slate-400 hover:text-slate-200")}>{v.label}</button>)}</div>
         </header>
@@ -104,7 +107,7 @@ function One({ q, name }: { q: Opt; name: string }) {
             : needsChain && chain.error && !kept ? <Failed what="The chain could not be read" error={chain.error} />
             : !rows.length ? (chain.loading || kept?.rows.length || !kept ? <Loading /> : <p className="p-4 text-sm text-slate-300">No quotes came back for this expiry.</p>)
             : <>{blind && <p role="status" className="px-4 pt-3 text-sm text-amber-300">Volatility and Greeks cannot be worked out: {blind}.</p>}
-              {q.view === "volatility" ? <Volatility rows={rows} spot={spot} name={name} /> : <Chain q={q} rows={rows} spot={spot} />}</>}
+              {q.view === "greeks" ? <Greeks rows={rows} spot={spot} name={name} legs={q.legs.map(l => l.symbol)} /> : q.view === "volatility" ? <Volatility rows={rows} spot={spot} name={name} /> : <Chain q={q} rows={rows} spot={spot} />}</>}
         </ErrorBoundary></div>
       </div>
       {open && <section aria-label="Your position" className="h-full w-full overflow-y-auto border-l border-slate-600 px-4 pb-24 pt-5 xl:w-[440px] xl:shrink-0">

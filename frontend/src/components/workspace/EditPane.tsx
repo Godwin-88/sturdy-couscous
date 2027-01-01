@@ -9,7 +9,7 @@ import {
 export const control = "h-9 w-full rounded-lg border border-slate-600 bg-slate-800 px-2 text-[13px] text-slate-100 disabled:opacity-50";
 const label = "block text-[12px] text-slate-300";
 
-const VIEWS: Record<ViewId, string> = { auto: "Best fit", growth: "Growth from 100", actual: "Real values", scaled: "Growth, scaled to equal movement" };
+const VIEWS: Record<ViewId, string> = { auto: "Best fit", growth: "Growth from 100", actual: "Real values", scaled: "Growth, scaled to equal movement", delta: "Delta", gamma: "Gamma", theta: "Theta", vega: "Vega" };
 
 /** Every chart by group; one that cannot work with the present choice still shows, with its reason. */
 export function TypeList({ cat, current, onPick }: { cat: Catalog; current?: string; onPick: (t: ChartType) => void }) {
@@ -57,14 +57,14 @@ function LineEdit({ value, i, type, cat, follows, onChange, onRemove }: {
         <>
           <label className={label}>Source
             <select className={clsx(control, "mt-1")} value={fixed ? type.sources[0] : l.source || "auto"} disabled={fixed} onChange={e => choose(e.target.value)}>
-              {cat.sources.filter(s => type.sources.includes(s.id) || (s.id === "auto" && !fixed)).map(s => <option key={s.id} value={s.id} disabled={!!s.why_not}>{s.id === "auto" ? "Same as the chart" : s.name}{s.why_not ? " (not connected)" : ""}</option>)}
+              {cat.sources.filter(s => (s.id !== "option" || l.source === "option") && type.sources.includes(s.id) || (s.id === "auto" && !fixed)).map(s => <option key={s.id} value={s.id} disabled={!!s.why_not}>{s.id === "auto" ? "Same as the chart" : s.name}{s.why_not ? " (not connected)" : ""}</option>)}
             </select></label>
           {src.codes ? (
             <label className={label}>Series
               <select className={clsx(control, "mt-1")} value={l.code} onChange={e => put({ code: e.target.value })}>{src.codes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
           ) : (
             <label className={label}>Symbol
-              <input className={clsx(control, "mt-1 uppercase")} value={code} maxLength={15} spellCheck={false} onChange={e => setCode(e.target.value)} onBlur={commit} onKeyDown={e => e.key === "Enter" && commit()} /></label>
+              <input className={clsx(control, "mt-1 uppercase")} value={code} maxLength={21} spellCheck={false} onChange={e => setCode(e.target.value)} onBlur={commit} onKeyDown={e => e.key === "Enter" && commit()} /></label>
           )}
         </>
       )}
@@ -123,13 +123,13 @@ export default function EditPane({ panel, cat, page, onChange, onRemove, onClose
           <button type="button" onClick={() => { const next = ["QQQ", "TLT", "GLD", "BTC-USD", "EURUSD=X", "IWM", "USO", "SPY"].find(x => !shown.includes(x))!; onChange({ ...panel, symbols: [...panel.symbols, next] }); }}
             className="flex items-center gap-1.5 text-[13px] text-brand-300 hover:text-brand-200"><Plus size={14} />Add a line</button>
         )}
-        {type.views && <label className={label}>Compare as
+        {type.views && <label className={label}>{type.id === "compare" ? "Compare as" : "Show"}
           <select className={clsx(control, "mt-1")} value={panel.view} onChange={e => onChange({ ...panel, view: e.target.value as ViewId })}>{type.views.map(v => <option key={v} value={v}>{VIEWS[v]}</option>)}</select></label>}
         {type.ranges.length > 0 && <label className={label}>Period
           <select className={clsx(control, "mt-1")} disabled={panel.linked} value={fitRange(type, panel.linked ? page.range : panel.range)} onChange={e => onChange({ ...panel, range: e.target.value as RangeId })}>{type.ranges.map(r => <option key={r}>{r}</option>)}</select></label>}
         {!panel.linked && type.sources.length > 1 && <label className={label}>Source for this chart
           <select className={clsx(control, "mt-1")} value={panel.source} onChange={e => onChange({ ...panel, source: e.target.value as SourceId })}>
-            {cat.sources.filter(s => s.fields).map(s => <option key={s.id} value={s.id} disabled={!!s.why_not}>{s.name}{s.why_not ? " (not connected)" : ""}</option>)}</select></label>}
+            {cat.sources.filter(s => isPriceSource(s.id)).map(s => <option key={s.id} value={s.id} disabled={!!s.why_not}>{s.name}{s.why_not ? " (not connected)" : ""}</option>)}</select></label>}
         {type.size && <label className={label}>{type.size}
           <input className={clsx(control, "mt-1")} inputMode="decimal" value={size} placeholder="Chosen for you" onChange={e => setSize(e.target.value)} onBlur={commitSize} onKeyDown={e => e.key === "Enter" && commitSize()} /></label>}
 

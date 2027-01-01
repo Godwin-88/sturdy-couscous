@@ -1,3 +1,4 @@
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
 import { Term } from "@/components/info/Info";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -124,6 +125,8 @@ function Holding({ p, b, done }: { p: BookPosition; b: Book; done: () => void })
           <Link className={act} to={sectionUrl("options", p.underlying, "hedge")}>Hedge</Link></>
           : p.kind === "event" ? <Link className={act} to={sectionUrl("dreamdex", "positions")}>Event contracts</Link>
           : <><button className={act} onClick={() => setClose(true)}>{p.quantity > 0 ? "Sell" : "Buy back"}</button><Link className={act} to={sectionUrl("assets", p.symbol)}>Chart and figures</Link></>}
+        {p.kind !== "event" && <OpenInWorkspace symbol={p.underlying} text="Open in workspace" className={act} />}
+        {p.kind === "option" && <OpenInWorkspace symbol={label(p.symbol)} contracts={[p.symbol]} text="Greeks over time" className={act} />}
         <Link className={act} to={`${sectionUrl("orders", "all")}?symbol=${encodeURIComponent(p.symbol)}`}>Its orders</Link>
       </div>
       {close && <OrderTicket of={{ symbol: p.symbol, side: p.quantity > 0 ? "sell" : "buy", quantity: Math.abs(p.quantity) }} onClose={() => setClose(false)} onSent={done} />}

@@ -1,3 +1,4 @@
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
 import { Term } from "@/components/info/Info";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -212,7 +213,7 @@ function Results({ q, page, filters, chosen, narrow }: { q: Query; page: AssetPa
               <td className="whitespace-nowrap px-2 text-right tabular-nums text-slate-100" title={p ? `${p.source}${p.at ? `, ${new Date(p.at).toLocaleString()}` : ""}` : a.stats_day ? `Close of ${a.stats_day}` : undefined}>{price ? money(price) : <span className="text-slate-400">None</span>}</td>
               {cols === "signals" && <td className="whitespace-nowrap px-2 text-xs"><Forecast a={a} /></td>}
               {columns.map((c, i) => <td key={c} className={clsx(i > 0 && "hidden sm:table-cell", "whitespace-nowrap px-2 text-right tabular-nums", SIGNED.has(c) ? tone(a[c as Figure]) : "text-slate-300")}>{show(c, a[c])}</td>)}
-              {!narrow && <td className="hidden px-2 md:table-cell"><Trend v={a.trend} /></td>}
+              {!narrow && <td className="hidden px-2 md:table-cell"><span className="flex items-center gap-1"><Trend v={a.trend} /><OpenInWorkspace symbol={a.symbol} /></span></td>}
             </tr>); })}</tbody>
       </table>
       {word && looksLikeSymbol(word) && !rows.some(a => a.symbol === word) && <p className="px-4 py-3 text-sm text-slate-300">{word} is not in the list. <button onClick={() => q.go(word.replace("/", "-"))} className="text-brand-400 hover:underline">Look it up</button></p>}

@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
+import type { WorkspaceData } from "@/lib/charts";
 import { Link, useNavigate } from "react-router-dom";
 import clsx from "clsx";
 import { Plus } from "lucide-react";
 import { useDrillDown } from "@/hooks/useDrillDown";
 import { store, useWorkspaces } from "./store";
+
+/** A workspace about one name, its options or its contracts begins with the symbol. */
+const about = (w: WorkspaceData) => w.name.toUpperCase() === w.context.symbol || w.name.toUpperCase().startsWith(`${w.context.symbol} `);
 
 /** The saved workspaces, in the menu's place. */
 export default function WorkspaceList() {
@@ -24,12 +28,13 @@ export default function WorkspaceList() {
   return (
     <div>
       {error && !list && <p role="alert" className="px-3 text-[13px] text-red-400">{error}</p>}
-      {list?.map(w => (
-        <Link key={w.id} to={`/workspace/${w.id}`} aria-current={w.id === open ? "page" : undefined}
+      {[...(list ?? [])].sort((a, b) => Number(about(a)) - Number(about(b)) || (about(a) ? a.name.localeCompare(b.name) : 0)).map((w, i, all) => <Fragment key={w.id}>
+        {about(w) && (!i || !about(all[i - 1])) && <h3 className="px-3 pb-1 pt-4 text-[12px] text-slate-400">By asset</h3>}
+        <Link to={`/workspace/${w.id}`} aria-current={w.id === open ? "page" : undefined}
           className={clsx("flex items-center gap-2 px-3 py-2 text-[13px] rounded-lg", w.id === open ? "bg-brand-600/20 font-semibold text-slate-100" : "text-slate-300 hover:bg-slate-800 hover:text-slate-100")}>
           <span className="truncate">{w.name}</span><span className="ml-auto text-[12px] font-normal text-slate-400" title="Charts">{w.panels.length}</span>
         </Link>
-      ))}
+      </Fragment>)}
       {naming ? (
         <form className="mt-2 space-y-2 px-2" onSubmit={e => { e.preventDefault(); void create(); }}>
           <label className="block text-[12px] text-slate-300">Name

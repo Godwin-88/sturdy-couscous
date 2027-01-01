@@ -278,8 +278,13 @@ unlinked one keeps its own, and each line may name its own source and series (`[
 | `api/routes/charts.py` | `/charts/catalog`, `/charts/data`, `/charts/workspaces` |
 | `frontend/src/components/workspace/` | The page, own SVG charts, edit pane; colours are the `--chart-*` tokens |
 | `infra/postgres/migrations/010_workspaces.sql` | `chart_workspaces` |
+| `api/option_history.py` | Price, implied volatility and Greeks of one contract per day (`option:<OCC>@delta`), and Greeks by strike; engine numbers only |
+| `frontend/src/lib/chartInfo.ts` | The information mark of each chart: how to read its type, and what its series shows now, at four levels |
+| `frontend/src/components/workspace/OpenInWorkspace.tsx` | The way from any picture of a name's prices to its workspace: `/workspace?focus=SPY`, `&about=options`, or contracts |
 
 - Charts are for looking only: no order, size or limit reads a chart feed.
+- Wherever prices of an asset are drawn or a contract is listed stands `OpenInWorkspace`; it opens the workspace of that name and makes it once ("By asset" in the menu).
+- A new chart type gets its four texts and its reading in `chartInfo.ts`; `tests/test_frontend_terms.py` checks the texts.
 - A chart that cannot be drawn answers `unavailable` with the reason; never a stand-in figure.
 - One scale per pane; compared lines share dates; a price starts at 100, a yield keeps its percent in its own pane.
 - Implied volatility comes from the engine (`quant.implied_forward`, `quant.implied_vol`), not from a data vendor.

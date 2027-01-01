@@ -6,16 +6,17 @@
  *   /workspace/<name>/<chart>/full    that chart alone
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import clsx from "clsx";
 import { Link2, Link2Off, Maximize2, Minimize2, Plus, SlidersHorizontal, Table2, X } from "lucide-react";
 import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
 import {
-  age, chartsApi, effective, newPanel, num, parseLine, queryFor, readCommand,
+  age, chartsApi, effective, isPriceSource, newPanel, num, parseLine, queryFor, readCommand, sayLine,
   type Catalog, type ChartData, type ChartType, type PageContext, type Panel, type RangeId, type SourceId, type WorkspaceData,
 } from "@/lib/charts";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import ChartView, { toTable, type Shared } from "./ChartView";
+import ChartInfo from "./ChartInfo";
 import EditPane, { TypeList, control } from "./EditPane";
 import { store, useWorkspaces } from "./store";
 
@@ -50,7 +51,7 @@ function ChartPanel({ panel, type, page, shared, open, full, onEdit, onFull, onL
   const query = queryFor(panel, type, page), e = effective(panel, type, page);
   const { data, error, loading } = useChart(query, LIVE.includes(type.id) || (e.range === "1D" && type.ranges.length > 0));
   const [table, setTable] = useState(false);
-  const names = e.symbols.map(s => { const l = parseLine(s); return l.code + (l.field ? ` ${l.field}` : ""); }).join(", ");
+  const names = e.symbols.map(sayLine).join(", ");
   const rows = useMemo(() => (table && data?.status === "ok" ? toTable(data) : null), [table, data]);
   return (
     <section aria-label={`${type.name} ${names}`} data-testid={`chart-${type.id}`}
@@ -58,8 +59,9 @@ function ChartPanel({ panel, type, page, shared, open, full, onEdit, onFull, onL
       <header className="flex h-8 shrink-0 items-center gap-2 border-b border-slate-600 bg-slate-900 pl-2 pr-1">
         <span className="font-mono text-[11px] text-slate-400" title="Type this code to draw this chart">{type.code}</span>
         <h2 className="truncate text-[13px] font-semibold text-slate-100">{names || type.name}</h2>
-        <span className="truncate text-[12px] text-slate-400">{names ? type.name : ""}{type.ranges.length ? `${names ? ", " : ""}${e.range}` : ""}</span>
+        <span className="truncate text-[12px] text-slate-400">{names ? (type.id === "greeks-strike" ? `${panel.view === "auto" ? "delta" : panel.view} by strike` : type.name) : ""}{type.ranges.length ? `${names ? ", " : ""}${e.range}` : ""}</span>
         <span className="ml-auto flex shrink-0 items-center">
+          <span className="mr-1 flex"><ChartInfo type={type.id} title={`${type.name}${names ? `: ${names}` : ""}`} symbols={e.symbols} data={loading ? null : data} link={e.symbols.length > 1} /></span>
           <button className={iconButton} onClick={onLink} aria-pressed={panel.linked} title={panel.linked ? "Follows the page. Press to keep its own settings" : "Has its own settings. Press to follow the page"} aria-label={panel.linked ? "Stop following the page" : "Follow the page"}>
             {panel.linked ? <Link2 size={14} className="text-brand-300" /> : <Link2Off size={14} className="text-slate-400" />}</button>
           <button className={iconButton} onClick={() => setTable(t => !t)} aria-pressed={table} title={table ? "Show the chart" : "Show as a table"} aria-label={table ? "Show the chart" : "Show as a table"}><Table2 size={14} /></button>
@@ -132,7 +134,7 @@ function PageBar({ w, cat, full, onContext, onAdd, onOpen }: { w: WorkspaceData;
         </div>
         <label className="flex items-center gap-2 text-[13px] text-slate-300">Source
           <select className={clsx(control, "w-auto")} value={w.context.source} onChange={e => onContext({ source: e.target.value as SourceId })}>
-            {cat.sources.filter(s => s.fields).map(s => <option key={s.id} value={s.id} disabled={!!s.why_not}>{s.name}{s.why_not ? " (not connected)" : ""}</option>)}</select></label>
+            {cat.sources.filter(s => isPriceSource(s.id)).map(s => <option key={s.id} value={s.id} disabled={!!s.why_not}>{s.name}{s.why_not ? " (not connected)" : ""}</option>)}</select></label>
         <button onClick={onOpen} disabled={full} title={full ? "Six charts is the most" : undefined}
           className="ml-auto flex h-9 items-center gap-1.5 rounded-lg bg-brand-600 px-3 text-[13px] font-semibold text-white hover:bg-brand-500 disabled:opacity-40"><Plus size={15} />Add chart</button>
       </div>
@@ -181,6 +183,17 @@ export default function Workspace() {
   const full = !!w && !!cat && w.panels.length >= cat.max_panels;
   const add = (p: Panel) => { if (w && !full) { store.update(w.id, x => ({ ...x, panels: [...x.panels, p] })); setPicking(false); } };
 
+  // Another page asked for the workspace of one name: /workspace?focus=AAPL
+  const focus = params.get("focus"), navigate = useNavigate();
+  const [noFocus, setNoFocus] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focus) return;
+    let here = true;
+    setNoFocus(null);
+    store.focus(focus, params.get("about")).then(id => here && navigate(`/workspace/${id}`, { replace: true }), e => here && setNoFocus((e as Error).message));
+    return () => { here = false; };
+  }, [focus]);   // eslint-disable-line react-hooks/exhaustive-deps
+
   // Another page asked for a chart: /workspace?add=AAPL, or AAPL,MSFT
   const asked = params.get("add");
   const [askedFull, setAskedFull] = useState<string | null>(null);
@@ -194,6 +207,8 @@ export default function Workspace() {
     setParams({}, { replace: true });
   }, [asked, w?.id, !!cat]);   // eslint-disable-line react-hooks/exhaustive-deps
 
+  if (focus) return noFocus ? <p role="alert" className="p-6 text-sm text-red-400">The workspace of {focus} could not be opened: {noFocus} <Link className="underline" to="/workspace">Show the workspaces</Link></p>
+    : <p className="p-6 text-sm text-slate-300">Opening the workspace of {focus}…</p>;
   if ((error && !list) || (catError && !cat)) return (
     <p role="alert" className="p-6 text-sm text-red-400">{error ?? catError} <button className="underline" onClick={() => { void store.load(); loadCatalog(); }}>Try again</button></p>);
   if (!list || !cat) return <p className="p-6 text-sm text-slate-300">Loading…</p>;

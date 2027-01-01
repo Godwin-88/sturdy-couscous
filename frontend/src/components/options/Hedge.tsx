@@ -1,3 +1,4 @@
+import OpenInWorkspace from "@/components/workspace/OpenInWorkspace";
 import { useState } from "react";
 import { Term } from "@/components/info/Info";
 import { usePolling } from "@/hooks/usePolling";
@@ -24,7 +25,7 @@ export function Hedge({ q }: { q: Opt }) {
     <div className="space-y-5 px-4 py-3 text-sm">
       <table className="w-full"><thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className="px-2 py-1.5 text-left font-normal">Held</th>{["Delta", "Gamma", "Theta", "Vega"].map(x => <th key={x} scope="col" className="px-2 text-right font-normal">{x}</th>)}</tr></thead>
         <tbody>{held.map(p => { const o = parseOcc(p.symbol);
-          return <tr key={p.symbol} className="border-b border-slate-800"><td className="px-2 py-2 text-slate-100">{signed(p.qty, 0)} {o ? `${occName(o)}, ${expiryName(o.expiry)}` : "shares"}{p.problem && <span className="block text-xs text-amber-300">{p.problem}</span>}</td>
+          return <tr key={p.symbol} className="border-b border-slate-800"><td className="px-2 py-2 text-slate-100">{signed(p.qty, 0)} {o ? `${occName(o)}, ${expiryName(o.expiry)}` : "shares"}{o && <OpenInWorkspace symbol={occName(o)} contracts={[p.symbol]} className="ml-1 align-middle text-slate-400 hover:text-slate-100" />}{p.problem && <span className="block text-xs text-amber-300">{p.problem}</span>}</td>
             <td className="px-2 text-right tabular-nums">{n(p.delta, 1)}</td><td className="px-2 text-right tabular-nums">{n(p.gamma, 2)}</td><td className="px-2 text-right tabular-nums">{n(p.theta, 1)}</td><td className="px-2 text-right tabular-nums">{n(p.vega, 1)}</td></tr>; })}
           <tr className="font-medium text-slate-100"><td className="px-2 py-2">Together</td><td className="px-2 text-right tabular-nums">{n(total("delta"), 1)}</td><td className="px-2 text-right tabular-nums">{n(total("gamma"), 2)}</td><td className="px-2 text-right tabular-nums">{n(total("theta"), 1)}</td><td className="px-2 text-right tabular-nums">{n(total("vega"), 1)}</td></tr></tbody></table>
       <div><h3 className="mb-1 font-medium text-slate-100">Hedge</h3>
