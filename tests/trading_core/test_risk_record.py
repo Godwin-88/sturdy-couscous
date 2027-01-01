@@ -111,7 +111,7 @@ def test_too_many_breaks_raise_the_charge_until_a_person_closes_the_case(db):
     with db.cursor() as cur:
         cur.execute("SELECT id, request FROM risk_decisions ORDER BY id DESC LIMIT 1")
         did, req = cur.fetchone()
-    assert req["context"]["charge"] == 1.5 and req["context"]["rules"] == 5 and gate.replay(db, did)["identical"]
+    assert req["context"]["charge"] == 1.5 and req["context"]["rules"] == 6 and gate.replay(db, did)["identical"]
     raised = next(x for x in d.checks if x.name == "var_budget")
     assert "too low" in raised.detail
     # It closes only with a reason; the same record does not open it again, a new break does.

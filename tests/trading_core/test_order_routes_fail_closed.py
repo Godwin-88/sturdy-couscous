@@ -48,7 +48,7 @@ def audit(monkeypatch):
 
 
 def req(**kw):
-    base = dict(ticker="AAPL", direction="buy", quantity=1.0)
+    base = dict(ticker="AAPL", direction="buy", quantity=1.0, reason="a test order")
     return sig.PlaceOrderRequest(**(base | kw))
 
 
@@ -114,7 +114,7 @@ def test_crypto_confirm_does_not_audit_a_rejected_order(monkeypatch):
     monkeypatch.setattr(agent_alpaca, "alpaca", Rejecting())
     psycopg2 = pytest.importorskip("psycopg2")
     monkeypatch.setattr(psycopg2, "connect", lambda **k: pytest.fail("rejected order must not be audited"))
-    body = crypto_routes.ConfirmRequest(proposal_token="t", pair="BTC/USD", side="buy", qty=0.1)
+    body = crypto_routes.ConfirmRequest(proposal_token="t", pair="BTC/USD", side="buy", qty=0.1, reason="a test order")
     with pytest.raises(HTTPException) as e:
         asyncio.run(crypto_routes.confirm(body))
     assert e.value.status_code == 422 and "kill_switch" in e.value.detail

@@ -244,7 +244,7 @@ function Settings() {
         <tbody className="divide-y divide-slate-800">
           {data.map(s => (
             <tr key={s.name} className="text-slate-300 align-top">
-              <td className="py-1.5">{s.title}{!s.in_use && <div className="text-[10px] text-slate-500">stored, not used until step {s.from_step}</div>}</td>
+              <td className="py-1.5">{s.title}{!s.in_use && <div className="text-[10px] text-slate-500">stored, not used until {s.from_step > 14 ? "a signal of the 200 stocks is proven" : `step ${s.from_step}`}</div>}</td>
               <td>
                 {edit?.name !== s.name ? show(s.value) : typeof s.default === "boolean" ? (
                   <select aria-label={s.title} value={edit.value} onChange={e => setEdit({ name: s.name, value: e.target.value })}

@@ -9,7 +9,7 @@ from common.db import connect, reports
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from agent.trading import builder
+from agent.trading import builder, overrides
 from routes.trading import _jsonable, require_admin
 
 router = APIRouter(prefix="/portfolios", tags=["portfolios"])

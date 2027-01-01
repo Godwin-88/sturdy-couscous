@@ -74,7 +74,7 @@ def test_system_prompt_has_ec_rules():
         "DREAMDEX EVENT-CONTRACT RULE",
         "binary prediction market",
         "Edge = your probability estimate minus the market ask",
-        "binary Kelly",
+        "a quarter of Kelly",
         "human-gated",
     ):
         assert marker in SYSTEM_PROMPT, f"SYSTEM_PROMPT missing EC marker {marker!r}"
