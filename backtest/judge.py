@@ -167,7 +167,7 @@ def checks(r: Mapping[str, Any], found: Optional[Mapping[str, Any]], chance: Opt
             got.append(one("refused", False, why))
     if tails is not None:
         keeps = tails["without_best"] > 0 or tails["total"] <= 0
-        got.append(one("best days", keeps, f"without its best days the result is {tails['without_best']:+.1%} in place of {tails['total']:+.1%}"))
+        got.append(one("best days", keeps, f"without its best days the result is {tails['without_best']:+.1%} in place of {tails['total']:+.1%} (daily returns added up)"))
     if out["halted"]:
         got.append(one("halted", False, f"the kill switch stopped it on {out['halted']['day']}: {out['halted']['reason']}"))
     return got

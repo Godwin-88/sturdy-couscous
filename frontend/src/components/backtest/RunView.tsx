@@ -136,12 +136,12 @@ function Luck({ id, r, run }: { id: string; r: RunResult; run: Run }) {
       </div>
       <div className="grid gap-5 xl:grid-cols-2">
         <Block title="What it may lose before it is stopped">
-          {r.loss_plan ? <><Rows head={["Time", "Usual worst fall", "Worst fall in a bad case", "Usual time under water"]} rows={r.loss_plan.map(p => ({ key: String(p.years), cells: [`${p.years} ${p.years === 1 ? "year" : "years"}`, pct(-p.loss_median), pct(-p.loss_p90), `${Math.round(p.under_median)} days`] }))} />
+          {r.loss_plan ? <><Rows head={["Time", "Usual worst fall", "Worst fall in a bad case", "Usual time under water"]} rows={r.loss_plan.map(p => ({ key: String(p.years), cells: [`${p.years} ${p.years === 1 ? "year" : "years"}`, pct(-p.loss_median), pct(-p.loss_p90), `${Math.round(p.under_median * 252)} days`] }))} />
             <p className="mt-3 text-slate-300">From 1,000 histories drawn from these days. A strategy that works as tested is halved at its usual worst fall and stopped at the bad case: one in ten would be stopped wrongly.</p></>
             : <p className="text-slate-300">A loss plan needs at least one year of days with trades.</p>}
         </Block>
         <Block title="Does it hang on a few days?">
-          {r.tails ? <Rows head={["Days", "Total return"]} rows={[["All", r.tails.total], ["Without the best days", r.tails.without_best], ["Without the worst days", r.tails.without_worst]].map(([n, v]) => ({ key: String(n), cells: [n, pct(v as number)] }))} />
+          {r.tails ? <Rows head={["Days", "Sum of daily returns"]} rows={[["All", r.tails.total], ["Without the best days", r.tails.without_best], ["Without the worst days", r.tails.without_worst]].map(([n, v]) => ({ key: String(n), cells: [n, pct(v as number)] }))} />
             : <p className="text-slate-300">Too few days to say.</p>}
           {r.luck && <p className="mt-3 text-slate-300">The same positions on shuffled markets end between {usd(run.spec.capital * r.luck.end_low)} and {usd(run.spec.capital * r.luck.end_high)} nine times out of ten.</p>}
         </Block>

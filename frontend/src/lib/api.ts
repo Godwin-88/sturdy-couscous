@@ -2013,7 +2013,7 @@ export interface RunResult {
   chosen: number; free: number; seen: { earlier: number; families: number }; record: CurveRecord; market: CurveRecord; verdict: Verdict; expected: number | null;
   search: null | { trials: number; years: number; luck: number; years_needed: number; sharpe: number[]; overfit: number | null; dsr: number; neighbours: { count: number; weak: number } };
   luck: null | { p_value: number; sharpe_low: number; sharpe_high: number; end_low: number; end_high: number };
-  loss_plan: null | { years: number; loss_median: number; loss_p90: number; under_median: number; under_p90: number }[];
+  loss_plan: null | { years: number; loss_median: number; loss_p90: number; /** in years of 252 sessions */ under_median: number; under_p90: number }[];
   tails: null | { total: number; without_best: number; without_worst: number; largest_day: number; es_over_var: number };
   sources: { source: string; bets: number; ic: number; chance: number; weight: number; sharpe: number | null }[]; plans: Record<string, LossPlanSuggestion>;
   years: RunPart[]; regimes: RunPart[]; checks: { name: string; passed: boolean | null; says: string }[];
