@@ -2004,6 +2004,19 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **Agents hand over in one form** (`agent/contracts.py`). Each runs in its own thread within its time. Killed in turn, by an error and by hanging, each leaves the cycle in time and none leads to a bet that would not have been made otherwise. *Found:* the graph signals kept the prices of the first cycle for as long as the agent ran, and used the formulas of every market state when the graph could not be read. Both are fixed; their forecasts before today carry little information.
 - *Left for later:* the rule "one learning agent changes at a time" needs learning agents (steps 10 and 13); versions are stored already.
 
+### 14.15 Step 8 as built: HMR1, CR1, CR2, CR3, JR2, JR3, QMR3, TDR10, TFR6, TUR4, SR10, SBR1, SBR2, BR6, NR7
+
+- **One code for past and present.** A test sets the clock back (`common/clock.py`) and runs the live agents, gate, order system and ledger in a schema of its own. The old engines are deleted. The change of the book is explained to the cent on every day.
+- **Judged** (`backtest/judge.py`, engine `alpha.search`): every variant ever run counts, the middle of the good region is chosen, a fragile choice is refused, and the last days of a family of signals are closed and can be opened once. These closed days are the unseen test period of CR2.
+- **First result on real prices, 2019 to 2024:** with the rule "no proof, no bet", no signal of today proved its skill. Nothing was bought, and the account grew by interest. That is the honest state of the signals; steps 10 and 11 are there to change it.
+- **Live against its own replay** (CR3): every evening the day's cycles are decided again and the difference is split into data, forecast, size, risk check, price and cost.
+- **Loss plans** (TUR4): for each signal, written before it trades; the breaker halves and stops by it.
+- **Decisions to learn from** (SBR1): what was seen, what was allowed, the choice with its probability, and its reward (engine `learning.rewards`).
+- **Practice world** (SBR2, `backtest/environment.py`): in the simple world it gives the exact solution's figures for no hedge, full hedge (-.204) and the band (-.129), with the optimum (-.117) beside them, each within .01. *Measured with 240,000 paths:* full hedge -.2026 ± .0007 against -.2023 exact, band -.1219 ± .0016 against -.1234 exact. Training stops when real fills cost something else than the model says.
+- **Performance** (SR10, TDR10, NR7): no ratio under 60 days, 250 with options or rare large losses; each figure with its error; the 5 to 95% range of the same trades without skill; an export that says what is missing.
+- **Tails** (TFR6): for each holding and the book. *Measured on our own data* the index is 2.7 to 3.6 with an error of .3 to .5, against 2.8 to 3.0 in table 11.4; the two agree within the error.
+- **Bugs this step found in the live agent:** the momentum of funds counted the weekends of bitcoin; the contagion signal failed on every call, which stopped all bets in nervous markets; the climate signal asked for too few days; the sizer's marginal VaR compared different days; and every call of the engine that takes text kept that text for ever (fixed in engine 0.6.1 with a test).
+
 ## 15. Solution architecture
 
 *The same plan, seen as a solution architect sees it. The canvas in `centiwise-gateway/docs/reference/seedgraph.cypher` supplies the domains and capabilities. Its own epics and features are empty placeholders and are not used: every epic below is new and written from this plan.*

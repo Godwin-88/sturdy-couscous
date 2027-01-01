@@ -11,7 +11,7 @@ fewer than 250 days are "not enough history", never "passed".
 
 from __future__ import annotations
 
-from datetime import date, datetime, time as clock
+from datetime import date, datetime, time as time_of_day
 from typing import Any, Dict, List, Optional
 
 from common import clock
@@ -27,7 +27,7 @@ LINK = "/protect/risk/record"
 
 
 def _opens(day: date) -> float:
-    return datetime.combine(day, clock(9, 30), market._sessions().NEW_YORK).timestamp()
+    return datetime.combine(day, time_of_day(9, 30), market._sessions().NEW_YORK).timestamp()
 
 
 def charge(conn) -> float:

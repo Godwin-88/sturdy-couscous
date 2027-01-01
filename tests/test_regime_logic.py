@@ -19,7 +19,7 @@ import pandas as pd
 import pytest
 
 from agent.regime_agent import RegimeAgent, direction
-from agent.signal_agent import SignalAgent
+from agent.signal_agent import NoSignal, SignalAgent
 from agent.risk_agent import RiskAgent
 
 
@@ -68,8 +68,8 @@ def test_a_volatility_is_not_a_direction():
 def test_without_the_vix_the_macro_signal_says_nothing(monkeypatch):
     agent = SignalAgent()
     monkeypatch.setattr(SignalAgent, "_vix", staticmethod(lambda: None))
-    got = agent._compute_quant_signal({"name": "x", "signal_method": "bn_macro"}, pd.DataFrame({"SPY": np.linspace(100, 200, 300)}), None)
-    assert got["score"] == 0 and "VIX" in got["reasoning"]
+    with pytest.raises(NoSignal, match="VIX"):       # silence, and not a score of 0 that would count as a forecast
+        agent._compute_quant_signal({"name": "x", "signal_method": "bn_macro"}, pd.DataFrame({"SPY": np.linspace(100, 200, 300)}), None)
 
 
 def test_dispatch_routes_by_signal_method():

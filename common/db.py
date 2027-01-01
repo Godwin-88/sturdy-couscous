@@ -155,6 +155,23 @@ def connect(statement_seconds: Optional[float] = None) -> Iterator["psycopg2.ext
         pool.put(conn)
 
 
+@contextmanager
+def only_one(key: int) -> Iterator[bool]:
+    """True if this process is the only worker of its kind, and it stays so until the block ends; False if another is at work.
+
+    The lock belongs to a connection of its own, outside the pool: it is held for hours between transactions, never inside
+    one, and a process that dies loses it at once."""
+    conn = _pool()._open()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (key,))
+            mine = bool(cur.fetchone()[0])
+        conn.commit()
+        yield mine
+    finally:
+        _close(conn)
+
+
 def limit_statements(conn, seconds: float) -> None:
     """For the rest of this transaction."""
     with conn.cursor() as cur:

@@ -241,22 +241,17 @@ def next_waiting() -> Optional[str]:
 
 
 def main(only: Optional[str] = None) -> int:
-    import psycopg2
-
     logger.remove()
     logger.add(sys.stderr, level="WARNING")
-    mine = psycopg2.connect(db.dsn())       # holds the one-worker lock for as long as the process lives
-    with mine.cursor() as cur:
-        cur.execute("SELECT pg_try_advisory_lock(%s)", (ONE_WORKER,))
-        if not cur.fetchone()[0]:
+    with db.only_one(ONE_WORKER) as mine:
+        if not mine:
             return 0                        # another one is at work and takes it
-    mine.commit()
-    sandbox.left_over()
-    if only:
-        work(only)
-        return 0
-    while run_id := next_waiting():
-        work(run_id)
+        sandbox.left_over()
+        if only:
+            work(only)
+            return 0
+        while run_id := next_waiting():
+            work(run_id)
     return 0
 
 

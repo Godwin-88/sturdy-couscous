@@ -70,6 +70,13 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/answers.py` | Each number of an answer against the source it cites; false claims of a trade; the chat's calculator |
 | `agent/trading/edges.py`, `infra/postgres/migrations/020_graph_edges.sql` | Links between companies with dates: `at(conn, t)` is what was known at t |
 | `agent/trading/costs.py` | The only price list for trading costs: sizing, scoring, paper fills, backtests |
+| `common/clock.py`, `agent/trading/sandbox.py`, `past.py` | Time as the code sees it; a ledger of its own for a test (login role `ga_test`); prices, rates and regimes as known on a past day |
+| `backtest/` | `run.py` (the worker), `loop.py` (each past session through the live agents, gate and OMS), `judge.py` (luck, attempts, closed days), `replay_day.py` (each evening: the day decided again), `environment.py` (the practice world for learning agents) |
+| `agent/trading/loss_plan.py` | Where each signal is halved and stopped, written before it trades and loosened only out of a loss |
+| `agent/trading/corporate.py` | Splits, dividends and interest of a book that no real broker keeps |
+| `agent/trading/cycle_inputs.py`, `steps.py` | What a cycle saw, kept 90 days; each decision of an order's price or hedge with its probability and reward |
+| `agent/trading/performance.py` | What the book earned with its errors, the range of luck, its tails; `claim` refuses what may not be shown to others |
+| `infra/postgres/migrations/024_backtests.sql` | Tests, their days and orders, `cycle_inputs`, `replay_days`, loss plans, decision steps |
 | `agent/trading/option_view.py`, `frontend/src/components/options/` | Invest → Options: a set of contracts before it is ordered; the position is in the address (`legs=`) |
 | `agent/trading/book_view.py`, `frontend/src/components/book/`, `components/orders/` | Holdings, Risk, Orders, Approvals, Order checks. `/trading/book` reads our own books only |
 | `frontend/src/components/assets/`, `AssetsPage.tsx` | Invest → Assets: list, filters, one name, compare, portfolio; the state is in the address |
@@ -138,6 +145,14 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
   `RULES` 5 on, so old decisions still replay. An exit is never refused for a scenario, correlation, vega or option-loss limit.
 - An alarm ends by itself, its case does not. `risk_forecasts` and `risk_results` only take new rows.
 - An unknown market state is "Unknown", never "Neutral": no strategy is active and no bet is made. `regime_states`, `regime_models` and `iv_surface` only take new rows; a past day is never computed again.
+- The time is read with `common.clock`, never with `time.time()` or `now()` of the database in anything a decision rests on: a test over the past runs
+  the same code at another time. `tests/test_time_honesty.py` fails otherwise. There is no second backtest engine and none may come.
+- A signal that lacks its data raises `NoSignal`; it never answers 0. Prices of several names are joined by date: a fund has no Sunday.
+- Targets, not trades: the sizer says what should be held, and the order is the difference from what is held and on its way.
+- The last days of a signal family are closed (`judge.locked`) and can be opened once. A result of fitting is never called an expectation.
+- A loss plan is loosened only while its signal is not losing, and no signal reaches real money without one.
+- Learning agents train in `environment.py` only, never on the last two years, and `open_for_training` must pass first.
+- Every performance figure stands with its error or says that it is too early; under 60 days there is no Sharpe ratio (250 with options).
 - No date of an event is guessed. `agenda.coming` raises `Unknown`; whoever sells volatility asks `agenda.sells_event` first, and an unknown calendar refuses.
 - A volatility is not a direction, and past volatility is never called the VIX. "Dear" or "cheap" needs 250 stored days of the name's own implied volatility.
 - An option without its rate, dividends or a two-sided quote has no Greeks and takes no new risk; nothing falls back to a default volatility.

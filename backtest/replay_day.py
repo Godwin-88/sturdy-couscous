@@ -279,25 +279,20 @@ def fills_agree(conn, days: int = 20) -> Tuple[bool, str]:
 
 
 def main(only: Optional[str] = None) -> int:
-    import psycopg2
-
     logger.remove()
     logger.add(sys.stderr, level="WARNING")
-    mine = psycopg2.connect(db.dsn())
-    with mine.cursor() as cur:
-        cur.execute("SELECT pg_try_advisory_lock(%s)", (ONE_WORKER,))
-        if not cur.fetchone()[0]:
+    with db.only_one(ONE_WORKER) as mine:
+        if not mine:
             return 0
-    mine.commit()
-    now = clock.now()
-    for session in [date.fromisoformat(only)] if only else due(now):
-        try:
-            r = replay(session, now)
-        except Exception as exc:
-            logger.exception(f"{session} could not be run again")
-            r = {"live": None, "replayed": None, "parts": {}, "expected": None, "found": [], "orders": [], "problem": f"{type(exc).__name__}: {exc}"}
-        with connect() as conn:
-            store(conn, session, r, now)
+        now = clock.now()
+        for session in [date.fromisoformat(only)] if only else due(now):
+            try:
+                r = replay(session, now)
+            except Exception as exc:
+                logger.exception(f"{session} could not be run again")
+                r = {"live": None, "replayed": None, "parts": {}, "expected": None, "found": [], "orders": [], "problem": f"{type(exc).__name__}: {exc}"}
+            with connect() as conn:
+                store(conn, session, r, now)
     return 0
 
 
