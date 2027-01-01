@@ -115,7 +115,7 @@ def fit(underlying: str, chains_: Sequence[Mapping[str, Any]], now: float) -> Di
     """{spot, surface, index30, levels, quotes} from chains of tested quotes."""
     from .quant import implied_forward
 
-    points, strip, ends, spot, used = [], [], [], None, 0
+    points, strip, ends, spot, used, apart = [], [], [], None, 0, []
     for c in chains_:
         rows = [r for r in c["rows"] if r.get("bid") is not None and r.get("ask") is not None]
         good = [r for r in rows if not r.get("problem") and r.get("implied_volatility") and r.get("pricing")]
@@ -131,6 +131,9 @@ def fit(underlying: str, chains_: Sequence[Mapping[str, Any]], now: float) -> Di
         out = [(k, r["implied_volatility"]) for k, r in calls.items() if k >= fwd] + [(k, r["implied_volatility"]) for k, r in puts.items() if k < fwd]
         used += len(out)
         ends.append({"expiry": c["expiry"], "tau": tau})
+        near = sorted((r for r in good if (r.get("greeks") or {}).get("vega")), key=lambda r: abs(float(r["strike_price"]) - fwd))[:4]
+        if near:      # half the spread of the options at the money, as volatility
+            apart.append((abs(tau - 21 / YEAR), sorted((r["ask"] - r["bid"]) / 2 / (100 * r["greeks"]["vega"]) for r in near)[len(near) // 2]))
         points.append({"tau": tau, "forward": fwd, "points": sorted(out)})
         every = {k: side(k, rows) for k in ("call", "put")}
         two = lambda r: (float(r["bid"] or 0), float(r["ask"] or 0)) if r else (0.0, 0.0)      # noqa: E731
@@ -148,7 +151,9 @@ def fit(underlying: str, chains_: Sequence[Mapping[str, Any]], now: float) -> Di
         logger.info(f"{underlying}: no implied-variance index ({exc})")
         index30 = None
     at = engine.at(surface, [(0.0, h / YEAR) for h in HORIZONS])
-    return {"spot": spot, "surface": surface, "index30": index30, "quotes": used, "expiries": ends, "levels": {str(h): {"implied": v} for h, v in zip(HORIZONS, at)}}
+    levels = {str(h): {"implied": v} for h, v in zip(HORIZONS, at)}
+    levels["21"]["spread"] = min(apart)[1] if apart else None
+    return {"spot": spot, "surface": surface, "index30": index30, "quotes": used, "expiries": ends, "levels": levels}
 
 
 def _kind(r: Mapping[str, Any]) -> str:

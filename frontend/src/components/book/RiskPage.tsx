@@ -12,6 +12,7 @@ import { tradingApi, type Book, type BookRisk, type GridCell, type RiskRecord } 
 import { sectionUrl } from "@/lib/nav";
 import BookPage, { label, pct } from "./BookPage";
 import { CauseView } from "./CauseView";
+import { FloorView } from "./FloorView";
 import { PlanView } from "./PlanView";
 import { RiskHead } from "./RiskHead";
 import { tail } from "@/components/results/PerformancePage";
@@ -31,6 +32,7 @@ export default function RiskPage() {
   if (levels[0] === "causes") return <CauseView />;
   if (levels[0] === "moves") return <Moves />;
   if (levels[0] === "options") return <Options />;
+  if (levels[0] === "insurance") return <FloorView />;
   if (levels[0] === "tails") return <Large />;
   if (levels[0] === "plan") return <PlanView />;
   if (levels[0] === "record") return <Record />;

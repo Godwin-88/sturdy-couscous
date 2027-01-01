@@ -1,25 +1,21 @@
 """
-Hedge Agent — dynamic delta hedging + Taleb-style tail-hedge sleeve.
+Hedge Agent: the direction of the options held, when to take it out, and what it costs.
 
 Watches the LIVE portfolio greeks (aggregated delta/gamma/theta/vega across
 all Alpaca positions — equities contribute delta=shares, options contribute
 contracts x 100 x greeks from live snapshots) and:
 
-  1. DYNAMIC DELTA HEDGE (Rust `risk::hedge`; Hull 8e, 18.4)
-        hedge_shares = -net_delta, in shares of the option's own underlying
-     Proposed per underlying when its net delta leaves a regime-scaled band. Only
-     names with options are hedged: a plain share holding is a position, not a
-     mistake. Hedging the whole book with one index is a separate call
-     (`index_hedge`). DRY-RUN FIRST: confirm=True is required before any paper
-     order is placed (T10 human-agent interaction). Hedges are limit orders:
-     at the midpoint when long gamma, within 10 bp of the far side when short.
+  1. HEDGE BY BAND (plan SR3; Rust `risk::hedge_band`; Whalley & Wilmott 1997)
+     Nothing while the net delta of an underlying is inside a band that the cost of a
+     trade, the gamma of the position and the owner's risk aversion set; outside it, back
+     to the edge of the band. Only names with options are hedged: a plain share holding is
+     a position, not a mistake. DRY-RUN FIRST: confirm=True is required before any paper
+     order is placed (T10 human-agent interaction). Hedges are limit orders: at the
+     midpoint when long gamma, within 10 bp of the far side when short. The delta allows
+     for the smile only on names where that has made hedges better (`trading/skew.py`).
+     A floor under the whole book is worked out in `trading/protection.py`.
 
-  2. TAIL SLEEVE (Taleb / REF Model Failure and Crises)
-     When short-gamma is material and regime is HighVolatility / Crisis /
-     SystemicStress, recommend a ladder of cheap OTM puts (-5% / -8%) funded
-     from collected premium.
-
-  3. OPTION P&L (income vs hedge cost)
+  2. OPTION P&L (income vs hedge cost)
      option_pnl() reports collected premium on short options, debit paid on
      long options, mark-to-market P&L, and the equity hedge-sleeve notional.
 
@@ -29,7 +25,7 @@ and the pages show the reason. Zero Greeks would say "no hedge needed" (plan OER
 """
 from __future__ import annotations
 
-import os
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -49,24 +45,6 @@ except ImportError:  # pragma: no cover
 
 MULT = 100  # option multiplier (1 contract = 100 shares of underlying)
 
-HEDGE_MIN_SHARES = float(os.getenv("OPTION_HEDGE_MIN_SHARES", "1"))
-# Rebalance when |portfolio_delta| in SHARES exceeds this regime-scaled band.
-HEDGE_BAND_SHARES = float(os.getenv("OPTION_HEDGE_BAND_SHARES", "20"))
-# Regime multipliers tighten the band (more hedging) in stress regimes.
-_BAND_MULT = {
-    "Neutral": 1.5,
-    "LowVolatility": 2.0,
-    "MeanReverting": 1.0,
-    "Trending": 1.0,
-    "Recovery": 1.0,
-    "HighVolatility": 0.5,
-    "Crisis": 0.25,
-    "SystemicStress": 0.2,
-}
-# Tail sleeve budget as a fraction of the current long-premium/income pool.
-TAIL_BUDGET_PCT = float(os.getenv("OPTION_TAIL_BUDGET_PCT", "0.02"))
-
-
 def _is_option_symbol(symbol: str) -> bool:
     """OCC option symbols are 16+ chars (or contain '-' for some venues)."""
     stripped = str(symbol or "").upper().lstrip("$")
@@ -79,26 +57,33 @@ def _root(symbol: str) -> str:
     return s[:-15] if len(s) > 15 else s
 
 
+def _expiry(symbol: str):
+    s = str(symbol).replace(" ", "")
+    return datetime.strptime(s[-15:-9], "%y%m%d").date()
+
+
 def _known(x) -> float | None:
     return float(x) if x is not None else None
 
 
-def _engine():
+def _trading(name: str):
+    """A module of the trading core, under either of its two names."""
+    import importlib
+
     try:
-        from agent.trading.quant import gateway
+        return importlib.import_module(f"agent.trading.{name}")
     except ModuleNotFoundError as e:
         if e.name not in ("agent", "agent.trading"):
             raise
-        from trading.quant import gateway
-    return gateway
+        return importlib.import_module(f"trading.{name}")
+
+
+def _engine():
+    return _trading("quant").gateway
 
 
 class HedgeAgent:
     """Portfolio-greek aggregation + dynamic delta hedge + tail sleeve + P&L."""
-
-    def __init__(self) -> None:
-        self.min_shares = HEDGE_MIN_SHARES
-        self.band_shares = HEDGE_BAND_SHARES
 
     # ── Position ingestion ─────────────────────────────────────────────────
 
@@ -177,8 +162,21 @@ class HedgeAgent:
             logger.warning(f"hedge_agent: regime lookup failed: {e}")
             return {"regime": "Unknown", "confidence": 0.0}
 
-    def band_multiplier(self, regime: str) -> float:
-        return _BAND_MULT.get(regime, 1.0)
+    # ── What the band needs ────────────────────────────────────────────────
+
+    def terms(self, names: list[str], spots: dict[str, float | None]) -> dict[str, Any]:
+        """{equity, risk_aversion, rate, names: {name: {cost, volatility, skew}}}. What is missing stays None: then no hedge is proposed."""
+        controls, costs, market, marks, pc, skew = (_trading(n) for n in ("controls", "costs", "market", "marks", "pricing_context", "skew"))
+        db, now = _trading("db"), _trading("marks").clock.now()
+        with db.connect() as conn:
+            out: dict[str, Any] = {"equity": marks.net_worth(conn), "risk_aversion": float(controls.setting(conn, "hedge_risk_aversion")), "names": {}}
+            skews = {n: skew.of(conn, n) for n in names}
+        out["rate"] = pc.bill_rate(now)
+        for n in names:
+            vol = market.daily_vol(n, now)
+            cost = costs.trade(n, spots[n], 1, "buy", vol=vol) if spots.get(n) else None
+            out["names"][n] = {"cost": cost.per_side if cost else None, "volatility": vol * 252 ** 0.5 if vol else None, "skew": skews[n]}
+        return out
 
     # ── Spot ───────────────────────────────────────────────────────────────
 
@@ -225,44 +223,68 @@ class HedgeAgent:
     # ── Hedge state / proposal ─────────────────────────────────────────────
 
     async def hedge_state(self, underlying: str = "SPY") -> dict[str, Any]:
-        """Portfolio greeks and the delta hedge of every name with options.
+        """Portfolio Greeks and the hedge of every name with options (plan SR3).
 
-        `hedges` lists them all; `hedge_shares` and `proposal` are the entry for
+        Nothing is done while the delta lies inside a band that costs and gamma set (Whalley and Wilmott 1997, in the engine), and
+        outside it only the way back to the band's edge is proposed. `hedges` lists every name; `proposal` is the entry for
         `underlying`, so a position in one name never proposes an order in another.
         """
         underlying = underlying.upper()
         pg = await self.portfolio_greeks()
         regime_state = await self.regime()
-        regime = regime_state.get("regime", "Neutral")
-        mult = self.band_multiplier(regime)
-        band = self.band_shares * mult
         names = sorted({p["underlying"] for p in pg["positions"] if p["cls"] == "option"})
         spots = {n: await self.spot(n) for n in {*names, underlying}}
-        lines = [{"underlying": p["underlying"], "quantity": p["qty"], "multiplier": self._mult(p),
-                  "delta": p["unit_delta"]} for p in pg["positions"] if p["underlying"] in names]
-        hedges = []
-        for h in _engine().hedge(lines, {k: v for k, v in spots.items() if v}, max(band, self.min_shares)):
-            gamma = [p["gamma"] for p in pg["positions"] if p["underlying"] == h["symbol"]]
-            hedges.append({**h, "gamma": None if None in gamma else sum(gamma), "spot": spots.get(h["symbol"])})
+        hedges, why = [], None
+        try:
+            terms = await asyncio.to_thread(self.terms, names, spots) if names else None
+        except Exception as e:
+            logger.warning(f"hedge_agent: no band: {type(e).__name__}: {e}")
+            terms, why = None, f"the band is not known: {type(e).__name__}"
+        for n in names:
+            hedges.append(self._hedge(n, [p for p in pg["positions"] if p["underlying"] == n], spots.get(n), terms, why))
         mine = next((h for h in hedges if h["symbol"] == underlying), None)
-        proposals = [{"symbol": h["symbol"], "side": "buy" if h["trade"] > 0 else "sell", "qty": int(abs(h["trade"]))}
-                     for h in hedges if h["trade"]]
+        proposals = [{"symbol": h["symbol"], "side": "buy" if h["trade"] > 0 else "sell", "qty": int(abs(h["trade"]))} for h in hedges if h["trade"]]
         return {
             "underlying": underlying,
-            "regime": regime,
+            "regime": regime_state.get("regime", "Unknown"),
             "confidence": float(regime_state.get("confidence") or 0.0),
             "greeks": pg["greeks"],
             "positions": pg["positions"],
             "spot": spots[underlying],
             "hedge_shares": round(-mine["net_delta"], 2) if mine and mine["net_delta"] is not None else 0.0,
-            "band_shares": round(band, 2),
+            "band_shares": round(mine["band"], 2) if mine and mine["band"] is not None else None,
             "hedges": hedges,
             "proposals": proposals,
             "needs_rebalance": bool(proposals),
             "reason": mine["reason"] if mine else f"no options on {underlying}",
             "proposal": next((p for p in proposals if p["symbol"] == underlying), None),
-            "tail_sleeve": self.tail_sleeve(pg["greeks"], regime, spots[underlying]),
         }
+
+    def _hedge(self, name: str, held: list[dict], spot: float | None, terms: dict | None, why: str | None) -> dict[str, Any]:
+        from quant_engine import hedging
+
+        out = {"symbol": name, "net_delta": None, "gamma": None, "spot": spot, "trade": 0.0, "band": None, "bands": None, "cost": None, "risk_removed": None, "skew": None, "reason": why or ""}
+        if any(p["delta"] is None for p in held):
+            return {**out, "reason": "the delta of a position is not known"}
+        mine = (terms or {}).get("names", {}).get(name) or {}
+        skew = mine.get("skew") or {"on": False}
+        delta = 0.0
+        for p in held:
+            if p["cls"] == "option" and skew["on"] and spot and p["vega"] is not None:
+                n = self._mult(p) * p["qty"]
+                delta += n * hedging.skew_delta(p["unit_delta"], p["vega"] / n, skew["slope"] / spot)
+            else:
+                delta += p["delta"]
+        out.update(net_delta=round(delta, 2), gamma=sum(p["gamma"] for p in held), skew=skew)
+        if not terms or not spot or mine.get("cost") is None or not mine.get("volatility"):
+            return {**out, "reason": why or "the price, the cost or the volatility of the share is not known: no band, no hedge"}
+        days = [(_expiry(p["symbol"]) - datetime.now().date()).days for p in held if p["cls"] == "option"]
+        try:
+            got = hedging.advise(name, delta, out["gamma"], spot, mine["cost"], mine["volatility"], max(min(days), 1) / 365, terms["equity"], rate=terms["rate"],
+                                 risk_aversion=terms["risk_aversion"])
+        except ValueError as e:
+            return {**out, "reason": str(e)}
+        return {**out, **{k: got[k] for k in ("trade", "band", "bands", "cost", "risk_removed", "reason")}}
 
     @staticmethod
     def _mult(p: dict) -> float:
@@ -276,7 +298,7 @@ class HedgeAgent:
         spots = {n: s for n in names if (s := await self.spot(n))}
         lines = [{"underlying": p["underlying"], "quantity": p["qty"], "multiplier": self._mult(p),
                   "delta": p["unit_delta"]} for p in pg["positions"]]
-        return _engine().hedge(lines, spots, self.band_shares, index={
+        return _engine().hedge(lines, spots, 1.0, index={
             "symbol": index, "price": await self.spot(index) or 0.0, "multiplier": multiplier, "betas": betas})[0]
 
     def _limit_price(self, symbol: str, side: str, gamma: float | None) -> float | None:
@@ -294,25 +316,6 @@ class HedgeAgent:
         if gamma is not None and gamma > 0:
             return round((q.bid + q.ask) / 2, 2)
         return round(q.ask * 1.001 if side == "buy" else q.bid * 0.999, 2)
-
-    def tail_sleeve(self, greeks: dict, regime: str, spot: float | None) -> dict:
-        """Taleb short-gamma tail sleeve: recommend cheap OTM puts on stress."""
-        short_gamma = float(greeks.get("gamma", 0.0)) < -50
-        if not short_gamma and regime not in ("HighVolatility", "Crisis", "SystemicStress"):
-            return {"recommended": False,
-                    "reason": "no material short gamma / no stress regime"}
-        budget = 25.0
-        theta = abs(float(greeks.get("theta", 0.0)))
-        if theta > 0:
-            budget = max(theta * TAIL_BUDGET_PCT, 25.0)
-        spot_str = f"around {spot:.2f}" if spot else "ATM-reference"
-        return {
-            "recommended": True,
-            "budget_usd": round(budget, 2),
-            "suggest": f"buy ~${budget:.0f} of OTM puts near {spot_str} (-5%/-8% ladders)",
-            "note": "fund hedge from collected premium; never keep un-hedged short gamma "
-                    "overnight in crisis (REF: Model Failure and Crises)",
-        }
 
     async def rebalance_proposal(self, underlying: str = "SPY") -> dict:
         return {"dry_run": True, "hedge_state": await self.hedge_state(underlying)}

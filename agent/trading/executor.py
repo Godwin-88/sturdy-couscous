@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 from common import clock, events
 from loguru import logger
 
-from . import assets, comparison, controls, gate, market, marks, oms, option_orders, pricing_context, routes, thesis
+from . import assets, comparison, controls, days, gate, market, marks, oms, option_orders, pricing_context, routes, thesis
 from .brokers import AlpacaBroker, Broker, BrokerResult, KrakenBroker, SimulatedBroker
 from .db import Busy, connect
 from .live import LiveTradingNotAllowed, trading_mode
@@ -275,6 +275,7 @@ class Executor:
             quotes = await self.quotes_for([], self.broker_for(venue))
             with self.connect() as conn:
                 v = marks.value(conn, quotes, self.clock())
+                days.keep(conn, quotes, v, self.clock())
             if attempt or not any(m["status"] == "doubt" for m in v["marks"]):
                 return v
             await asyncio.sleep(CONFIRM_SECONDS)

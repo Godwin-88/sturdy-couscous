@@ -338,4 +338,5 @@ CREATE TABLE IF NOT EXISTS user_risk_prefs (
 \ir migrations/027_formulas.sql
 \ir migrations/028_factors.sql
 \ir migrations/029_theory.sql
+\ir migrations/030_option_book.sql
 \ir migrations/roles.sql

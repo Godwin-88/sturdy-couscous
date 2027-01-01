@@ -11,7 +11,7 @@ import math
 from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from . import costs, pricing_context as pc
+from . import costs, far, pricing_context as pc
 from .quant import gateway, options
 
 MULT = 100
@@ -40,8 +40,9 @@ def round_trip(row: Mapping[str, Any], sign: int) -> Dict[str, float]:
     return costs.option(float(row["bid"]), float(row["ask"]), row["greeks"], float(row["implied_volatility"]), sold=sign < 0)
 
 
-def position(legs: Sequence[Mapping[str, Any]], rows: Mapping[str, Mapping[str, Any]], now: float) -> Dict[str, Any]:
-    """`legs`: {symbol, quantity} with quantity below 0 for sold contracts. ValueError with the reason when it cannot be priced."""
+def position(legs: Sequence[Mapping[str, Any]], rows: Mapping[str, Mapping[str, Any]], now: float, credit_spread: Optional[float] = None) -> Dict[str, Any]:
+    """`legs`: {symbol, quantity} with quantity below 0 for sold contracts. `credit_spread` of the company's bonds, a year: its puts are
+    then tested against the chance that it fails (plan GR8); without it they are "not checked". ValueError with the reason when it cannot be priced."""
     if not legs:
         raise ValueError("choose at least one contract")
     got = []
@@ -90,7 +91,9 @@ def position(legs: Sequence[Mapping[str, Any]], rows: Mapping[str, Mapping[str, 
         if q < 0 and (d := pc.assignment(o.symbol, spot, now)):
             warnings.append(f"{o.symbol} may be exercised against you before its dividend on {d.ex_date.isoformat()}"
                             f"{'' if d.announced else ' (expected, not announced)'}")
+    default = [{"symbol": o.symbol, **far.default_floor((r["bid"] + r["ask"]) / 2, o.strike, r["pricing"]["rate"], pc.years(o.expiry, now), credit_spread)} for o, _, r in got if o.right == "put"]
     return {
+        "default": default,
         "underlying": got[0][0].underlying, "spot": spot, "first_expiry": first.isoformat(),
         "legs": [{"symbol": o.symbol, "expiry": o.expiry.isoformat(), "strike": o.strike, "right": o.right, "quantity": q, "bid": r["bid"], "ask": r["ask"],
                   "iv": r["implied_volatility"], "round_trip": abs(q) * t["round_trip_usd"], "points": t["total_points"],

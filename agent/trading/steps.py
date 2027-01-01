@@ -124,7 +124,7 @@ def hedges(conn, state: Mapping[str, Any]) -> int:
             ever = {r[0] for r in cur.fetchall() if root(r[0]) == name}
         at, decision = book(conn, {*mine, *ever, name}), f"hedge:{name}"
         settle(conn, decision, at["worth"], at["fees"], equity)
-        choose(conn, decision, policy="delta_band", version="1", state={k: h.get(k) for k in ("net_delta", "gamma", "spot", "trade", "reason")} | {"band": state.get("band_shares"), "regime": state.get("regime")},
+        choose(conn, decision, policy="delta_band", version="2", state={k: h.get(k) for k in ("net_delta", "gamma", "spot", "trade", "reason", "band", "cost")} | {"regime": state.get("regime")},
                allowed=["wait", "hedge"], action="hedge" if h.get("trade") else "wait", probability=1.0, **at)
         n += 1
     return n

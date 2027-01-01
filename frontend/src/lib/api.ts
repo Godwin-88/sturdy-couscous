@@ -379,6 +379,8 @@ export interface OptionPosition {
   legs: { symbol: string; expiry: string; strike: number; right: "call" | "put"; quantity: number; bid: number; ask: number; iv: number; round_trip: number; points: number }[];
   cash_now: number; value: number; round_trip: number; greeks: FourGreeks & { rho: number };
   max_profit: number | null; max_loss: number | null; stress_loss: number | null; break_evens: number[]; note: string | null; warnings: string[];
+  /** Puts against the chance that the company fails; needs its credit spread. */
+  default: { symbol: string; checked: boolean; holds?: boolean; floor?: number; says: string }[];
   chart: { spots: number[]; lines: { days: number; profit: number[] }[]; greeks: Record<keyof FourGreeks, (number | null)[]> };
 }
 
@@ -631,13 +633,12 @@ export interface HedgeState {
   positions:        { symbol: string; underlying: string; cls: string; qty: number; delta: number | null; gamma: number | null; theta: number | null; vega: number | null; iv?: number; problem?: string | null }[];
   spot:             number | null;
   hedge_shares:     number;
-  band_shares:      number;
+  band_shares:      number | null;
   needs_rebalance:  boolean;
   reason:           string;
   proposal:         { symbol: string; side: string; qty: number } | null;
   hedges?:          HedgeLine[];
   proposals?:       { symbol: string; side: string; qty: number }[];
-  tail_sleeve:      { recommended: boolean; reason?: string; budget_usd?: number; suggest?: string; note?: string };
 }
 
 export const optionsApi = {
@@ -668,7 +669,7 @@ export const optionsApi = {
     if (opts?.strategy) p.set("strategy", opts.strategy);
     return apiFetch<OptionSuggestionsResult>(`/options/suggestions?${p.toString()}`);
   },
-  position:    (legs: { symbol: string; quantity: number }[]) => apiFetch<OptionPosition>("/options/position", { method: "POST", body: JSON.stringify({ legs }) }),
+  position:    (legs: { symbol: string; quantity: number }[], creditSpread?: number) => apiFetch<OptionPosition>("/options/position", { method: "POST", body: JSON.stringify({ legs, credit_spread: creditSpread }) }),
   place:       (req: OptionPlaceRequest) =>
     apiFetch<OptionPlaceResult>("/options/place", { method: "POST", body: JSON.stringify(req) }),
   hedge:       {
@@ -1773,6 +1774,8 @@ export interface BookPosition {
   symbol: string; underlying: string; kind: "equity" | "option" | "crypto" | "event"; name: string | null; sector: string | null; quantity: number; entry: number; price: number;
   marked_at: string | null; opened_at: string | null; value: number; share: number | null; gain: number; moves_like: number | null;
   greeks: { delta: number; gamma: number; theta: number; vega: number } | null; why: string | null; sessions: number | null;
+  /** A careful price of a far put without a quote, from the last quoted strikes; to look at only. */
+  cautious: { price: number; alpha: number; from: number; edge: boolean } | null;
 }
 export interface Book {
   worth: number | null; cash: number; at: string; positions: BookPosition[]; limits: { id: "drawdown" | "day" | "var" | "gross" | "scenario" | "correlation" | "vega" | "options"; used: number | null; limit: number }[];
@@ -1807,6 +1810,30 @@ export interface ExpiryReport {
 
 export interface HedgeLine {
   symbol: string; net_delta: number | null; trade: number; reason: string; gamma: number | null; spot: number | null;
+  /** Half width in shares; `bands`: at a risk aversion of 3, as set, and 30. */
+  band: number | null; bands: [number, number, number] | null; cost: number | null; risk_removed: number | null; skew: { on: boolean; why?: string; slope?: number } | null;
+}
+/** Why a day made or lost money (agent/trading/days.py); parts are null when the split is not available. */
+export interface DayParts { pnl: number; delta: number | null; gamma: number | null; vega: number | null; theta: number | null; income: number | null; trades: number | null; costs: number | null; unexplained: number | null; why: string | null }
+export interface DayRow extends DayParts { session: string; worth: number | null; holdings: number; large: boolean; notes: number; first: boolean }
+export interface DayDetail {
+  session: string; taken_at: string; worth: number | null; total: DayParts; check: { ledger: number | null; since: string | null; gap?: number; adds_up?: boolean; why: string | null };
+  rows: (DayParts & { symbol: string; underlying: string; since: string | null; large: boolean; exact: { time: number; price: number; volatility: number; quotes: number } | null })[];
+  no_price: string[]; notes: { id: number; note: string; written_by: string; written_at: string }[];
+  orders: { client_order_id: string; symbol: string; side: string; quantity: number; price: number | null; agent_name: string; source: string | null; rationale: string | null; thesis: string | null; state: string }[];
+}
+export interface JournalGroup { n: number; result: number; expected: number | null; mean: number | null; error: number | null; won: number; said: number | null; miss: number | null }
+export interface JournalOrder {
+  client_order_id: string; symbol: string; side: string; state: string; agent_name: string; quantity: number; filled: number; reason: string | null; written_at: string; thesis: string | null; win_prob: number | null; expected_edge: number | null; expected_cost: number | null;
+  volatility: { implied: number | null; forecast: number | null } | null; ends_when: string; taken: boolean | null; entry: number | null; exit: number | null; until: string | null; result: number | null; expected: number | null;
+}
+export interface JournalView {
+  orders: JournalOrder[]; groups: { taken?: JournalGroup; not_taken?: JournalGroup }; checks: { session: string; underlying: string; expiry: string; edge: number | null; closing: number | null; propose: boolean; why: string | null }[];
+  premium: { weight: number; n: number; months: number; skill: number | null; chance: number | null; mean: number | null };
+}
+/** Index puts that hold the book above a floor (agent/trading/protection.py). */
+export interface Protection {
+  why: string | null; worth?: number; floor?: number; moves_like?: number; index?: string; strike?: number | null; contracts?: number | null; expiry?: string; spot?: number; cost?: number | null; cost_year?: number; quote?: { symbol: string; strike: number; ask: number } | null;
 }
 
 /** What one source's record proves so far (agent/trading/proof.py). */
@@ -2057,6 +2084,11 @@ export const tradingApi = {
     adminFetch<LossPlanView>(`/trading/strategies/${encodeURIComponent(strategy)}/loss-plan`, { method: "PUT", body: JSON.stringify(body) }),
   calibration: () => apiFetch<CalibrationReport>("/trading/calibration"),
   causes: () => apiFetch<Causes>("/trading/book/causes"),
+  days: () => apiFetch<{ days: DayRow[] }>("/trading/days"),
+  day: (session: string) => apiFetch<DayDetail>(`/trading/days/${encodeURIComponent(session)}`),
+  dayNote: (session: string, note: string) => adminFetch<{ id: number }>(`/trading/days/${encodeURIComponent(session)}/notes`, { method: "POST", body: JSON.stringify({ note }) }),
+  journal: () => apiFetch<JournalView>("/trading/journal"),
+  protection: (floor: number, months: number) => apiFetch<Protection>(`/trading/protection?floor=${floor}&months=${months}`),
   evidence: () => apiFetch<EvidenceReport>("/trading/evidence"),
   evidenceDays: (source: string) => apiFetch<EvidenceDays>(`/trading/evidence/${encodeURIComponent(source)}`),
   promote: (strategy: string, requested: "shadow" | "paper" | "live") =>

@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 
 import { MarketState, MarketStateCard } from "@/components/MarketState";
+import DaysPage from "@/components/results/DaysPage";
 import PerformancePage, { BookCard } from "@/components/results/PerformancePage";
 import GraphCanvas         from "@/components/GraphCanvas";
 import OrdersPage          from "@/components/orders/OrdersPage";
@@ -171,6 +172,7 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "controls":     return <TradingControls />;
     case "risk":         return <RiskPage />;
     case "cases":        return <CasesPage />;
+    case "days":         return <DaysPage />;
     case "backtest":     return <BacktestsPage />;
     case "live":         return <LivePage />;
     case "marketstate":  return scroll(<MarketState />);

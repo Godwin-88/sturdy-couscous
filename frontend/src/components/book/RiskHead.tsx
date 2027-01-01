@@ -1,6 +1,6 @@
 import { useDrillDown } from "@/hooks/useDrillDown";
 
-export const VIEWS = [["now", "Now"], ["causes", "By cause"], ["moves", "Large moves"], ["options", "Options"], ["tails", "Large days"], ["plan", "Plan"], ["record", "Track record"]] as const;
+export const VIEWS = [["now", "Now"], ["causes", "By cause"], ["moves", "Large moves"], ["options", "Options"], ["insurance", "Insurance"], ["tails", "Large days"], ["plan", "Plan"], ["record", "Track record"]] as const;
 export type RiskView = typeof VIEWS[number][0];
 
 /** Title and the views of Protect, Risk. The first has no name of its own in the address. */

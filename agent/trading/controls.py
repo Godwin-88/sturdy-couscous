@@ -86,19 +86,19 @@ class Setting:
     high: float = float("inf")
 
 
-BUILT = 9  # steps of the plan in force; a later setting is stored but not used yet
+BUILT = 11  # steps of the plan in force; a later setting is stored but not used yet
 SETTINGS: Dict[str, Setting] = {
     "require_evidence": Setting("No trades until a source has shown skill", True, 4, bool),
     "evidence_half_life": Setting("Sessions until old evidence counts half", 252.0, 1, float, 20, 5000),
     "uncovered_calls": Setting("Allow net short calls without the shares", False, 2, bool),
     "worst_scenario_pct": Setting("Largest loss in the worst scenario, share of equity", 0.10, 7, float, 0, 1),
-    "stock_book_orders": Setting("Let the 200-stock book send orders", False, 10, bool),
+    "stock_book_orders": Setting("Let the 200-stock book send orders", False, 13, bool),
     "short_vol_trade_pct": Setting("Short-volatility loss per trade, share of equity", 0.01, 11, float, 0, 1),
     "short_vol_total_pct": Setting("Short-volatility loss together, share of equity", 0.05, 11, float, 0, 1),
     "option_loss_total_pct": Setting("Largest possible loss on all options, share of equity", 0.10, 7, float, 0, 1),
-    "market_exposure": Setting("Stock book: market exposure", 0.05, 10, float, 0, 1),
-    "sector_exposure": Setting("Stock book: sector exposure", 0.05, 10, float, 0, 1),
-    "style_exposure": Setting("Stock book: style exposure", 0.25, 10, float, 0, 1),
+    "market_exposure": Setting("Stock book: market exposure", 0.05, 13, float, 0, 1),
+    "sector_exposure": Setting("Stock book: sector exposure", 0.05, 13, float, 0, 1),
+    "style_exposure": Setting("Stock book: style exposure", 0.25, 13, float, 0, 1),
     "red_var_multiplier": Setting("VaR charge while the model is scored red", 1.5, 7, float, 1, 10),
     "hedge_risk_aversion": Setting("Risk aversion in hedging, divided by equity", 10.0, 11, float, 0, 1000),
     "enforce_drawdown_size_cap": Setting("Cut size to respect the largest loss you accept", False, 9, bool),
