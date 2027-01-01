@@ -32,7 +32,7 @@ RUNGS = ("own", "market", "linear", "net", "memory")
 
 def rows(t: Mapping[str, Any], sigma: np.ndarray, left: np.ndarray) -> Dict[str, Any]:
     """Weekly pictures from `breadth.table`: inputs and targets of each name, and the links of that week. `left`: (days, names) returns
-    less market and sector, `sigma` their volatility; both NaN where unknown."""
+    less market and sector, `sigma` their volatility over 5 days; both NaN where unknown."""
     r = np.array([[np.nan if x is None else x for x in v] for v in t["ask"]["returns"]], float).T
     m = np.array([np.nan if x is None else x for x in t["ask"]["market"]], float)
     from agent.trading import edges
@@ -57,7 +57,7 @@ def rows(t: Mapping[str, Any], sigma: np.ndarray, left: np.ndarray) -> Dict[str,
         z = left[d - year + 1:d + 1] / sigma[d]
         x["return"][i] = np.nan_to_num(np.stack([np.nansum(z[-k:], axis=0) / math.sqrt(k) for k in (5, 22, 231)], -1))
         y["variance"][i] = np.log(np.maximum((r[d + 1:d + 1 + GAP] ** 2).mean(0), 1e-8))
-        y["return"][i] = np.clip(np.nan_to_num(np.nansum(left[d + 1:d + 6], axis=0) / sigma[d] / math.sqrt(5)), -6, 6)
+        y["return"][i] = np.clip(np.nan_to_num(np.nansum(left[d + 1:d + 6], axis=0) / sigma[d]), -6, 6)
         pairs = [(int(e.a), int(e.b), e.weight) for e in edges.moves_with({str(j): r[d - year + 1:d + 1, j].tolist() for j in range(n)}, m[d - year + 1:d + 1].tolist())]
         pairs += [(b, a, w) for a, b, w in pairs]
         links[i] = matrix(pairs)
@@ -112,7 +112,8 @@ def ladder(d: Mapping[str, Any], target: str, seeds: int = SEEDS, folds: int = F
         v = (c @ c + 2 * sum((1 - k / (overlap + 1)) * (c[k:] @ c[:-k]) for k in range(1, overlap + 1))) / len(g) ** 2
         e = float(math.sqrt(max(v, 0.0)))
         return {"over": a, "of": b, "gain": float(g.mean()), "error": e, "passed": bool(g.mean() > e)}
-    steps = [step(a, b) for a, b in [*zip(RUNGS[:-1], RUNGS[1:]), ("random", "memory"), ("frozen", "memory")]]
+    rungs = [k for k in RUNGS if k != "market" or x.shape[-1] > 3]          # market and sector are already out of a return
+    steps = [step(a, b) for a, b in [*zip(rungs[:-1], rungs[1:]), ("random", "memory"), ("frozen", "memory")]]
     top = {"target": target, "loss": {k: float(v.mean()) for k, v in each.items()}, "steps": steps, "weeks": int(seen.sum()), "names": y.shape[1], "passed": all(s["passed"] for s in steps)}
     n, width = y.shape[1], lines["linear"].shape[-1]
     span = lambda w: (int(w[0]) * n, (int(w[-1]) + 1) * n)
