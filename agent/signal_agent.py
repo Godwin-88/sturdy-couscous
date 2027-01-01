@@ -30,10 +30,12 @@ except ModuleNotFoundError as exc:          # the API loads this file as a packa
     from agent.alpaca_data import provider
 try:
     from trading import market, prices
+    from trading.quant import portfolio
 except ModuleNotFoundError as exc:          # the API loads this file as a package
     if exc.name != "trading":
         raise
     from agent.trading import market, prices
+    from agent.trading.quant import portfolio
 
 ENTRY_THRESHOLD = float(os.getenv("FUSION_THRESHOLD", os.getenv("SELL_THRESHOLD", "0.2")))
 
@@ -54,7 +56,7 @@ BANKS = ("JPM", "BAC", "GS", "MS", "C")
 NEEDS: dict[str, tuple[int, dict[str, int]]] = {
     "momentum": (253, {}),
     "vol_zscore": (132, {}),
-    "value_mr": (220, {}),
+    "value_mr": (251, {}),
     "crisis_hedge": (64, {"GLD": 64, "SPY": 64}),
     "contagion": (253, {b: 22 for b in BANKS}),
     "bn_macro": (1, {"^VIX": 1}),
@@ -278,8 +280,8 @@ class SignalAgent:
         }
 
     def _value_mr_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:
-        """Value/mean-reversion: distance from 200d MA, gated by VR(21)<1 so we
-        only fade when the tape actually mean-reverts (REF variance-ratio rule)."""
+        """Distance from the average of 200 days, turned round; only where the price turns back more than random walks with the
+        same calm and wild days do (engine `reversion`, plan HMR4)."""
         asset = self._own(prices, ticker)
         closes = asset.dropna()
         if len(closes) < 220:
@@ -288,19 +290,16 @@ class SignalAgent:
         if np.isnan(ma200) or ma200 <= 0:
             raise NoSignal(f"{ticker}: no average of 200 days")
         dist = closes.iloc[-1] / ma200 - 1.0
-        logc = np.log(closes.replace(0.0, np.nan).dropna())
-        r1 = logc.diff().iloc[-105:]
-        rk = logc.diff(21).iloc[-105:]
-        var1 = float(r1.var())
-        vr = float(rk.var() / (21 * var1)) if var1 > 1e-12 else 1.0
-        if vr >= 0.9:
-            return {"ticker": ticker, "score": 0.0,
-                    "reasoning": f"VR={vr:.2f}>=0.9 (not mean-reverting) — skip MR"}
+        r = portfolio.reversion(np.diff(np.log(closes.to_numpy(dtype=float))).tolist())
+        if r["verdict"] == "cannot tell":
+            raise NoSignal(f"{ticker}: {len(closes)} days of prices; 251 are needed to tell turning back from luck")
+        if r["verdict"] != "turns back":
+            return {"ticker": ticker, "score": 0.0, "reasoning": f"{ticker} shows no turning back: {r['p_back']:.0%} of random walks look like it"}
         score = float(np.clip(-dist / 0.10, -1, 1))
         return {
             "ticker": ticker,
             "score": score,
-            "reasoning": f"Value MR on {ticker}: dist-from-200MA={dist:.1%}, VR={vr:.2f}",
+            "reasoning": f"Value MR on {ticker}: {dist:.1%} from its average of 200 days; {r['p_back']:.0%} of random walks turn back as much",
         }
 
     def _crisis_hedge_signal(self, prices: pd.DataFrame, ticker: str, threshold: float) -> dict:

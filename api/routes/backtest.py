@@ -92,10 +92,10 @@ def options():
     start = judge.begins()
     method = agent_module("signal_agent").method
     rows = get_db().execute_and_fetch("MATCH (s:Strategy) WHERE s.status = 'active' OPTIONAL MATCH (s)-[:ACTIVATED_BY]->(r:Regime) "
-                                      "RETURN s.name AS name, s.description AS says, s.target_ticker AS target, s.signal_method AS signal_method, collect(DISTINCT r.name) AS regimes ORDER BY name")
+                                      "RETURN s.name AS name, s.description AS says, s.target_ticker AS target, s.signal_method AS signal_method, coalesce(s.idea_only, false) AS idea, collect(DISTINCT r.name) AS regimes ORDER BY name")
     strategies = []
     for r in rows:
-        strategies.append({"name": r["name"], "says": r["says"], "target": r["target"], "regimes": [x for x in r["regimes"] if x], "speaks": method(r) is not None})
+        strategies.append({"name": r["name"], "says": r["says"], "target": r["target"], "regimes": [x for x in r["regimes"] if x], "speaks": method(r) is not None and not r.get("idea")})
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT u.name, array_agg(m.symbol ORDER BY m.symbol) FROM universes u JOIN universe_members m ON m.universe_id = u.id AND m.to_date IS NULL GROUP BY u.name ORDER BY u.name")
         lists = [{"name": n, "names": x} for n, x in cur.fetchall()]

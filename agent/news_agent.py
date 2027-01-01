@@ -110,6 +110,7 @@ class NewsAgent:
             news.forget_feeds(conn, feeds)
         with connect() as conn:
             rows = news.current(news.recent(conn, now), now)
+            noticed = news.followed(conn, now)
         self._write_to_kg(stored)
         scored = news.scores(rows)
         by_concept: Dict[str, List[float]] = {}
@@ -119,6 +120,7 @@ class NewsAgent:
         logger.info(f"news: {len(stored)} new, {len(rows)} in a day, {len(scored)} names scored, reader failed on {failed}")
         return {
             "ticker_sentiment": {k.replace("/", "-"): v["score"] for k, v in scored.items()},
+            "attention": {k.replace("/", "-"): v for k, v in noticed.items() if v["p"] is not None},
             "concept_sentiment": {k: round(sum(v) / len(v), 3) for k, v in sorted(by_concept.items())},
             "articles": len(rows), "new": len(stored), "reader_failed": failed, "feeds_down": sorted(problems), "all_down": bool(feeds) and len(problems) == len(feeds),
             "top_headlines": [r["title"] for r in rows if not r["copy_of"]][:5],

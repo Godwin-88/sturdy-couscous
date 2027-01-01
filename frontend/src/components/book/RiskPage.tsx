@@ -11,6 +11,7 @@ import { usePolling } from "@/hooks/usePolling";
 import { tradingApi, type Book, type BookRisk, type GridCell, type RiskRecord } from "@/lib/api";
 import { sectionUrl } from "@/lib/nav";
 import BookPage, { label, pct } from "./BookPage";
+import { CauseView } from "./CauseView";
 import { PlanView } from "./PlanView";
 import { RiskHead } from "./RiskHead";
 import { tail } from "@/components/results/PerformancePage";
@@ -27,6 +28,7 @@ const tone = (profit: number) => (profit > 0.5 ? "text-emerald-400" : profit < -
 /** Protect, Risk: how much can I lose? Now, after a large move, on options, and whether the figure was right before. */
 export default function RiskPage() {
   const { levels } = useDrillDown("risk");
+  if (levels[0] === "causes") return <CauseView />;
   if (levels[0] === "moves") return <Moves />;
   if (levels[0] === "options") return <Options />;
   if (levels[0] === "tails") return <Large />;
@@ -146,7 +148,7 @@ function Options() {
           <ul className="space-y-1.5">{r.vega_buckets.map((v, i) => <li key={BUCKETS[i]} className="grid grid-cols-[7.5rem_1fr_5rem] items-center gap-3"><span className="text-slate-300">{BUCKETS[i]}</span>
             <span className="relative h-3" aria-hidden="true"><span className="absolute left-1/2 top-[-2px] h-4 w-px bg-slate-500" />{Math.abs(v) > 0.005 && <span className={clsx("absolute h-3", v > 0 ? "left-1/2 rounded-r" : "right-1/2 rounded-l")} style={{ width: `${50 * Math.abs(v) / most}%`, minWidth: 2, background: v > 0 ? "var(--chart-1)" : "var(--chart-5)" }} />}</span>
             <span className="text-right tabular-nums text-slate-100">{usd(v, 2)}</span></li>)}</ul></section>
-        <section aria-labelledby="names"><h2 id="names" className="mb-1 font-medium text-slate-100">By name</h2>
+        <section aria-labelledby="names"><h2 id="names" className="mb-1 font-medium text-slate-100"><Term>By name</Term></h2>
           <table className="w-full"><thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className={first}>Name</th><th scope="col" className={th}>Extra result after a fall</th><th scope="col" className={th}><Term>After a rise</Term></th><th scope="col" className={th}>Hedge holds</th></tr></thead>
             <tbody>{Object.entries(r.stability).map(([u, s]) => { const g = r.gamma[u]?.[0] ?? [0, 0, 0, 0], opposite = g[1] * g[2] < 0;
               return <tr key={u} onClick={() => go("options", u)} className={clsx("cursor-pointer border-b border-slate-800 hover:bg-slate-900", u === id && "bg-slate-800")}><td className="px-2 py-2"><button aria-current={u === id} className="font-medium text-slate-100 hover:underline">{u}</button></td>

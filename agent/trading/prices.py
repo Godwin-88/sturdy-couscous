@@ -165,17 +165,22 @@ def _alpaca_frame(provider, resp, symbol: str) -> Optional[pd.DataFrame]:
 def _alpaca_actions(provider, stocks: List[str], start: date, now: float) -> Dict[str, List[Tuple[date, str, float]]]:
     """Without them prices would look adjusted and would not be, so an error is passed on."""
     from alpaca.data.historical.corporate_actions import CorporateActionsClient
+    from alpaca.data.enums import CorporateActionsType as Kind
     from alpaca.data.requests import CorporateActionsRequest
     client = CorporateActionsClient(api_key=provider.key_id, secret_key=provider.secret_key)
-    # Announced dividends too: options are priced with the ones still to come (pricing_context).
-    got = client.get_corporate_actions(CorporateActionsRequest(symbols=stocks, start=start,
+    # Announced dividends too: options are priced with the ones still to come (pricing_context). Only what changes a price per
+    # share: a takeover has a rate as well and would be read as a dividend. No limit: with one the rest is left out in silence.
+    asked = [Kind.FORWARD_SPLIT, Kind.REVERSE_SPLIT, Kind.CASH_DIVIDEND, Kind.STOCK_DIVIDEND]
+    got = client.get_corporate_actions(CorporateActionsRequest(symbols=stocks, types=asked, limit=None, start=start,
                                                                end=datetime.fromtimestamp(now, tz=timezone.utc).date() + timedelta(days=AHEAD)))
     out: Dict[str, List[Tuple[date, str, float]]] = {}
     for group in got.data.values():
         for a in group:
+            if not (getattr(a, "symbol", None) and getattr(a, "ex_date", None)):
+                continue
             rate, old = getattr(a, "rate", None), getattr(a, "old_rate", None)
             what = str(getattr(a, "corporate_action_type", ""))
-            if old and getattr(a, "new_rate", None) and hasattr(a, "symbol"):
+            if old and getattr(a, "new_rate", None):
                 out.setdefault(a.symbol, []).append((a.ex_date, "split", float(a.new_rate) / float(old)))
             elif rate and "stock" in what:
                 out.setdefault(a.symbol, []).append((a.ex_date, "split", 1 + float(rate)))

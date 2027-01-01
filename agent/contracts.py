@@ -58,7 +58,7 @@ _CARDS = [
          {"confidence": "probability"}, "Hidden Markov model in the engine", "Reads prices, writes the day's state once", 120, 86_400, "The state is unknown, so no new bet is made.", "always"),
     Card("NewsAgent", "News", "Reads the headlines and scores them by name.", "News feeds", {"articles": "count", "new": "count", "feeds_down": "count", "not_read": "count"},
          "A reading model without tools", "Writes the news store and its links in the graph", 120, 3_600, "No news forecast in that cycle. While news has earned weight, no new bet is made.", "proven",
-         ("news_sentiment", "news_move_3d", "news_reversal_5d")),
+         ("news_sentiment", "news_move_3d", "news_reversal_5d", "news_attention_5d")),
     Card("MacroCalendarAgent", "Calendar", "Says which reports and decisions come in the next days.", "FRED, the Fed, company calendars", {"events": "count"},
          "None", "Writes the calendar", 120, 7_200, "Sizes are cut by 15%, as if a report were due."),
     Card("KGSignalGenerator", "Graph signals", "Works out the formulas that the knowledge graph links to the market state.", "Knowledge graph, daily prices", {"signals": "count"},

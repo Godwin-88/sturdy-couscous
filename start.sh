@@ -276,11 +276,15 @@ migrate() {
 
 load_graph() {
   step "Knowledge graph"
-  local n
+  local n now was
+  now=$(cat master.cypher graph/schema/*.cypher | sha256sum | cut -c1-16)
+  was=$(dc exec -T neo4j cypher-shell -u "$NEO4J_USER" -p "$NEO4J_PASSWORD" --format plain \
+        "MATCH (v:GraphFiles {id: 'loaded'}) RETURN v.sum" 2>/dev/null | tail -1 | tr -dc '0-9a-f')
   n=$(dc exec -T neo4j cypher-shell -u "$NEO4J_USER" -p "$NEO4J_PASSWORD" --format plain \
         "MATCH (n) RETURN count(n)" 2>/dev/null | tail -1 | tr -dc '0-9')
-  if [[ "$RELOAD_GRAPH" == true || -z "$n" || "$n" == "0" ]]; then
-    dc run --rm graph-loader >/dev/null
+  if [[ "$RELOAD_GRAPH" == true || -z "$n" || "$n" == "0" || "$now" != "$was" ]]; then   # every statement may run again, so a changed file is simply loaded
+    dc run --rm graph-loader >/dev/null || die "the graph files could not be loaded"
+    dc exec -T neo4j cypher-shell -u "$NEO4J_USER" -p "$NEO4J_PASSWORD" "MERGE (v:GraphFiles {id: 'loaded'}) SET v.sum = '$now'" >/dev/null
     n=$(dc exec -T neo4j cypher-shell -u "$NEO4J_USER" -p "$NEO4J_PASSWORD" --format plain \
           "MATCH (n) RETURN count(n)" | tail -1 | tr -dc '0-9')
     ok "loaded ($n nodes)"

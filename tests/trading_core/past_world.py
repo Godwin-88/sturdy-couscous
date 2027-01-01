@@ -53,7 +53,8 @@ class Graph:
             # A graph that obeys its own filter: nothing with a bad live record comes back unless the filter is lifted.
             return [r for r in rows if r["regime"] in params["names"] and params["min_n"] > r["skill_n_eff"]]
         if "HAS_FORMULA" in query and "ACTIVATED_BY" in query:
-            return [{"formula_id": "dist", "name": "Distance", "expression": "(P_t - SMA_200) / SMA_200 * 10"}]
+            return [{"formula_id": "dist", "name": "Distance", "rule": "(price - mean_200) / mean_200 * 10", "full_score": 3.0, "speaks": True,
+                     "test_inputs": '{"price": 110, "mean_200": 100}', "test_value": 1.0, "test_within": 1e-9}]
         if "DISTINCT s.target_ticker" in query:
             return [{"t": s} for s in ("SPY", "XLF", "GLD")]
         return []

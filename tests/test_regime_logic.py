@@ -36,6 +36,24 @@ def test_direction_is_a_label_apart_from_the_state():
     assert direction(swing)[0] == "MeanReverting"
 
 
+def test_random_walks_are_not_called_mean_reverting():
+    """The limit of .9 for the variance ratio did so for 4 of 10 random walks. Against walks with the same wild days it is at most
+    1 in 20 (plan HMR4); above 12 of 120 by chance once in 200."""
+    g = np.random.default_rng(5)
+    said = [direction(_closes(g.normal(0, 0.008, 290) * np.where(np.arange(290) % 97 < 20, 2.5, 1.0)))[0] for _ in range(120)]
+    assert said.count("MeanReverting") <= 12
+
+
+def test_value_says_nothing_without_proof_of_turning_back():
+    a = SignalAgent.__new__(SignalAgent)
+    walk = _closes(np.random.default_rng(3).normal(0, 0.01, 400))
+    assert a._value_mr_signal(pd.DataFrame({"XLF": walk}), "XLF", 0.35)["score"] == 0.0
+    swing = _closes(np.diff(0.04 * np.sin(np.arange(401) * 1.9)))
+    assert a._value_mr_signal(pd.DataFrame({"XLF": swing}), "XLF", 0.35)["score"] != 0.0
+    with pytest.raises(NoSignal):
+        a._value_mr_signal(pd.DataFrame({"XLF": walk[:240]}), "XLF", 0.35)
+
+
 class _Graph:
     def __init__(self, rows): self.rows = rows
     def execute_and_fetch(self, query, p): return [r for r in self.rows if r["regime"] in p["names"]]

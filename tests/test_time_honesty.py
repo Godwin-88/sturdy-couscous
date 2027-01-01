@@ -134,11 +134,10 @@ def test_the_graphs_formulas_read_finished_days_only(at):
     day, whole, got = date(2018, 7, 5), market(), []
     for past in (whole, whole.cut(sessions.add(day, -1)), whole.change(sessions.add(day, -1), 3.0)):
         at(day, past)
-        from agent.alpaca_data import provider
-        frame = provider.get_ohlcv("SPY", days=504)
-        got.append(formulas._compute_features(*(frame[k].to_numpy() for k in ("Close", "High", "Low"))))
-    assert got[0] == got[1] == got[2] and got[0]["P_t"] == whole.traded("SPY", sessions.add(day, -1))["Close"]
-    assert got[0]["P_t"] != whole.traded("SPY", day)["Close"]           # the bar that is still running is never a close
+        g = formulas.KGSignalGenerator.__new__(formulas.KGSignalGenerator)
+        got.append(g._fetch_prices(["SPY"])["SPY"]["Close"].tolist())
+    assert got[0] == got[1] == got[2] and got[0][-1] == whole.traded("SPY", sessions.add(day, -1))["Close"]
+    assert got[0][-1] != whole.traded("SPY", day)["Close"]              # the bar that is still running is never a close
 
 
 def test_a_number_that_is_none_stops_the_signal(at):

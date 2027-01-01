@@ -1888,22 +1888,11 @@ class PCARequest(BaseModel):
     n_components: int = Field(5, ge=1, le=20, description="Number of components to compute")
 
 
-def _real_components(std: pd.DataFrame, variances: list, samples: int = 40) -> int:
-    """How many components are more than chance (plan FPR4; Horn 1965): variance k must exceed the 95th percentile of variance k
-    in `samples` copies in which each series is shuffled by itself. At most 10."""
-    from quant_engine import portfolio
-
-    rng, x = np.random.default_rng(0), std.to_numpy()
-    chance = np.array([portfolio.components([rng.permutation(x[:, j]).tolist() for j in range(x.shape[1])])["variances"] for _ in range(samples)])
-    over = np.array(variances) > np.percentile(chance, 95, axis=0)
-    return min(10, int(len(over) if over.all() else over.argmin()))
-
-
 @router.post("/pca")
 def post_pca(req: PCARequest):
     """Principal components of daily returns, joined by date and scaled to the same volatility (plan PCR2: the engine's one routine)."""
-    from agent.trading import prices
-    from quant_engine import portfolio
+    from agent.trading import causes, prices
+    from agent.trading.quant import portfolio
 
     ticker_names = list(dict.fromkeys(t.strip().upper() for t in req.tickers if t.strip()))
     if len(ticker_names) < 2:
@@ -1915,7 +1904,7 @@ def post_pca(req: PCARequest):
             raise ValueError(f"only {len(rets)} days that all names have; 60 are needed")
         std = (rets - rets.mean()) / rets.std(ddof=1)
         got = portfolio.components([std[t].tolist() for t in ticker_names])
-        significant = _real_components(std, got["variances"])
+        significant = min(10, causes.more_than_chance(std.to_numpy(), got["variances"]))
     except (ValueError, LookupError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     min_rlen = len(rets)

@@ -122,6 +122,7 @@ def view(now: Optional[float] = None, quotes: Optional[Mapping[str, "gateway.Quo
         "largest_name": limits.max_concentration_pct, "gross": gross, "net": net, "var": var, "var_method": method, "charge": charge, "risk": risk, "confidence": limits.var_confidence,
         # The gate's measure of one name: what everything on it moves like, against `largest_name`.
         "names": {u: abs(d) / worth for u, d in delta.items()} if worth else {},
+        "moves": delta,                    # dollars that each name's position moves like
         "extremes": gateway.extremes(priced, quotes) if priced else {}, "unknown": unknown,
         "stopped": snap.kill_switch_reason or "switched off" if snap.kill_switch else None,
     }

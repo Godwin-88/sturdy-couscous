@@ -237,9 +237,10 @@ def test_graph_signals_use_todays_prices_and_no_formulas_of_other_states(monkeyp
 
     def bars(ticker, days):
         asked.append(ticker)
-        return pd.DataFrame({k: np.full(40, 100.0 + len(asked)) for k in ("Close", "High", "Low")})
+        return pd.DataFrame({k: np.full(40, 100.0 + len(asked)) for k in ("Close", "High", "Low", "Volume")})
     monkeypatch.setattr(kg.provider, "get_ohlcv", bars)
-    assert g._fetch_prices(["SPY"])["SPY"][0][0] == 101.0 and g._fetch_prices(["SPY"])["SPY"][0][0] == 102.0
+    assert g._fetch_prices(["SPY"])["SPY"]["Close"].iloc[0] == 101.0 and g._fetch_prices(["SPY"])["SPY"]["Close"].iloc[0] == 102.0
+    g._counted, g.said = True, {}
 
     class Down:
         def execute_and_fetch(self, q, p=None):
@@ -247,6 +248,38 @@ def test_graph_signals_use_todays_prices_and_no_formulas_of_other_states(monkeyp
     g.db = Down()
     with pytest.raises(OSError):
         run(g.run("Trending", ["SPY"]))
+
+
+def test_formulas_are_worked_out_by_the_engine_and_silence_has_a_reason(monkeypatch):
+    import kg_signal_generator as kg
+    import numpy as np
+    import pandas as pd
+
+    good = {"formula_id": "trend", "name": "Trend", "rule": "price / lag(price, 20) - 1", "full_score": 0.1, "test_inputs": '{"price": [%s]}' % ",".join(["100"] * 20 + ["96.8"]), "test_value": -0.032, "test_within": 1e-9}
+
+    class Db:
+        def execute_and_fetch(self, q, p=None):
+            return [{**good, "id": "trend"}] if p is None else [good, {**good, "formula_id": "lies", "test_value": 1.0}, {**good, "formula_id": "long", "rule": "price / mean_200 - 1", "test_inputs": '{"price": 2, "mean_200": 1}', "test_value": 1.0}]
+    g = kg.KGSignalGenerator.__new__(kg.KGSignalGenerator)
+    g.db, g.said, g._counted = Db(), {}, False
+    bars = pd.DataFrame({k: np.linspace(100, 104, 60) for k in ("Close", "High", "Low", "Volume")})
+    monkeypatch.setattr(kg.provider, "get_ohlcv", lambda t, days: bars)
+    out = run(g.run("Trending", ["SPY"]))
+    move = float(bars["Close"].iloc[-1] / bars["Close"].iloc[-21] - 1)
+    assert [(s["strategy"], s["ticker"], round(s["score"], 12)) for s in out] == [("kg_trend", "SPY", round(move / 0.1, 12))]
+    assert g.said["trend"] is None and "worked example" in g.said["lies"] and "mean_200 needs 200" in g.said["long"]
+
+
+def test_five_silent_sessions_of_a_formula_open_one_case(db):
+    from datetime import date
+    from agent.trading import cases, formulas
+    days = [date(2026, 9, d) for d in (14, 15, 16, 17, 18, 21)]
+    for d in days[:4]:
+        formulas.note(db, d, {"f_x": "no prices", "f_y": None}, 1e9)
+    assert cases.open_case(db, "silent formula", "f_x") is None
+    formulas.note(db, days[4], {"f_x": "no prices", "f_y": "no prices"}, 1e9)
+    formulas.note(db, days[4], {"f_x": "no prices"}, 1e9)
+    assert "said nothing for 5 sessions: no prices" in cases.open_case(db, "silent formula", "f_x")["what"] and cases.open_case(db, "silent formula", "f_y") is None
 
 
 def test_signals_without_prices_are_a_failure(monkeypatch):

@@ -1,216 +1,92 @@
-"""
-KG Signal Generator — evaluates Formula node expressions from the Knowledge Graph
-using live price/indicator data, then emits scored trading signals.
+"""The formulas that the knowledge graph links to the present market state, worked out on today's prices.
 
-The KG stores Formula nodes like:
-  {id: "momentum_12_1", name: "12-1 Momentum", expression: "(P_t - P_t-252) / P_t-252",
-   output: "momentum_score"}
-
-This agent:
-1. Queries all active Formula nodes (via ACTIVATED_BY edges from live regime)
-2. Fetches the required price history for each formula's ticker set
-3. Evaluates expressions symbolically / numerically
-4. Returns raw scored signals that get merged into the SignalAgent output
+Regime <-ACTIVATED_BY- Strategy -HAS_FORMULA-> Formula. The engine reads and calculates (trading/formulas.py, plan GDR1); no
+text of the graph is ever executed. Only a formula that says so (`speaks`) has a direction. Each is its own source, scored
+like the others, without weight until its record shows skill.
 """
 
+import asyncio
 import os
-import re
-from datetime import datetime, timedelta
 from typing import Any
 
-import numpy as np
 import pandas as pd
 from alpaca_data import provider
-from common import clock
 from common.graph import get_db
 from loguru import logger
-
-# ── Symbolic expression evaluator ────────────────────────────────────────────
-# Supported tokens in Formula.expression strings:
-#   P_t           → current close price
-#   P_t-N         → close N trading days ago
-#   VOL_N         → N-day realised volatility (annualised)
-#   SMA_N         → N-day simple moving average
-#   EMA_N         → N-day exponential moving average
-#   RSI_N         → N-day RSI
-#   ATR_N         → N-day average true range
-#   (arithmetic)  → standard +, -, *, /
+from trading import formulas
 
 ENTRY_THRESHOLD = float(os.getenv("FUSION_THRESHOLD", os.getenv("SELL_THRESHOLD", "0.2")))
-
-# Lookback needed per formula type
-LOOKBACK_DAYS = 504   # ~2 years of daily bars
-
-
-def _safe_divide(a: float, b: float) -> float:
-    return a / b if abs(b) > 1e-10 else 0.0
-
-
-def _compute_features(closes: np.ndarray, highs: np.ndarray, lows: np.ndarray) -> dict[str, float]:
-    """Compute all possible formula primitives from price arrays."""
-    n   = len(closes)
-    out: dict[str, float] = {}
-
-    out["P_t"] = float(closes[-1])
-
-    # P_t-N
-    for lag in [1, 5, 10, 21, 63, 126, 252]:
-        if n > lag:
-            out[f"P_t-{lag}"] = float(closes[-(lag + 1)])
-
-    # Volatility
-    if n >= 21:
-        rets = np.diff(np.log(closes[-22:]))
-        out["VOL_21"] = float(np.std(rets) * np.sqrt(252))
-    if n >= 63:
-        rets = np.diff(np.log(closes[-64:]))
-        out["VOL_63"] = float(np.std(rets) * np.sqrt(252))
-
-    # SMA
-    for period in [10, 20, 50, 100, 200]:
-        if n >= period:
-            out[f"SMA_{period}"] = float(np.mean(closes[-period:]))
-
-    # EMA (pandas-style)
-    for period in [12, 26, 50]:
-        if n >= period:
-            alpha = 2.0 / (period + 1)
-            ema   = closes[0]
-            for p in closes:
-                ema = alpha * p + (1 - alpha) * ema
-            out[f"EMA_{period}"] = float(ema)
-
-    # RSI
-    for period in [14, 21]:
-        if n > period + 1:
-            deltas = np.diff(closes[-(period + 2):])
-            gain   = np.mean(np.maximum(deltas, 0))
-            loss   = np.mean(np.maximum(-deltas, 0))
-            rs     = gain / loss if loss > 1e-10 else 100.0
-            out[f"RSI_{period}"] = float(100 - 100 / (1 + rs))
-
-    # ATR
-    if n >= 15 and len(highs) >= 15 and len(lows) >= 15:
-        h, l, c = highs[-15:], lows[-15:], closes[-15:]
-        prev_c  = c[:-1]  # previous close of the 14 inter-bar moves (AVOIDS shape mismatch)
-        tr      = np.maximum(h[1:] - l[1:],
-                  np.maximum(np.abs(h[1:] - prev_c),
-                             np.abs(l[1:] - prev_c)))
-        out["ATR_14"] = float(np.mean(tr))
-
-    return out
-
-
-def _evaluate_expression(expr: str, features: dict[str, float]) -> float | None:
-    """
-    Evaluate a simple arithmetic expression using the feature dict.
-    Returns None if the expression cannot be evaluated.
-    """
-    # Sort by length descending so longer token names are substituted first
-    tokens = sorted(features.keys(), key=len, reverse=True)
-    safe_expr = expr
-    for token in tokens:
-        safe_expr = safe_expr.replace(token, str(features[token]))
-
-    # Only allow safe characters
-    if not re.match(r"^[\d\s\.\+\-\*/\(\)]+$", safe_expr):
-        return None
-
-    try:
-        result = eval(safe_expr, {"__builtins__": {}})  # noqa: S307
-        return float(result) if np.isfinite(float(result)) else None
-    except Exception:
-        return None
-
-
-def _normalise_score(raw: float | None, low: float = -3.0, high: float = 3.0) -> float:
-    """Clip and normalise raw formula output to [-1, 1]."""
-    if raw is None:
-        return 0.0
-    return float(np.clip(raw / max(abs(high), abs(low), 1.0), -1.0, 1.0))
+LOOKBACK_DAYS = 504   # calendar days of bars: 300 sessions and more, 252 for a year's move and the average before it
 
 
 class KGSignalGenerator:
     def __init__(self):
         self.db = get_db()
+        self.said: dict[str, str | None] = {}       # each active formula: None when it spoke, else why not
+        self._counted = False
 
     async def run(self, regime: str, tickers: list[str]) -> list[dict[str, Any]]:
-        """
-        Evaluate all active Formula nodes for the current regime.
-        Returns a list of signal dicts compatible with SignalAgent output.
-        """
-        formulas = self._fetch_active_formulas(regime)
-        if not formulas:
-            logger.debug(f"KGSignalGenerator: no active formulas for regime={regime}")
+        """Signals of the formulas of this market state, in the form of the SignalAgent's."""
+        self.said = {}
+        self._census()
+        active = self._fetch_active_formulas(regime)
+        if not active or not tickers:
             return []
-
-        signals: list[dict] = []
-        price_data = self._fetch_prices(tickers)
-        if tickers and not price_data:
+        bars = await asyncio.to_thread(self._fetch_prices, tickers)
+        if not bars:
             raise RuntimeError("no prices")
-
-        features_of = {t: _compute_features(*price_data[t]) for t in tickers if t in price_data}
-        for formula in formulas:
-            for ticker, features in features_of.items():
+        signals: list[dict] = []
+        for f in active:
+            fid, why = f["formula_id"], formulas.fault(f)
+            spoke = 0
+            for ticker in tickers if why is None else ():
+                if ticker not in bars:
+                    continue
                 try:
-                    raw_score = _evaluate_expression(formula["expression"], features)
-                    norm      = _normalise_score(raw_score)
-                except Exception as e:
-                    logger.debug(
-                        f"KG formula eval skipped: {formula.get('formula_id')} "
-                        f"on {ticker}: {e}"
-                    )
+                    score = formulas.score(f, bars[ticker])
+                except formulas.NotComputable as exc:
+                    why = f"{ticker}: {exc}"
                     continue
-
-                if abs(norm) < 0.15:    # dead-band: ignore weak signals
+                spoke += 1
+                if score == 0.0:
                     continue
-
-                signals.append({
-                    "strategy":     f"kg_{formula['formula_id']}",
-                    "ticker":       ticker,
-                    "direction":    "buy" if norm >= ENTRY_THRESHOLD else "sell" if norm <= -ENTRY_THRESHOLD else "hold",
-                    "score":        norm,
-                    "regime":       regime,
-                    "source":       "KGFormula",
-                    "formula_name": formula.get("name", formula["formula_id"]),
-                })
-
-        logger.info(f"KGSignalGenerator: {len(formulas)} formulas × "
-                    f"{len(tickers)} tickers → {len(signals)} signals")
+                signals.append({"strategy": f"kg_{fid}", "ticker": ticker, "direction": "buy" if score >= ENTRY_THRESHOLD else "sell" if score <= -ENTRY_THRESHOLD else "hold",
+                                "score": score, "regime": regime, "source": "KGFormula", "formula_name": f.get("name") or fid})
+            self.said[fid] = None if spoke else why or "none of its instruments has prices"
+        silent = {k: v for k, v in self.said.items() if v}
+        logger.info(f"KGSignalGenerator: {len(active)} formulas on {len(bars)} instruments gave {len(signals)} signals" + (f"; silent: {silent}" if silent else ""))
         return signals
 
+    def _census(self) -> None:
+        """Once at the start: how many formulas of the graph can be worked out. The graph may be away; the next cycle asks again."""
+        if self._counted:
+            return
+        got = formulas.census(dict(r) for r in self.db.execute_and_fetch("""
+            MATCH (f:Formula) RETURN f.id AS id, f.rule AS rule, f.engine_function AS engine_function, f.test_inputs AS test_inputs,
+                   f.test_value AS test_value, f.test_within AS test_within"""))
+        wrong = {k: v for k, v in got["not"].items() if "reading only" not in v}
+        logger.info(f"KGSignalGenerator: the engine works out {len(got['computable'])} of the graph's {got['formulas']} formulas" + (f"; faulty: {wrong}" if wrong else ""))
+        self._counted = True
+
     def _fetch_active_formulas(self, regime: str) -> list[dict]:
-        """Formula nodes of the current regime. A graph that cannot be read raises: the formulas of other regimes are no stand-in."""
+        """Speaking formulas of this market state. A graph that cannot be read raises: the formulas of other states are no stand-in."""
         rows = self.db.execute_and_fetch("""
-            MATCH (r:Regime {name: $regime})<-[:ACTIVATED_BY]-(s:Strategy)
-                  -[:HAS_FORMULA]->(f:Formula)
-            RETURN f.id AS formula_id, f.name AS name, f.expression AS expression
-            LIMIT 50
-            """, {"regime": regime})
-        return [dict(r) for r in rows if r.get("expression")]
+            MATCH (r:Regime {name: $regime})<-[:ACTIVATED_BY]-(s:Strategy)-[:HAS_FORMULA]->(f:Formula)
+            WHERE s.status = 'active' AND coalesce(s.idea_only, false) = false AND f.speaks = true
+            RETURN DISTINCT f.id AS formula_id, f.name AS name, f.rule AS rule, f.engine_function AS engine_function, f.test_inputs AS test_inputs,
+                   f.test_value AS test_value, f.test_within AS test_within, f.full_score AS full_score ORDER BY formula_id""", {"regime": regime})
+        return [dict(r) for r in rows]
 
-    def _fetch_prices(
-        self, tickers: list[str]
-    ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
-        """Fetch OHLC bars for all tickers. Returns {ticker: (closes, highs, lows)}."""
-        end   = clock.utc().replace(tzinfo=None)
-        start = end - timedelta(days=LOOKBACK_DAYS)
-        out:  dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-
+    def _fetch_prices(self, tickers: list[str]) -> dict[str, pd.DataFrame]:
+        out: dict[str, pd.DataFrame] = {}
         for ticker in tickers:
             try:
                 df = provider.get_ohlcv(ticker, days=LOOKBACK_DAYS)
-                if df.empty or len(df) < 30:
-                    continue
-                # Guard: if the provider fell back to yfinance and returned
-                # MultiIndex columns, unwrap to the top level.
                 if isinstance(df.columns, pd.MultiIndex):
                     df.columns = df.columns.get_level_values(0)
-                closes = df["Close"].values.astype(float)
-                highs  = df["High"].values.astype(float)
-                lows   = df["Low"].values.astype(float)
-                out[ticker] = (closes, highs, lows)
+                df = df.dropna(subset=["Close"])
+                if not df.empty:
+                    out[ticker] = df
             except Exception as e:
                 logger.warning(f"Price fetch failed for {ticker}: {e}")
-
         return out

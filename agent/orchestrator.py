@@ -44,7 +44,7 @@ from kg_signal_generator import KGSignalGenerator
 from common import events
 from common.db import connect
 from hedge_agent import HedgeAgent
-from trading import breadth, edges, register, scores, screener, vol
+from trading import breadth, edges, formulas, register, scores, screener, vol
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
@@ -214,6 +214,7 @@ class Orchestrator:
             # Each signal is one source's forecast; nothing is sized from it directly.
             names = register.agent_names()      # the owner's universe "Agent" in the asset register
             kg_signals = await ask("KGSignalGenerator", self.kg_signals, lambda: self.kg_signals.run(regime=regime, tickers=names), found("signals")) or []
+            await asyncio.to_thread(self._note_formulas)
             timestamp = datetime.utcnow().isoformat()
             active = regime_result["active_strategies"]
             signals = await ask("SignalAgent", self.signal_agent, lambda: self.signal_agent.run(regime=regime, active_strategies=active), lambda got: {
@@ -391,6 +392,17 @@ class Orchestrator:
 
         return audit
 
+    def _note_formulas(self) -> None:
+        """Which of the graph's active formulas spoke: five silent sessions in a row are a case (plan GDR1)."""
+        if not getattr(self.kg_signals, "said", None):
+            return
+        try:
+            now = clock.now()
+            with connect() as conn:
+                formulas.note(conn, market.last_session(now), self.kg_signals.said, now)
+        except Exception as e:
+            logger.warning(f"formulas not noted: {type(e).__name__}: {e}")
+
     def _inject_schema_v1(self, signals, cycle_id, timestamp):
         from agency import step
         return step.contract(signals, cycle_id, timestamp)
@@ -512,7 +524,7 @@ class Orchestrator:
         """Resolve due forecasts, weigh sources by skill, build the ensemble, record it (agency/step.py)."""
         from agency import feedback, step
         return step.run(signals, {**regime_result, "regime": regime}, cycle_id, mode=TRADING_MODE, provider=provider,
-                        news=(self._last_news or {}).get("ticker_sentiment"), also=also,
+                        news=(self._last_news or {}).get("ticker_sentiment"), attention=(self._last_news or {}).get("attention"), also=also,
                         write_skills=lambda r, skills, at: feedback.write_skills(get_db(write=True), r, skills, at))
 
     # ── Background cycles ──────────────────────────────────────────────────────

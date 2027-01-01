@@ -32,13 +32,14 @@ def get_news(name: Optional[str] = Query(None, max_length=12), hours: int = Quer
         rows = news.recent(conn, now, timedelta(hours=hours), prices.canonical(name) if name else None)
         day = rows if hours == 24 and not name else news.recent(conn, now)
         feeds = news.feeds(conn, now)
+        noticed = news.followed(conn, now, [prices.canonical(name)] if name else None) if hours == 24 or name else {}
     copies: Dict[str, List[str]] = {}
     for r in rows:
         if r["copy_of"]:
             copies.setdefault(r["copy_of"], []).append(r["feed"])
     items = [{k: r[k] for k in ("id", "title", "link", "feed", "tickers", "concepts", "event", "tone", "tone_words", "reader", "model", "novelty", "published_at", "first_seen_at")}
              | {"also": copies.get(r["id"], [])} for r in rows if not r["copy_of"]]
-    return {"items": items, "scores": news.scores(news.current(day, now)), "min_stories": news.MIN_STORIES, "feeds": feeds, "failed": sum(r["reader"] == "failed" for r in rows)}
+    return {"items": items, "scores": news.scores(news.current(day, now)), "attention": noticed, "min_stories": news.MIN_STORIES, "feeds": feeds, "failed": sum(r["reader"] == "failed" for r in rows)}
 
 
 @router.get("/macro")

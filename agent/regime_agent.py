@@ -3,7 +3,7 @@ Regime Agent
 
 How wild the market is: probabilities of calm, nervous and crisis from the hidden Markov model of
 `trading/regimes.py` (plan MAR1). Where it goes is a separate question with its own plain label (trend, recovery,
-mean reversion) until HMR4 answers it.
+mean reversion).
 
 A strategy takes part with the probability of the states in which the knowledge graph has it active, not on or off.
 When the state is not known the regime is "Unknown" and no strategy is active: unknown is not neutral.
@@ -22,26 +22,28 @@ from loguru import logger
 
 try:
     from trading import market, prices, regimes
+    from trading.quant import portfolio
 except ModuleNotFoundError as exc:          # the API loads this file as a package
     if exc.name != "trading":
         raise
     from agent.trading import market, prices, regimes
+    from agent.trading.quant import portfolio
 
 UNKNOWN = "Unknown"
 LEAST = 0.05                # a strategy with less weight than this is left out
 
 
 def direction(closes) -> tuple[str, dict]:
-    """Trending, Recovery, MeanReverting or Neutral from the market's own closes, with the figures behind it."""
+    """Trending, Recovery, MeanReverting or Neutral from the market's own closes, with the figures behind it. Turning back is
+    judged against random walks with the same calm and wild days (engine `reversion`, plan HMR4): a fixed limit of .9 for the
+    variance ratio called many pure random walks mean-reverting. Under 250 moves it cannot be told."""
     s = closes.dropna()
     if len(s) < 200:
         return "Neutral", {}
-    log = np.log(s.to_numpy(dtype=float))
     month, away = float(s.iloc[-1] / s.iloc[-22] - 1), float(s.iloc[-1] / s.iloc[-200:].mean() - 1)
-    d1, d21 = np.diff(log)[-105:], (log[21:] - log[:-21])[-105:]
-    ratio = float(d21.var(ddof=1) / (21 * d1.var(ddof=1))) if d1.var() > 0 else 1.0
-    f = {"month": month, "above_200_days": away, "variance_ratio": ratio}
-    if ratio < 0.9 and abs(away) < 0.08:
+    r = portfolio.reversion(np.diff(np.log(s.to_numpy(dtype=float))).tolist())
+    f = {"month": month, "above_200_days": away, "variance_ratio": r["ratio"], "turns_back": r["verdict"], "likelihood_ratio": r["likelihood_ratio"]}
+    if r["verdict"] == "turns back" and abs(away) < 0.08:
         return "MeanReverting", f
     if month > 0.03:
         return "Trending", f
@@ -83,7 +85,7 @@ class RegimeAgent:
         # (agent/agency/feedback.py) shows, with enough evidence, that it loses money there.
         query = """
         MATCH (r:Regime)<-[e:ACTIVATED_BY]-(s:Strategy)
-        WHERE r.name IN $names AND s.status = 'active'
+        WHERE r.name IN $names AND s.status = 'active' AND coalesce(s.idea_only, false) = false
           AND NOT (coalesce(e.skill_n_eff, 0) >= $min_n AND coalesce(e.skill_ic, 0) < 0)
         RETURN s.name AS name, r.name AS regime,
                e.skill_ic AS skill_ic,

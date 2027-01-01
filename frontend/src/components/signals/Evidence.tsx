@@ -41,7 +41,7 @@ export function SourceCard({ s, needs }: { s: SourceEvidence; needs: number }) {
 export function Relative({ source, report }: { source: string; report: EvidenceReport }) {
   const s = report.sources?.find(x => x.source === source), { data, error } = usePolling(() => tradingApi.evidenceDays(source), 300_000, [source]);
   const days = data?.days ?? [], sum = (k: "gross" | "net") => { let t = 0; return days.map(d => (t += d[k] / (s?.horizon ?? 5)) * 100); };
-  const study = report.study?.result.signals[source];
+  const study = report.study?.result.signals[source], near = report.study?.result.neighbours?.[source];
   return (
     <div className="space-y-5">
       <p className="text-sm text-slate-300">{RELATIVE[source].says} It is scored on {report.breadth?.names || 200} stocks and trades nothing until it is proven.</p>
@@ -52,7 +52,8 @@ export function Relative({ source, report }: { source: string; report: EvidenceR
       <div className="grid gap-5 xl:grid-cols-2">
         <Block title="Its newest forecasts">{!data?.scores.length ? <p className="text-slate-300">None yet. They are made after each close.</p> : <div className="grid gap-6 sm:grid-cols-2">{([["Better than its market", data.scores.slice(0, 8)], ["Worse than its market", data.scores.slice(-8).reverse()]] as const).map(([h, rows]) =>
           <div key={h}><p className="text-xs text-slate-400">{h}</p><ul>{rows.filter(r => (h[0] === "B" ? r.score > 0 : r.score < 0)).map(r => <li key={r.symbol} className="flex justify-between border-b border-slate-800 py-1.5"><Link className="text-slate-100 hover:underline" to={sectionUrl("assets", "list", r.symbol)}>{r.symbol}</Link><span className="tabular-nums text-slate-300">{ic(r.score, 2)}</span></li>)}</ul></div>)}</div>}</Block>
-        <Block title="Over past years">{!study ? <p className="text-slate-300">It was not measured on past years yet.</p> : <><dl>{([["Skill", `${ic(study.whole.ic)}, t ${ic(study.whole.t, 1)}`], ["Skill after costs", `${ic(study.after_costs.ic)}, t ${ic(study.after_costs.t, 1)}`], ["First half, second half", `${ic(study.first_half.ic)}, ${ic(study.second_half.ic)}`]] as const).map(([k, v]) =>
+        <Block title="Over past years">{!study ? <p className="text-slate-300">It was not measured on past years yet.</p> : <><dl>{([["Skill", `${ic(study.whole.ic)}, t ${ic(study.whole.t, 1)}`], ["Skill after costs", `${ic(study.after_costs.ic)}, t ${ic(study.after_costs.t, 1)}`], ["First half, second half", `${ic(study.first_half.ic)}, ${ic(study.second_half.ic)}`],
+          ...(near ? [["Neighbours add", near.adds ? `${ic(near.links.ic)}, more than chance` : `${ic(near.links.ic)}, not proven (random links ${ic(near.random.ic)})`]] : [])] as [string, string][]).map(([k, v]) =>
           <div key={k} className="flex justify-between gap-4 border-b border-slate-800 py-2"><dt className="text-slate-400"><Term>{k}</Term></dt><dd className="tabular-nums text-slate-100">{v}</dd></div>)}</dl>
           <p className="mt-3 text-slate-300">{report.study!.result.names} stocks, {report.study!.result.first.slice(0, 4)} to {report.study!.result.last.slice(0, 4)}. They are today's large companies, so all of them did well enough to survive. This can rule a signal out, never in.</p></>}</Block>
       </div>

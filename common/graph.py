@@ -31,10 +31,10 @@ from gqlalchemy.connection import Neo4jConnection, _convert_neo4j_value
 # Everything the graph files and the agents create. A new type is added here first.
 LABELS = frozenset("""
 AMMPool Asset Attestation Book Borrower Capability Category Collateral Concept CreditDecision
-CreditExecution Domain EarningsEvent Epic EventContract EventWindow Evidence Exposure Feature Formula
+CreditExecution Domain EarningsEvent Epic EventContract EventWindow Evidence Exposure Feature Formula GraphFiles
 LendingPool Liability MacroEvent MarketCategory MarketRegime NewsEntity NewsEvent OracleFeed Override
 Parameter PerpetualMarket Position QuizQuestion Regime RiskModel RiskObservation Section Signal Strategy
-SubDomain Ticker Transaction VaultStrategy Wallet
+SubDomain Tenet Ticker Transaction VaultStrategy Wallet
 """.split())
 REL_TYPES = frozenset("""
 ACTIVATED_BY ACTIVATES ACTIVATES_IN AFFECTS AUTHENTICATED_BY BASED_ON BELONGS_TO BELONGS_TO_SECTOR

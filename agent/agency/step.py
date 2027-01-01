@@ -87,7 +87,7 @@ class Reference:
 
 
 def run(signals: List[dict], regime_result: Mapping[str, Any], cycle_id: str, *, mode: str, provider,
-        news: Optional[Mapping[str, float]] = None, also: Iterable[str] = (),
+        news: Optional[Mapping[str, float]] = None, also: Iterable[str] = (), attention: Optional[Mapping[str, Mapping[str, Any]]] = None,
         write_skills: Callable[[str, Dict[str, dict], str], int] = lambda *_: 0,
         evidence_of: Callable[..., Dict[str, dict]] = store.evidence) -> Tuple[List[dict], dict]:
     """(one signal per instrument, what was done). `write_skills(regime, skills, time)` keeps what was learned;
@@ -115,8 +115,10 @@ def run(signals: List[dict], regime_result: Mapping[str, Any], cycle_id: str, *,
     with connect() as conn:
         recorded = store.record_predictions(conn, cycle_id, regime, now, raw, ensemble, ref.price, cost=ref.cost)
         # Does news go on or turn around? Both are recorded; neither has weight before its outcomes show skill (TUR3).
-        if news:
-            for source, days, tk, z in _trading("news").forecasts({k: {"score": v} for k, v in news.items()}):
+        # Unusual attention is a third one (DR8).
+        if news or attention:
+            asked = _trading("news")
+            for source, days, tk, z in asked.forecasts({k: {"score": v} for k, v in news.items()}) + asked.noticed(attention or {}):
                 recorded += store.record_predictions(conn, cycle_id, regime, now, [(source, tk, z)], [], ref.price, horizon_days=days, cost=ref.cost)
     skills = {src: combiner.skill_for(evidence.get(src)) for src in sources}
     written = write_skills(regime, skills, now.isoformat())

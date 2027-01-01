@@ -53,7 +53,7 @@ def _engine():
 
 
 def _portfolio():
-    from quant_engine import portfolio
+    from .quant import portfolio
     return portfolio
 
 
@@ -291,9 +291,9 @@ def book(conn) -> Optional[Dict[str, Any]]:
 
 def refresh(now: Optional[float] = None) -> None:
     """Everything that is due, beside the cycles. A part that fails leaves the others alone, and is asked again in an hour."""
-    from . import proof
-    for part in (review, forecast, resolve, proof.refresh):
+    from . import causes, proof
+    for part in (review, forecast, resolve, proof.refresh, causes.refresh):
         try:
             part(now)
         except Exception as exc:
-            logger.warning(f"breadth, {part.__name__}: {type(exc).__name__}: {str(exc)[:200]}")
+            logger.warning(f"{part.__module__.rsplit('.', 1)[-1]}, {part.__name__}: {type(exc).__name__}: {str(exc)[:200]}")

@@ -345,3 +345,25 @@ def test_models_compare_the_same_day(source, monkeypatch):
     got = analytics._closes_by_date(["SPY", "BTC-USD"])
     want = prices.closes(["SPY", "BTC-USD"], date(2020, 1, 1), now=NOW)
     assert got["SPY"].tolist() == want["SPY"].tolist() and got["BTC-USD"].tolist() == want["BTC-USD"].tolist() and len(got["SPY"]) > 200
+
+
+def test_a_takeover_is_no_dividend_and_no_list_is_cut_short(monkeypatch):
+    """A cash takeover has a rate, no symbol and no ex-date. It broke the download of every name asked for beside it. And with a
+    limit of 1,000 entries the dividends of 40 companies over 16 years ended in silence at 1,000 of 1,739."""
+    from types import SimpleNamespace as N
+    module = pytest.importorskip("alpaca.data.historical.corporate_actions")
+    asked = []
+
+    class Client:
+        def __init__(self, **k): pass
+
+        def get_corporate_actions(self, q):
+            asked.append(q)
+            return N(data={"cash_mergers": [N(acquiree_symbol="AAA", rate=54.2, corporate_action_type="cash_mergers", effective_date=date(2026, 5, 1))],
+                           "cash_dividends": [N(symbol="AAA", ex_date=date(2026, 3, 2), rate=0.5, corporate_action_type="cash_dividends")],
+                           "forward_splits": [N(symbol="AAA", ex_date=date(2026, 4, 1), new_rate=3, old_rate=1, corporate_action_type="forward_splits")],
+                           "stock_dividends": [N(symbol="AAA", ex_date=date(2026, 4, 2), rate=0.05, corporate_action_type="stock_dividends")]})
+    monkeypatch.setattr(module, "CorporateActionsClient", Client)
+    got = prices._alpaca_actions(N(key_id="k", secret_key="s"), ["AAA"], date(2020, 1, 1), 1.79e9)
+    assert sorted(got["AAA"]) == [(date(2026, 3, 2), "dividend", 0.5), (date(2026, 4, 1), "split", 3.0), (date(2026, 4, 2), "split", 1.05)]
+    assert asked[0].limit is None and {t.value for t in asked[0].types} == {"forward_split", "reverse_split", "cash_dividend", "stock_dividend"}
