@@ -48,7 +48,8 @@ def test_a_run_is_worked_judged_and_counted(ready):
     assert sum(x["gain"] for x in r["names"]) + r["cash"]["other"] == pytest.approx(last - 100_000, abs=0.01)
     assert r["cash"]["other"] == pytest.approx(r["cash"]["interest"], abs=0.01)
     assert r["luck"] and 0 < r["luck"]["p_value"] <= 1 and r["trusted"] == {"Trend": 0.1}
-    assert {x["source"] for x in r["sources"]} >= {"Trend", "Value"} and all(0 <= x["chance"] <= 1 for x in r["sources"])
+    # The invented prices are random walks: nothing turns back there, and the value signal now says nothing (HMR4).
+    assert {x["source"] for x in r["sources"]} == {"Trend", "kg_dist"} and all(0 <= x["chance"] <= 1 for x in r["sources"])
     assert r["expected"] == pytest.approx(r["record"]["sharpe"] / 2)
     assert judge.attempts("all") == {"earlier": 1, "families": 1}
     # A source nobody has paid for with real forecasts is never promoted by this: the attempts count against it.
