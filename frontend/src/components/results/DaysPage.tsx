@@ -13,9 +13,9 @@ import { tradingApi, type DayDetail, type DayParts, type JournalGroup, type Jour
 import { sectionUrl } from "@/lib/nav";
 
 const PART: [keyof Omit<DayParts, "pnl" | "why">, string][] = [["delta", "Direction"], ["gamma", "Size of the move"], ["vega", "Volatility change"], ["theta", "Passing time"], ["income", "Dividends and interest"], ["trades", "Trades of the day"], ["costs", "Costs"], ["unexplained", "Not explained"]];
-const link = "text-brand-400 hover:underline", head = "px-2 py-1.5 text-right font-normal", cell = "px-2 py-2.5 text-right tabular-nums";
+const link = "text-brand-400 hover:underline", head = "px-2 py-1.5 text-right font-normal", cell = "whitespace-nowrap px-2 py-2.5 text-right tabular-nums";
 const tone = (v: number | null) => (v == null || Math.abs(v) < 0.005 ? "text-slate-300" : v > 0 ? "text-emerald-400" : "text-red-400");
-const money = (v: number | null, d = 0) => (v == null ? "Not available" : usd(Math.abs(v) < 0.005 ? 0 : v, Math.abs(v) < 100 ? 2 : d));
+const money = (v: number | null, d = 0) => (v == null ? "Not available" : Math.abs(v) < 0.005 ? "$0" : usd(v, Math.abs(v) < 100 ? 2 : d));
 const name = (s: string) => { const o = parseOcc(s); return o ? `${o.underlying} ${occName(o)}, ${expiryName(o.expiry)}` : s || "Cash"; };
 const Tabs = ({ at, go }: { at: string; go: (v: string | null) => void }) => <div role="tablist" aria-label="Days" className="mb-5 mt-2 flex gap-5 border-b border-slate-600">{[["days", "Days"], ["journal", "Journal"]].map(([id, label]) =>
   <button key={id} role="tab" aria-selected={at === id} onClick={() => go(id === "days" ? null : id)} className={`min-h-[40px] border-b-2 text-sm ${at === id ? "border-brand-400 text-slate-100" : "border-transparent text-slate-300 hover:text-slate-100"}`}>{label}</button>)}</div>;
@@ -89,6 +89,7 @@ function Notes({ d, done }: { d: DayDetail; done: () => void }) {
 // ── Journal ──────────────────────────────────────────────────────────────────
 function Journal({ id, go }: { id?: string; go: Go }) {
   const { data: j, error } = usePolling(tradingApi.journal, 60_000);
+  useCrumbLabel(sectionUrl("days", "journal"), "Journal");
   const one = j?.orders.find(o => o.client_order_id === id);
   useCrumbLabel(id ? sectionUrl("days", "journal", id) : null, one && `${one.side === "buy" ? "Buy" : "Sell"} ${name(one.symbol)}`);
   if (error && !j) return <Failed what="The journal could not be read" error={error} />;
@@ -117,7 +118,7 @@ function Entry({ o }: { o: JournalOrder }) {
   const v = o.volatility, rows: [string, string][] = [["Status", stateOf(o.state).label], ["Kind", o.thesis ?? "Not stated"], ["Quantity", `${o.filled || o.quantity}${o.filled ? "" : ", not traded"}`], ["Chance of winning", o.win_prob == null ? "Not stated" : share(o.win_prob)],
     ["Expected edge", o.expected_edge == null ? "Not stated" : `${pct(o.expected_edge, 2)} after costs`], ["Expected cost", o.expected_cost == null ? "Not stated" : share(o.expected_cost, 2)], ...(v?.implied != null ? [["Implied volatility", share(v.implied, 1)] as [string, string]] : []), ...(v?.forecast != null ? [["Our volatility", share(v.forecast, 1)] as [string, string]] : []), ["It ends", o.ends_when]];
   return <div className="space-y-5 text-sm">{o.reason && <p className="text-slate-200">{o.reason}</p>}
-    {o.result != null && <p className="text-base text-slate-100">{o.taken ? "It brought" : "It would have brought"} <span className={tone(o.result)}>{money(o.result)}</span>{o.expected != null && `; ${money(o.expected)} was expected`}. {o.taken ? "" : o.result < 0 ? "Leaving it was right." : "Leaving it cost that much."}</p>}
+    {o.result != null && <p className="text-base text-slate-100">{o.taken ? "It brought" : "It would have brought"} <span className={tone(o.result)}>{money(o.result)}</span>{o.expected != null && `; ${money(o.expected)} was expected`}. {o.taken ? "" : o.result < 0 ? "Leaving it saved that much this time." : "Leaving it cost that much this time."}</p>}
     <dl>{rows.map(([k, x]) => <div key={k} className="grid grid-cols-[11rem_1fr] gap-4 border-b border-slate-800 py-2"><dt className="text-slate-400">{k}</dt><dd className="text-slate-100">{x}</dd></div>)}
       {o.entry != null && <div className="grid grid-cols-[11rem_1fr] gap-4 border-b border-slate-800 py-2"><dt className="text-slate-400">From and to</dt><dd className="tabular-nums text-slate-100">{usd(o.entry, 2)} to {usd(o.exit!, 2)} on {date(o.until!)}</dd></div>}</dl>
     <Link className={link} to={sectionUrl("orders", o.client_order_id)}>Open the order</Link></div>;

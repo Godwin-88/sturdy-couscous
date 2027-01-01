@@ -1,4 +1,5 @@
-import { useDrillDown } from "@/hooks/useDrillDown";
+import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
+import { sectionUrl } from "@/lib/nav";
 
 export const VIEWS = [["now", "Now"], ["causes", "By cause"], ["moves", "Large moves"], ["options", "Options"], ["insurance", "Insurance"], ["tails", "Large days"], ["plan", "Plan"], ["record", "Track record"]] as const;
 export type RiskView = typeof VIEWS[number][0];
@@ -6,6 +7,7 @@ export type RiskView = typeof VIEWS[number][0];
 /** Title and the views of Protect, Risk. The first has no name of its own in the address. */
 export function RiskHead({ view }: { view: RiskView }) {
   const { go } = useDrillDown("risk");
+  useCrumbLabel(view === "now" ? null : sectionUrl("risk", view), VIEWS.find(v => v[0] === view)![1]);
   return (
     <header className="mb-6">
       <h1 className="text-xl font-semibold text-slate-100">Risk</h1>
