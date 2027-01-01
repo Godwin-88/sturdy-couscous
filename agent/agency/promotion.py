@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from common import clock
 
@@ -196,3 +196,31 @@ def summary(conn) -> list:
             "plan": _brief(conn, s) if s != "ensemble" else None,
         })
     return out
+
+
+# ── models ───────────────────────────────────────────────────────────────────
+MODEL = "model:"        # a source whose forecasts come from a fitted model has a name that begins so
+
+
+def admit(conn, source: str, request: Dict[str, Any]) -> Dict[str, Any]:
+    """Judge a model on ordered folds against equal weights and linear regression, and keep the card (plan QMR4). An admitted model
+    may record forecasts and starts without weight, like any source. A request that cannot be judged raises and admits nothing."""
+    if not source.startswith(MODEL):
+        raise ValueError(f"the name of a model begins with {MODEL}")
+    card = _quant().alpha.model_card(request)
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO model_cards (source, at, request, card, admitted, engine) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (source, clock.utc(), json.dumps(request), json.dumps(card), card["admitted"], _quant().engine_version()))
+    return card
+
+
+def may_record(conn, sources: Iterable[str]) -> set:
+    """The sources that may record forecasts: every one that is no model, and the models whose last card admits them."""
+    names = set(sources)
+    models = [s for s in names if s.startswith(MODEL)]
+    if not models:
+        return names
+    with conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT ON (source) source, admitted FROM model_cards WHERE source = ANY(%s) ORDER BY source, id DESC", (models,))
+        good = {s for s, ok in cur.fetchall() if ok}
+    return {s for s in names if not s.startswith(MODEL) or s in good}

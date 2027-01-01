@@ -101,6 +101,9 @@ def run(signals: List[dict], regime_result: Mapping[str, Any], cycle_id: str, *,
         store.adopt_legacy(conn)
         resolved = store.resolve_due(conn, now, lambda tk: provider.get_close_series(tk, days=400))
         evidence = evidence_of(conn, sources, regime, now, states=states)
+        for src, part in _trading("proof").explained(conn).items():
+            if src in evidence:
+                evidence[src]["explained"] = part
         statuses = store.statuses(conn)
         sizes = _trading("loss_plan").sizes(conn, sources)
         proven = {s for s in sources if combiner.skill_for(evidence.get(s))["weight"] > 0}

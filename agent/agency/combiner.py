@@ -39,10 +39,12 @@ def skill_for(evidence: Optional[Mapping[str, Any]]) -> dict:
     market is a probability, the mean over the states weighted with it (plan MAR1). `states`: the skill in each."""
     alpha = _quant().alpha
     ev = evidence or {}
+    explained = max(0.0, float(ev.get("explained") or 0.0))
 
     def posterior(e: Optional[Mapping[str, Any]], prior_ic: float) -> dict:
         e = e or {}
-        return alpha.skill_weight(e.get("estimate", 0.0), e.get("n_eff", 0.0), prior_ic,
+        # What momentum and the like explain of its skill is theirs, not the source's (plan TUR2, trading/proof.explained).
+        return alpha.skill_weight(e.get("estimate", 0.0) - (explained if e.get("n_eff") else 0.0), e.get("n_eff", 0.0), prior_ic,
                                   config.PRIOR_N, config.MIN_SKILL_PROB)
 
     def pooled(e: Mapping[str, Any]) -> dict:

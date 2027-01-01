@@ -6,6 +6,7 @@ import { AdminKeyBox } from "@/components/AdminKeyBox";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { Block, Stat, Term } from "@/components/info/Info";
 import { Failed, Loading, Split } from "@/components/OperatePages";
+import { Breadth, RELATIVE, Relative, SourceCard, VolatilityCards, sourceName } from "@/components/signals/Evidence";
 import { LineChart } from "@/components/options/LineChart";
 import { button, field, primary } from "@/components/options/query";
 import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
@@ -29,7 +30,8 @@ export default function SignalsPage() {
   const { entity, go } = useDrillDown("controls"), open = (id?: string) => (id ? go("strategies", id) : go("strategies"));
   const { data, error, refresh } = usePolling(tradingApi.strategies, 30_000), one = data?.find(s => s.strategy === entity);
   const { data: known } = usePolling(backtestApi.options, 600_000), info = known?.strategies.find(s => s.name === entity);
-  useCrumbLabel(entity ? sectionUrl("controls", "strategies", entity) : null, entity ? name(entity) : null);
+  const { data: proof } = usePolling(tradingApi.evidence, 300_000), card = proof?.sources?.find(x => x.source === entity && x.kind === "own");
+  useCrumbLabel(entity ? sectionUrl("controls", "strategies", entity) : null, entity ? sourceName(entity) : null);
   if (error && !data) return <Failed what="The signals could not be read" error={error} />;
   if (!data) return <Loading />;
   const rows = data.filter(s => s.strategy !== "ensemble").sort((a, b) => b.skill.weight - a.skill.weight || b.skill.prob_positive - a.skill.prob_positive || a.strategy.localeCompare(b.strategy));
@@ -40,7 +42,8 @@ export default function SignalsPage() {
     {!entity && <p className="mb-4 mt-1 max-w-3xl text-sm text-slate-300">{rows.length ? `${proven || "None"} of ${rows.length} ${proven === 1 ? "has" : "have"} proved a skill. A signal gets money only after that, and its loss plan says when it loses it again.` : "No forecast was scored yet. The agent scores each one when its holding period is over, and a signal gets money only after it has proved a skill."}</p>}
     {entity ? <ul className="mt-3 text-sm">{rows.length + unscored.length === 0 && <li className="px-2 py-2.5 text-slate-300">None yet.</li>}{rows.map(s => <li key={s.strategy}><button onClick={() => open(s.strategy)} aria-current={s.strategy === entity} className={clsx("w-full border-b border-slate-800 px-2 py-2.5 text-left hover:bg-slate-900", s.strategy === entity && "bg-slate-800")}>
       <span className="block break-words font-medium text-slate-100">{name(s.strategy)}</span><span className={word(s).c}>{word(s).w}</span></button></li>)}
-      {unscored.map(k => <li key={k.name}><button onClick={() => open(k.name)} aria-current={k.name === entity} className={clsx("w-full border-b border-slate-800 px-2 py-2.5 text-left hover:bg-slate-900", k.name === entity && "bg-slate-800")}><span className="block break-words font-medium text-slate-100">{k.name}</span><span className="text-slate-400">Not scored yet</span></button></li>)}</ul>
+      {unscored.map(k => <li key={k.name}><button onClick={() => open(k.name)} aria-current={k.name === entity} className={clsx("w-full border-b border-slate-800 px-2 py-2.5 text-left hover:bg-slate-900", k.name === entity && "bg-slate-800")}><span className="block break-words font-medium text-slate-100">{k.name}</span><span className="text-slate-400">Not scored yet</span></button></li>)}
+      {Object.entries(RELATIVE).map(([k, v]) => <li key={k}><button onClick={() => open(k)} aria-current={k === entity} className={clsx("w-full border-b border-slate-800 px-2 py-2.5 text-left hover:bg-slate-900", k === entity && "bg-slate-800")}><span className="block break-words font-medium text-slate-100">{v.name}</span><span className="text-slate-400">On 200 stocks, no orders</span></button></li>)}</ul>
       : <>{rows.length > 0 && <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-xs text-slate-400"><tr className="border-b border-slate-600">
         <th scope="col" className="py-2 text-left font-normal">Signal</th><th scope="col" className="pl-4 text-left font-normal">Standing</th><th scope="col" className="pl-4 text-left font-normal"><Term>Stage</Term></th>
         {["Past bets", "P(skill)", "Weight", "Sharpe ratio", "Loss plan"].map(h => <th key={h} scope="col" className="pl-4 text-right font-normal"><Word>{h}</Word></th>)}</tr></thead>
@@ -52,9 +55,10 @@ export default function SignalsPage() {
           <td className={fig}>{s.plan?.stop_at == null ? "None" : `${pc(s.plan.fall)} of ${pc(s.plan.stop_at)}`}</td></tr>)}</tbody></table></div>}
         {unscored.length > 0 && <div className={clsx(rows.length > 0 && "mt-6")}><Block title="Not scored yet"><ul>{unscored.map(k => <li key={k.name} className="border-b border-slate-800 last:border-0"><Link to={sectionUrl("controls", "strategies", k.name)} className="grid gap-x-6 gap-y-0.5 py-2.5 hover:bg-slate-800 md:grid-cols-[16rem_1fr_6rem]">
           <span className="font-medium text-slate-100">{k.name}</span><span className="text-slate-300">{k.says}</span><span className="text-slate-400 md:text-right">{k.target}</span></Link></li>)}</ul></Block></div>}
+        {proof && <div className="mt-6 space-y-5"><ErrorBoundary name="The evidence"><Breadth report={proof} open={open} /><VolatilityCards report={proof} /></ErrorBoundary></div>}
         {rows.length > 0 && <div className="mt-6"><Calibration /></div>}</>}
   </>;
-  return <Split wide list={list} title={entity ? name(entity) : undefined} onClose={() => open()} open={entity && (one ? <ErrorBoundary name="This signal"><Signal key={entity} s={one} info={info} changed={refresh} /></ErrorBoundary> : info ? <New k={info} /> : <p className="text-sm text-slate-300">There is no signal with this name.</p>)} />;
+  return <Split wide list={list} title={entity ? sourceName(entity) : undefined} onClose={() => open()} open={entity && (RELATIVE[entity] ? (proof ? <ErrorBoundary name="This signal"><Relative key={entity} source={entity} report={proof} /></ErrorBoundary> : <Loading />) : one ? <ErrorBoundary name="This signal"><Signal key={entity} s={one} info={info} proof={card && <SourceCard s={card} needs={proof?.needs ?? 0.95} />} changed={refresh} /></ErrorBoundary> : info ? <New k={info} /> : <p className="text-sm text-slate-300">There is no signal with this name.</p>)} />;
 }
 const fig = "py-2.5 pl-4 text-right tabular-nums";
 const Word = ({ children }: { children: string }) => <Term>{children}</Term>;
@@ -69,7 +73,7 @@ function New({ k }: { k: Known }) {
     <Link className={clsx(primary, "mt-4 inline-flex items-center")} to={sectionUrl("backtest", "new")}>Test it on the past</Link></Block></div>;
 }
 
-function Signal({ s, info, changed }: { s: StrategySummary; info?: Known; changed: () => void }) {
+function Signal({ s, info, proof, changed }: { s: StrategySummary; info?: Known; proof?: ReactNode; changed: () => void }) {
   const { data: plan, error, refresh } = usePolling(() => tradingApi.lossPlan(s.strategy), 60_000, [s.strategy]), r = s.record, w = word(s), few = s.observations < least(s);
   const again = () => { refresh(); changed(); };
   return (
@@ -86,6 +90,7 @@ function Signal({ s, info, changed }: { s: StrategySummary; info?: Known; change
         <Stat label="Worst fall" value={r ? signed(-r.drawdown.depth) : "Not known"} note="Of its own bets" />
         <Stat label="Worst day" id="worst bet" value={signed(r?.worst)} note={r?.worst_over_average_win != null ? `${r.worst_over_average_win.toFixed(1)} average gains` : undefined} />
       </div>
+      {proof}
       <Block title="Its bets, one after another">
         {!plan ? <p className="text-slate-300">{error ?? "Loading…"}</p> : plan.returns.length < 2 ? <p className="text-slate-300">There are fewer than two bets in its present stage.</p> : <Curve plan={plan} />}
       </Block>
