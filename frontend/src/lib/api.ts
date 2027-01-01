@@ -212,7 +212,7 @@ export interface NewsItem {
   tone: number | null; tone_words: number | null; reader: "off" | "ok" | "failed"; model: string | null; novelty: number; published_at: string | null; first_seen_at: string;
 }
 export interface NewsFeed { feed: string; since: string; last_answer: string | null; last_new: string | null; problem: string | null; silent: boolean }
-export interface NewsResult { items: NewsItem[]; scores: Record<string, { score: number; stories: number }>; min_stories: number; feeds: NewsFeed[]; failed: number }
+export interface NewsResult { items: NewsItem[]; scores: Record<string, { score: number; stories: number }>; attention: Record<string, { count: number; expected: number | null; p: number | null; weeks: number }>; min_stories: number; feeds: NewsFeed[]; failed: number }
 
 export interface MacroEvent {
   name:      string;
@@ -1817,7 +1817,16 @@ export interface EvidenceReport {
   book?: { session: string; names: number; net: number; market: number; funds: Record<string, number>; left_market: number; left_sector: number } | null;
   volatility?: { symbol: string; why?: string; spread?: { outer: number; faults: string[] } | null;
     value?: { enough: boolean; against_no_change: number | null; against_base_rate: number | null; slope: { estimate: number; se: number } | null; faults: string[] } }[];
-  study?: { at: string; result: { first: string; last: string; names: number; signals: Record<string, { whole: StudySkill; after_costs: StudySkill; first_half: StudySkill; second_half: StudySkill }> } } | null;
+  study?: { at: string; result: { first: string; last: string; names: number; signals: Record<string, { whole: StudySkill; after_costs: StudySkill; first_half: StudySkill; second_half: StudySkill }>; neighbours?: Record<string, { links: NearSkill; random: NearSkill; frozen: NearSkill; adds: boolean }> } } | null;
+}
+interface NearSkill { ic: number; error: number }
+/** Where the risk of what is held comes from (agent/trading/causes.py). */
+export interface Causes {
+  held: number; worth: number | null; why: string | null; no_links: string | null;
+  risk: { causes: { cause: string; share: number }[]; names: Record<string, number>; bets: number; beta: number; volatility: number; gross: number; one_cause: string | null; days: number } | null;
+  one_bet: { names: string[]; share: number; of: number; one: boolean; groups: number; links: number; kinds: string[]; central: string[];
+    shock: { name: string; fall: number; passed_on: number; alone: number; with_others: number; others: { symbol: string; fall: number }[] } } | null;
+  factors: { session: string; names: number; factors: { number: number; since: string; changed: boolean; share: number; pair: boolean; names: { symbol: string; loading: number }[] }[] } | null;
 }
 export interface EvidenceDays { source: string; days: { session: string; names: number; gross: number; net: number }[]; scores: { symbol: string; score: number; fund: string | null; session: string; due_session: string }[] }
 
@@ -2022,6 +2031,7 @@ export const tradingApi = {
   putLossPlan: (strategy: string, body: { halve_at: number; stop_at: number; reason: string; run_id?: string }) =>
     adminFetch<LossPlanView>(`/trading/strategies/${encodeURIComponent(strategy)}/loss-plan`, { method: "PUT", body: JSON.stringify(body) }),
   calibration: () => apiFetch<CalibrationReport>("/trading/calibration"),
+  causes: () => apiFetch<Causes>("/trading/book/causes"),
   evidence: () => apiFetch<EvidenceReport>("/trading/evidence"),
   evidenceDays: (source: string) => apiFetch<EvidenceDays>(`/trading/evidence/${encodeURIComponent(source)}`),
   promote: (strategy: string, requested: "shadow" | "paper" | "live") =>

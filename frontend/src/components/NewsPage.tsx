@@ -46,7 +46,7 @@ export default function NewsPage() {
       <p className="mb-3 max-w-prose text-sm text-slate-300">The score of the last day, from −1 to +1. Copies of a story count once, and a story about many names counts little for each. It has no weight in a trade until its record shows skill.</p>
       {!names.length && <p className="text-sm text-slate-300">No name has {data.min_stories} stories with a tone in the last day, so there is no score.</p>}
       <ul className="text-sm">{names.map(([n, s]) => <li key={n}><button className={row(n === id)} aria-current={n === id} onClick={() => open(n)}><span className="font-medium text-slate-100">{n}</span>
-        <span className="flex items-center gap-3"><Tone v={s.score} /><span className={clsx("w-12 text-right tabular-nums", toneCls(s.score))}>{num(s.score)}</span></span><span className="w-full text-xs text-slate-400">{s.stories} stories</span></button></li>)}</ul>
+        <span className="flex items-center gap-3"><Tone v={s.score} /><span className={clsx("w-12 text-right tabular-nums", toneCls(s.score))}>{num(s.score)}</span></span><span className="w-full text-xs text-slate-400">{s.stories} stories{(data.attention[n]?.p ?? 1) < 0.05 && ", unusually many"}</span></button></li>)}</ul>
       {few.length > 0 && <section className="mt-6 text-sm"><h2 className="mb-1 font-medium text-slate-100">Too few stories for a score</h2><p className="flex flex-wrap gap-x-3 gap-y-1">{few.map(t => <button key={t} className="text-brand-400 hover:underline" onClick={() => open(t)}>{t}</button>)}</p></section>}
     </>} />;
   }
@@ -83,10 +83,18 @@ function Item({ i }: { i: NewsItem }) {
   </div>;
 }
 
+function attentionText(a?: NewsResult["attention"][string]) {
+  if (!a) return "Not followed: this name has no feed of its own";
+  const now = `${a.count} ${a.count === 1 ? "story" : "stories"} in a day`;
+  if (a.p == null) return `${now}. What is usual is known after 8 weeks; ${Math.floor(a.weeks)} so far`;
+  return <span className={a.p < 0.05 ? "text-amber-300" : undefined}>{now}, {a.expected!.toFixed(1)} expected. {a.p < 0.05 ? "Unusual" : "Usual"}: so many or more come {a.p < 0.001 ? "less than once in 1,000 days" : `on ${(100 * a.p).toFixed(a.p < 0.1 ? 1 : 0)}% of days`}</span>;
+}
+
 function Name({ name, data }: { name: string; data: NewsResult }) {
   const { data: five } = usePolling(() => agentApi.news(name, 120), 300_000), s = data.scores[name];
   return <div className="space-y-5 text-sm">
-    <Rows of={[["Score of the last day", s ? <span className={toneCls(s.score)}>{num(s.score)}</span> : `None: fewer than ${data.min_stories} stories with a tone`], ...(s ? [["Stories counted", s.stories] as [string, React.ReactNode]] : [])]} />
+    <Rows of={[["Score of the last day", s ? <span className={toneCls(s.score)}>{num(s.score)}</span> : `None: fewer than ${data.min_stories} stories with a tone`], ...(s ? [["Stories counted", s.stories] as [string, React.ReactNode]] : []),
+      ["Attention", attentionText(data.attention[name])]]} />
     <div className="flex flex-wrap gap-5"><Link className="text-brand-400 hover:underline" to={sectionUrl("assets", name)}>Chart and figures</Link><Link className="text-brand-400 hover:underline" to={sectionUrl("controls", "strategies")}>Does news predict? Its record</Link></div>
     <section><h3 className="mb-1 font-medium text-slate-100">Last 5 days</h3>{!five ? <Loading /> : !five.items.length ? <p className="text-slate-300">Nothing.</p>
       : <ul>{five.items.map(i => <li key={i.id} className="border-b border-slate-800 py-2"><Link className="text-slate-100 hover:underline" to={`${sectionUrl("intelligence", "stories", i.id)}?days=5`}>{i.title}</Link>

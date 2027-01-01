@@ -2043,6 +2043,17 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **Past years** (`backtest/signals_past.py`): the same engine function on old prices. It can rule a signal out, never in, because today's large companies all survived.
 - **Not built, and why:** the orders of the 200-stock book with its market, sector and style limits (FPR2). No signal is proven, so there is nothing to trade; the page shows what such a book would hold and that its market and sector hedges leave nothing open. The trading leg follows the first proof.
 
+### 14.18 Step 10 as built, part b: GDR1, GDR2, GDR4, GDR5, FPR3, PCR1, DR8, HMR4
+
+- **A clean graph** (GDR1, `graph/schema/quality_extension.cypher`, `tests/test_graph_quality.py`): eight circles of prerequisites, 11 links, are cut; links that named something absent are repaired or gone; every concept has a source. CI fails on a new circle, a dead link, a double name or a formula that misses its published value. `start.sh` loads the graph again when a file changed.
+- **Formulas that are computed** (GDR2, `agent/trading/formulas.py`, migration 027): a formula names its rule or its engine function, its units and a worked example. The old code guessed the meaning of 32 texts and produced no signal at all. Four formulas speak; a formula that says nothing for five sessions opens a case with its reason. Six strategies that no formula supports are ideas only and propose nothing.
+- **Mean reversion against random walks** (HMR4): the market's label and the value signal ask the engine's variance-ratio test. The old limit called 4 of 10 random walks mean-reverting; now it is 1 in 20.
+- **Risk by cause** (FPR3, GDR4, PCR1, `agent/trading/causes.py`, Protect, Risk, By cause): the market, each sector beyond it and each name's own, adding up to 100%; the number of separate bets; the group of linked names with most of the risk; a fall of the heaviest name passed on along the links. Components without a name are fitted once a session and tied to yesterday's, so they keep their sign and number. No limit reads any of it.
+- **News attention** (DR8, `news.attention`): how unusual the number of stories is for this name at these hours of the week. None under 8 weeks of record. The direction (attention is bought) was fixed in advance; the source `news_attention_5d` has no weight.
+- **Neighbours** (GDR5, `backtest/signals_past.beside_neighbours`): the mean score of linked names beside random and frozen links. Links that never change are as good when they are old, so "neighbours add" asks for random links to be beaten, and "renewing helps" for the frozen ones.
+- **Found on the way:** a company bought for cash broke the download of all prices asked for with it, and a list of dividends stopped at 1,000 entries without a word (1,739 for 40 companies over 16 years). Both are repaired.
+- **Left for part c:** NR6 (the principles are in the graph; the figures do not open them yet), AIR2, AIR5.
+
 ## 15. Solution architecture
 
 *The same plan, seen as a solution architect sees it. The canvas in `centiwise-gateway/docs/reference/seedgraph.cypher` supplies the domains and capabilities. Its own epics and features are empty placeholders and are not used: every epic below is new and written from this plan.*

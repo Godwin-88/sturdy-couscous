@@ -1,1 +1,0 @@
-/home/ed/projects/autonomous/master.cypher

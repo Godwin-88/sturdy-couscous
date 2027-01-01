@@ -371,6 +371,17 @@ def promote(strategy: str, req: PromotionReq, who: str = Depends(require_admin))
         return promotion.decide_and_apply(conn, strategy, req.requested, who, req.thresholds)
 
 
+@router.get("/book/causes")
+def causes_of_the_book() -> Dict[str, Any]:
+    """Where the risk of what is held comes from: named causes, groups of linked names, and movements without a name."""
+    from agent.trading import causes
+
+    try:
+        return causes.view()
+    except LookupError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
 @router.get("/plan")
 def plan_of_the_book() -> Dict[str, Any]:
     """The agents' last whole-book decision: what each limit costs, old rule against new, and what each source brings (GOR5, MAR2)."""

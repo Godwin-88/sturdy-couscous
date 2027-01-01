@@ -1482,7 +1482,6 @@ MATCH (a:Concept {name:'Disintermediation'}),      (b:Concept {name:'Shadow Bank
 MATCH (a:Concept {name:'Regulatory Arbitrage'}),   (b:Concept {name:'Shadow Banking'})           MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Shadow Banking'}),         (b:Concept {name:'Off-Balance-Sheet Risk'})   MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Off-Balance-Sheet Risk'}), (b:Concept {name:'Systemic Risk'})            MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Shadow Banking'}),         (b:Concept {name:'Regulatory Arbitrage'})     MERGE (a)-[:PREREQ_OF]->(b);
 
 // Regulation chain
 MATCH (a:Concept {name:'Microprudential Regulation'}),(b:Concept {name:'Macroprudential Regulation'}) MERGE (a)-[:PREREQ_OF]->(b);
@@ -1505,12 +1504,10 @@ MATCH (a:Concept {name:'Non-Stationarity'}),       (b:Concept {name:'Stress Test
 
 // Cross-domain bridges: options/vol → systemic risk
 MATCH (a:Concept {name:'Jump Diffusion'}),         (b:Concept {name:'Contagion'})                MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Liquidity Spiral'}),       (b:Concept {name:'Fire Sale'})                MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Crowding'}),               (b:Concept {name:'Fire Sale'})                MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Crowding'}),               (b:Concept {name:'Liquidity Spiral'})         MERGE (a)-[:PREREQ_OF]->(b);
 
 // Cross-domain bridges: factor → systemic risk
-MATCH (a:Concept {name:'Factor Capacity'}),        (b:Concept {name:'Crowding'})                 MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Low Volatility Anomaly'}), (b:Concept {name:'Procyclicality'})            MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Covariance Shrinkage'}),   (b:Concept {name:'Systemic Risk Measurement'})MERGE (a)-[:PREREQ_OF]->(b);
 
@@ -2553,7 +2550,7 @@ MATCH (a:Concept {name:'Transfer Entropy'}),                  (b:Concept {name:'
   MERGE (a)-[:MONITORS]->(b);
 MATCH (a:Concept {name:"Kyle's Lambda"}),                     (b:Concept {name:'Market Illiquidity'})
   MERGE (a)-[:MONITORS]->(b);
-MATCH (a:Concept {name:'Granger Contagion Monitor'}),         (b:Concept {name:'Network Densification'})
+MATCH (a:Concept {name:'Granger Causality'}),         (b:Concept {name:'Network Densification'})
   MERGE (a)-[:MONITORS]->(b);
 
 
@@ -2938,11 +2935,8 @@ MATCH (a:Concept {name:'Low Volatility Anomaly'}),   (b:Concept {name:'Implicit 
 // OTC collateral
 MATCH (a:Concept {name:'Variation Margin (OTC)'}),   (b:Concept {name:'Collateralization (OTC Margin)'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Initial Margin (OTC)'}),     (b:Concept {name:'Collateralization (OTC Margin)'}) MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Collateralization (OTC Margin)'}),(b:Concept {name:'Variance Swap'}) MERGE (a)-[:PREREQ_OF]->(b);
 
 // Cross-domain: jump classification → VaR → systemic risk
-MATCH (a:Concept {name:'Jump Classification'}),      (b:Concept {name:'Jump Diffusion'})    MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'OS Volatility Estimator'}),  (b:Concept {name:'Realized Variance'}) MERGE (a)-[:PREREQ_OF]->(b);
 
 
 // -----------------------------------------------------------------------------
@@ -3488,7 +3482,6 @@ MATCH (a:Concept {name:'Order Statistic CDF'}),                   (b:Concept {na
 MATCH (a:Concept {name:'Return Renormalization'}),                (b:Concept {name:'kSmallestCDF'})                          MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Gaussian Reference Distribution'}),       (b:Concept {name:'kSmallestCDF'})                          MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Convergence Criterion (OS Algorithm)'}),  (b:Concept {name:'Local Vol with Order Statistics'})       MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Local Vol with Order Statistics'}),       (b:Concept {name:'OS Volatility Estimator'})               MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Jump Classification'}),                   (b:Concept {name:'Jump Indicator Array'})                  MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Jump Threshold (Theta)'}),                (b:Concept {name:'Jump Indicator Array'})                  MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Local Vol with Order Statistics'}),       (b:Concept {name:'Integrated Variance'})                   MERGE (a)-[:PREREQ_OF]->(b);
@@ -3534,10 +3527,8 @@ MATCH (a:Concept {name:'Encoder-Only Transformer (Time Series)'}),(b:Concept {na
 
 // -- Cross-domain: deep learning → risk management --
 MATCH (a:Concept {name:'DeepVaR'}),                               (b:Concept {name:'Systemic Risk Measurement'})            MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Multi-Transformer (Ramos-Perez)'}),       (b:Concept {name:'Realized Variance'})                    MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Long Short-Term Memory (LSTM)'}),         (b:Concept {name:'Non-Stationarity'})                     MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Probabilistic Forecasting'}),             (b:Concept {name:'Stress Testing'})                       MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'OS Volatility Estimator'}),               (b:Concept {name:'Realized Variance'})                    MERGE (a)-[:PREREQ_OF]->(b);
 
 
 // -----------------------------------------------------------------------------
@@ -5173,7 +5164,6 @@ MATCH (a:Concept {name:'Non-Stationarity'}),                     (b:Concept {nam
 // Cross-domain: BN inference → VaR / Deep Learning
 MATCH (a:Concept {name:'Bayesian Network'}),                     (b:Concept {name:'DeepVaR'})                           MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Gibbs Sampling'}),                       (b:Concept {name:'Probabilistic Forecasting'})         MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Most Probable Assignment (MPA)'}),       (b:Concept {name:'Regime Detector'})                   MERGE (a)-[:PREREQ_OF]->(b);
 
 
 // -----------------------------------------------------------------------------
@@ -5592,20 +5582,20 @@ MATCH (c:Concept {name:'Dynamic Bayesian Network'}), (f:Formula {id:'f_hmm_joint
 
 // ── PREREQ_OF ─────────────────────────────────────────────────────────────────
 MATCH (a:Concept {name:'Bayesian Network'}), (b:Concept {name:'D-Separation'}) MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Conditional Independence'}), (b:Concept {name:'D-Separation'}) MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'DAG'}), (b:Concept {name:'D-Separation'}) MERGE (a)-[:PREREQ_OF]->(b);
+MATCH (a:Concept {name:'Conditional Independence (BN)'}), (b:Concept {name:'D-Separation'}) MERGE (a)-[:PREREQ_OF]->(b);
+MATCH (a:Concept {name:'Directed Acyclic Graph (DAG)'}), (b:Concept {name:'D-Separation'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'D-Separation'}), (b:Concept {name:'Markov Blanket'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'V-Structure'}), (b:Concept {name:'Explaining Away'}) MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'DAG'}), (b:Concept {name:'V-Structure'}) MERGE (a)-[:PREREQ_OF]->(b);
+MATCH (a:Concept {name:'Directed Acyclic Graph (DAG)'}), (b:Concept {name:'V-Structure'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Bayesian Network'}), (b:Concept {name:'Naive Bayes Classifier'}) MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Conditional Independence'}), (b:Concept {name:'Naive Bayes Classifier'}) MERGE (a)-[:PREREQ_OF]->(b);
+MATCH (a:Concept {name:'Conditional Independence (BN)'}), (b:Concept {name:'Naive Bayes Classifier'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Bayesian Network'}), (b:Concept {name:'Plate Notation'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Bayesian Network'}), (b:Concept {name:'Dynamic Bayesian Network'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Dynamic Bayesian Network'}), (b:Concept {name:'Hidden Markov Model'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Transition Model'}), (b:Concept {name:'Hidden Markov Model'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Emission Model'}), (b:Concept {name:'Hidden Markov Model'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Bayesian Network'}), (b:Concept {name:'Structure Learning'}) MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'DAG'}), (b:Concept {name:'Structure Learning'}) MERGE (a)-[:PREREQ_OF]->(b);
+MATCH (a:Concept {name:'Directed Acyclic Graph (DAG)'}), (b:Concept {name:'Structure Learning'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Structure Learning'}), (b:Concept {name:'Score-Based Structure Learning'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Structure Learning'}), (b:Concept {name:'Constraint-Based Structure Learning'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'D-Separation'}), (b:Concept {name:'Constraint-Based Structure Learning'}) MERGE (a)-[:PREREQ_OF]->(b);
@@ -6113,8 +6103,6 @@ MATCH (a:Concept {name:'Credit VaR'}), (b:Concept {name:'Expected Shortfall'})
 MATCH (a:Concept {name:'Vasicek Credit Model'}), (b:Concept {name:'Systemic Importance Score'})
   MERGE (a)-[:PREREQ_OF]->(b);
 // BN flood model links to bayesian macro
-MATCH (a:Concept {name:'BN Flood Risk Model'}), (b:Concept {name:'Bayesian Macro Risk Signal'})
-  MERGE (a)-[:PREREQ_OF]->(b);
 
 // ── Strategies ────────────────────────────────────────────────────────────────
 MERGE (s:Strategy {name: 'Climate Credit Risk Overlay'})
@@ -6512,7 +6500,7 @@ MATCH (c:Concept {name:'Bayesian Credit Scorecard'}), (f:Formula {id:'f_bayesian
 // Causal inference chain
 MATCH (a:Concept {name:'Reichenbach Common Cause Principle'}), (b:Concept {name:'Common Cause'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Common Cause'}), (b:Concept {name:'Causal Structure of Equity Factors'}) MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Conditional Independence'}), (b:Concept {name:'Reichenbach Common Cause Principle'}) MERGE (a)-[:PREREQ_OF]->(b);
+MATCH (a:Concept {name:'Conditional Independence (BN)'}), (b:Concept {name:'Reichenbach Common Cause Principle'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Bayesian Network'}), (b:Concept {name:'Coherent Portfolio Optimization'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Knightian Uncertainty'}), (b:Concept {name:'Coherent Portfolio Optimization'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Expert Elicitation'}), (b:Concept {name:'Coherent Portfolio Optimization'}) MERGE (a)-[:PREREQ_OF]->(b);
@@ -6533,7 +6521,7 @@ MATCH (a:Concept {name:'Causal Edge Threshold'}), (b:Concept {name:'Largest Conn
 MATCH (a:Concept {name:'Standardized Log Return'}), (b:Concept {name:'VARLiNGAM'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Contagion'}), (b:Concept {name:'Complex Contagion'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Complex Contagion'}), (b:Concept {name:'Cascade Effect'}) MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'DAG'}), (b:Concept {name:'Causal Intervention'}) MERGE (a)-[:PREREQ_OF]->(b);
+MATCH (a:Concept {name:'Directed Acyclic Graph (DAG)'}), (b:Concept {name:'Causal Intervention'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'D-Separation'}), (b:Concept {name:'Causal Intervention'}) MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Cascade Effect'}), (b:Concept {name:'Epidemic Model'}) MERGE (a)-[:PREREQ_OF]->(b);
 // BN applications chain
@@ -6593,10 +6581,6 @@ MATCH (a:Concept {name:'DYNOTEARS'}), (b:Concept {name:'Systemic Risk Measuremen
 MATCH (a:Concept {name:'VARLiNGAM'}), (b:Concept {name:'Financial Network'})
   MERGE (a)-[:PREREQ_OF]->(b);
 MATCH (a:Concept {name:'Sector Causal Clustering'}), (b:Concept {name:'Network Centrality'})
-  MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Rating Migration BN'}), (b:Concept {name:'Probability of Default'})
-  MERGE (a)-[:PREREQ_OF]->(b);
-MATCH (a:Concept {name:'Coherent Portfolio Optimization'}), (b:Concept {name:'Bayesian Network'})
   MERGE (a)-[:PREREQ_OF]->(b);
 
 // ── Strategies ────────────────────────────────────────────────────────────────
@@ -6998,7 +6982,7 @@ MATCH (q:QuizQuestion {id:'Q-M6-4'}), (c:Concept {name:'Bayesian Network'}) MERG
 MATCH (q:QuizQuestion {id:'Q-M6-5'}), (c:Concept {name:'Constraint-Based Structure Learning'}) MERGE (q)-[:TESTS]->(c);
 MATCH (q:QuizQuestion {id:'Q-M6-6'}), (c:Concept {name:'Structure Learning'}) MERGE (q)-[:TESTS]->(c);
 MATCH (q:QuizQuestion {id:'Q-M6-7'}), (c:Concept {name:'BIC Score'}) MERGE (q)-[:TESTS]->(c);
-MATCH (q:QuizQuestion {id:'Q-M6-8'}), (c:Concept {name:'DAG'}) MERGE (q)-[:TESTS]->(c);
+MATCH (q:QuizQuestion {id:'Q-M6-8'}), (c:Concept {name:'Directed Acyclic Graph (DAG)'}) MERGE (q)-[:TESTS]->(c);
 MATCH (q:QuizQuestion {id:'Q-M6-9'}), (c:Concept {name:'Financial Network'}) MERGE (q)-[:TESTS]->(c);
 MATCH (q:QuizQuestion {id:'Q-M6-10'}), (c:Concept {name:'Network Centrality'}) MERGE (q)-[:TESTS]->(c);
 MATCH (q:QuizQuestion {id:'Q-M6-11'}), (c:Concept {name:'Largest Connected Subgraph'}) MERGE (q)-[:TESTS]->(c);
@@ -7020,7 +7004,7 @@ MATCH (q:QuizQuestion {id:'Q-M7-9'}), (c:Concept {name:'Monte Carlo Credit Simul
 MATCH (q:QuizQuestion {id:'Q-M7-10'}), (c:Concept {name:'CERM'}) MERGE (q)-[:TESTS]->(c);
 MATCH (q:QuizQuestion {id:'Q-M7-11'}), (c:Concept {name:'Vasicek Credit Model'}) MERGE (q)-[:TESTS]->(c);
 MATCH (q:QuizQuestion {id:'Q-M7-12'}), (c:Concept {name:'Gibbs Sampling'}) MERGE (q)-[:TESTS]->(c);
-MATCH (q:QuizQuestion {id:'Q-M7-13'}), (c:Concept {name:'Importance Sampling'}) MERGE (q)-[:TESTS]->(c);
+MATCH (q:QuizQuestion {id:'Q-M7-13'}), (c:Concept {name:'Weighted Sampling (Importance Sampling)'}) MERGE (q)-[:TESTS]->(c);
 MATCH (q:QuizQuestion {id:'Q-M7-14'}), (c:Concept {name:'Probability of Default'}) MERGE (q)-[:TESTS]->(c);
 MATCH (q:QuizQuestion {id:'Q-M7-14'}), (c:Concept {name:'Loss Given Default'}) MERGE (q)-[:TESTS]->(c);
 MATCH (q:QuizQuestion {id:'Q-M8-1'}), (c:Concept {name:'Hidden Markov Model'}) MERGE (q)-[:TESTS]->(c);
@@ -7382,7 +7366,6 @@ MATCH (c:Concept {name: 'Bayes\' Rule'}), (cat:Category {name: 'bayesian_statist
 MATCH (c:Concept {name: 'Bayes\' Rule'}), (b:Book {id: 'aat-2017'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MATCH (a:Concept {name: 'Bayes\' Rule'}), (b:Concept {name: 'Prior Distribution'}) MERGE (b)-[:PREREQ_OF]->(a);
 MATCH (a:Concept {name: 'Bayes\' Rule'}), (b:Concept {name: 'Likelihood Function'}) MERGE (b)-[:PREREQ_OF]->(a);
-MATCH (a:Concept {name: 'Bayes\' Rule'}), (b:Concept {name: 'Posterior Distribution'}) MERGE (b)-[:PREREQ_OF]->(a);
 MERGE (_n:Concept {name: 'Prior Distribution'}) ON CREATE SET _n += {definition: 'Initial belief about a parameter before observing data.', category: 'bayesian_statistics', source_book: 'aat-2017'};
 MATCH (c:Concept {name: 'Prior Distribution'}), (cat:Category {name: 'bayesian_statistics'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Prior Distribution'}), (b:Book {id: 'aat-2017'}) MERGE (b)-[:HAS_CHAPTER]->(c);
@@ -7588,79 +7571,79 @@ MATCH (c:Concept {name: 'News Sentiment Strategy'}), (b:Book {id: 'aat-2017'}) M
 MATCH (a:Concept {name: 'News Sentiment Strategy'}), (b:Concept {name: 'Document Classification'}) MERGE (b)-[:PREREQ_OF]->(a);
 MERGE (_n:Formula {id: 'f_bayes_rule'}) ON CREATE SET _n += {name: 'Bayes\' Rule', expression: 'P(A|B) = P(B|A) * P(A) / P(B)', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_bayes_rule'}), (c:Concept {name: 'Bayes\' Rule'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_bayes_rule'}), (p:Parameter {name: 'P(A)'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_bayes_rule'}), (p:Parameter {name: 'P(B|A)'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_bayes_rule'}), (p:Parameter {name: 'P(B)'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_bayes_rule'}) MERGE (p:Parameter {name: 'P(A)'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_bayes_rule'}) MERGE (p:Parameter {name: 'P(B|A)'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_bayes_rule'}) MERGE (p:Parameter {name: 'P(B)'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_beta_posterior'}) ON CREATE SET _n += {name: 'Beta Posterior', expression: 'Beta(alpha + y, beta + n - y) = Beta(alpha + sum success, beta + sum failures)', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_beta_posterior'}), (c:Concept {name: 'Beta-Binomial Model'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_beta_posterior'}), (p:Parameter {name: 'alpha'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_beta_posterior'}), (p:Parameter {name: 'beta'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_beta_posterior'}), (p:Parameter {name: 'n'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_beta_posterior'}), (p:Parameter {name: 'y'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_beta_posterior'}) MERGE (p:Parameter {name: 'alpha'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_beta_posterior'}) MERGE (p:Parameter {name: 'beta'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_beta_posterior'}) MERGE (p:Parameter {name: 'n'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_beta_posterior'}) MERGE (p:Parameter {name: 'y'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_ar_model'}) ON CREATE SET _n += {name: 'AR Model', expression: 'x_t = phi_1 x_{t-1} + ... + phi_p x_{t-p} + w_t', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_ar_model'}), (c:Concept {name: 'AR(p)'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_ar_model'}), (p:Parameter {name: 'phi_1..phi_p'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_ar_model'}), (p:Parameter {name: 'w_t'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_ar_model'}) MERGE (p:Parameter {name: 'phi_1..phi_p'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_ar_model'}) MERGE (p:Parameter {name: 'w_t'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_ma_model'}) ON CREATE SET _n += {name: 'MA Model', expression: 'x_t = w_t + theta_1 w_{t-1} + ... + theta_q w_{t-q}', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_ma_model'}), (c:Concept {name: 'MA(q)'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_ma_model'}), (p:Parameter {name: 'theta_1..theta_q'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_ma_model'}), (p:Parameter {name: 'w_t'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_ma_model'}) MERGE (p:Parameter {name: 'theta_1..theta_q'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_ma_model'}) MERGE (p:Parameter {name: 'w_t'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_arma_model'}) ON CREATE SET _n += {name: 'ARMA Model', expression: 'x_t = sum(phi_i x_{t-i}) + sum(theta_j w_{t-j}) + w_t', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_arma_model'}), (c:Concept {name: 'ARMA(p,q)'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_arma_model'}), (p:Parameter {name: 'phi_1..phi_p'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_arma_model'}), (p:Parameter {name: 'theta_1..theta_q'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_arma_model'}), (p:Parameter {name: 'w_t'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_arma_model'}) MERGE (p:Parameter {name: 'phi_1..phi_p'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_arma_model'}) MERGE (p:Parameter {name: 'theta_1..theta_q'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_arma_model'}) MERGE (p:Parameter {name: 'w_t'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_arima_model'}) ON CREATE SET _n += {name: 'ARIMA Model', expression: 'differenced ARMA: y_t = x_t - x_{t-1}, then ARMA on y_t', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_arima_model'}), (c:Concept {name: 'ARIMA(p,d,q)'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_arima_model'}), (p:Parameter {name: 'd'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_arima_model'}), (p:Parameter {name: 'phi'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_arima_model'}), (p:Parameter {name: 'theta'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_arima_model'}), (p:Parameter {name: 'w_t'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_arima_model'}) MERGE (p:Parameter {name: 'd'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_arima_model'}) MERGE (p:Parameter {name: 'phi'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_arima_model'}) MERGE (p:Parameter {name: 'theta'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_arima_model'}) MERGE (p:Parameter {name: 'w_t'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_arch_model'}) ON CREATE SET _n += {name: 'ARCH Model', expression: 'sigma2_t = omega + alpha_1 eps2_{t-1}', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_arch_model'}), (c:Concept {name: 'ARCH'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_arch_model'}), (p:Parameter {name: 'omega'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_arch_model'}), (p:Parameter {name: 'alpha_1'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_arch_model'}), (p:Parameter {name: 'eps2_{t-1}'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_arch_model'}) MERGE (p:Parameter {name: 'omega'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_arch_model'}) MERGE (p:Parameter {name: 'alpha_1'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_arch_model'}) MERGE (p:Parameter {name: 'eps2_{t-1}'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_acf'}) ON CREATE SET _n += {name: 'ACF', expression: 'rho_k = Cov(x_t, x_{t-k}) / Var(x_t)', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_acf'}), (c:Concept {name: 'Serial Correlation (ACF)'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_acf'}), (p:Parameter {name: 'rho_k'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_acf'}), (p:Parameter {name: 'k'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_acf'}) MERGE (p:Parameter {name: 'rho_k'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_acf'}) MERGE (p:Parameter {name: 'k'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_adf_test_statistic'}) ON CREATE SET _n += {name: 'ADF Test Statistic', expression: 'Delta x_t = theta0 + theta1 x_{t-1} + sum(theta_k Delta x_{t-k}) + eps_t', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_adf_test_statistic'}), (c:Concept {name: 'Augmented Dickey-Fuller Test'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_adf_test_statistic'}), (p:Parameter {name: 'theta0'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_adf_test_statistic'}), (p:Parameter {name: 'theta1'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_adf_test_statistic'}), (p:Parameter {name: 'eps_t'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_adf_test_statistic'}) MERGE (p:Parameter {name: 'theta0'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_adf_test_statistic'}) MERGE (p:Parameter {name: 'theta1'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_adf_test_statistic'}) MERGE (p:Parameter {name: 'eps_t'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_kalman_predict'}) ON CREATE SET _n += {name: 'Kalman Predict', expression: 'x_{t+1} = A x_t + B eps_x   (predict)', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_kalman_predict'}), (c:Concept {name: 'Kalman Filter'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_kalman_predict'}), (p:Parameter {name: 'A'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_kalman_predict'}), (p:Parameter {name: 'B'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_kalman_predict'}), (p:Parameter {name: 'eps_x'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_kalman_predict'}) MERGE (p:Parameter {name: 'A'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_kalman_predict'}) MERGE (p:Parameter {name: 'B'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_kalman_predict'}) MERGE (p:Parameter {name: 'eps_x'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_kalman_update'}) ON CREATE SET _n += {name: 'Kalman Update', expression: 'x_t = x_predicted_t + K_t (y_t - C x_predicted_t)', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_kalman_update'}), (c:Concept {name: 'Kalman Filter'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_kalman_update'}), (p:Parameter {name: 'K_t'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_kalman_update'}), (p:Parameter {name: 'C'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_kalman_update'}), (p:Parameter {name: 'y_t'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_kalman_update'}) MERGE (p:Parameter {name: 'K_t'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_kalman_update'}) MERGE (p:Parameter {name: 'C'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_kalman_update'}) MERGE (p:Parameter {name: 'y_t'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_bias-variance'}) ON CREATE SET _n += {name: 'Bias-Variance', expression: 'E[(y - fhat)^2] = bias^2 + variance + irreducible noise', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_bias-variance'}), (c:Concept {name: 'Bias-Variance Tradeoff'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_bias-variance'}), (p:Parameter {name: 'bias'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_bias-variance'}), (p:Parameter {name: 'variance'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_bias-variance'}), (p:Parameter {name: 'noise'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_bias-variance'}) MERGE (p:Parameter {name: 'bias'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_bias-variance'}) MERGE (p:Parameter {name: 'variance'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_bias-variance'}) MERGE (p:Parameter {name: 'noise'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_svm_primal'}) ON CREATE SET _n += {name: 'SVM Primal', expression: 'min 1/2||w||^2 + C * sum(max(0, 1 - y_i (w.x_i + b)))', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_svm_primal'}), (c:Concept {name: 'Support Vector Machine'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_svm_primal'}), (p:Parameter {name: 'w'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_svm_primal'}), (p:Parameter {name: 'b'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_svm_primal'}), (p:Parameter {name: 'C'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_svm_primal'}), (p:Parameter {name: 'x_i'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_svm_primal'}), (p:Parameter {name: 'y_i'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_svm_primal'}) MERGE (p:Parameter {name: 'w'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_svm_primal'}) MERGE (p:Parameter {name: 'b'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_svm_primal'}) MERGE (p:Parameter {name: 'C'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_svm_primal'}) MERGE (p:Parameter {name: 'x_i'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_svm_primal'}) MERGE (p:Parameter {name: 'y_i'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_k-means_objective'}) ON CREATE SET _n += {name: 'K-Means Objective', expression: 'min sum_i ||x_i - mu_{k(i)}||^2', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_k-means_objective'}), (c:Concept {name: 'K-Means Clustering'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_k-means_objective'}), (p:Parameter {name: 'mu_k'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_k-means_objective'}), (p:Parameter {name: 'x_i'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_k-means_objective'}) MERGE (p:Parameter {name: 'mu_k'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_k-means_objective'}) MERGE (p:Parameter {name: 'x_i'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Formula {id: 'f_tf-idf'}) ON CREATE SET _n += {name: 'TF-IDF', expression: 'tfidf(t,d) = tf(t,d) * log(N / df(t))', source_book: 'aat-2017'};
 MATCH (f:Formula {id: 'f_tf-idf'}), (c:Concept {name: 'TF-IDF'}) MERGE (c)-[:HAS_FORMULA]->(f);
-MATCH (f:Formula {id: 'f_tf-idf'}), (p:Parameter {name: 'tf'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_tf-idf'}), (p:Parameter {name: 'df'}) MERGE (f)-[:USES_PARAM]->(p);
-MATCH (f:Formula {id: 'f_tf-idf'}), (p:Parameter {name: 'N'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_tf-idf'}) MERGE (p:Parameter {name: 'tf'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_tf-idf'}) MERGE (p:Parameter {name: 'df'}) MERGE (f)-[:USES_PARAM]->(p);
+MATCH (f:Formula {id: 'f_tf-idf'}) MERGE (p:Parameter {name: 'N'}) MERGE (f)-[:USES_PARAM]->(p);
 MERGE (_n:Concept {name: 'Futures Contract'}) ON CREATE SET _n += {definition: 'Standardized exchange-traded contract to buy/sell underlying at a future date at a fixed price.', category: 'derivatives_markets', source_book: 'hull-8ed'};
 MATCH (c:Concept {name: 'Futures Contract'}), (cat:Category {name: 'derivatives_markets'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Futures Contract'}), (b:Book {id: 'hull-8ed'}) MERGE (b)-[:HAS_CHAPTER]->(c);
@@ -7704,22 +7687,16 @@ MERGE (_n:Concept {name: 'Payment System'}) ON CREATE SET _n += {definition: 'Tr
 MATCH (c:Concept {name: 'Payment System'}), (cat:Category {name: 'market_microstructure'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Payment System'}), (b:Book {id: 'tradmarkets'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Private Equity'}) ON CREATE SET _n += {definition: 'Illiquid equity in private companies; capitalize on operational improvement + leverage.', category: 'alternativeinstruments', source_book: 'alternativeinstruments'};
-MATCH (c:Concept {name: 'Private Equity'}), (cat:Category {name: 'alternativeinstruments'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Private Equity'}), (b:Book {id: 'alternativeinstruments'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Hedge Fund'}) ON CREATE SET _n += {definition: 'Actively managed pooled vehicle; absolute-return mandate via long/short, leverage, derivatives.', category: 'alternativeinstruments', source_book: 'alternativeinstruments'};
-MATCH (c:Concept {name: 'Hedge Fund'}), (cat:Category {name: 'alternativeinstruments'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Hedge Fund'}), (b:Book {id: 'alternativeinstruments'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Private Credit'}) ON CREATE SET _n += {definition: 'Direct lending to private borrowers; illiquid but historically low default.', category: 'alternativeinstruments', source_book: 'alternativeinstruments'};
-MATCH (c:Concept {name: 'Private Credit'}), (cat:Category {name: 'alternativeinstruments'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Private Credit'}), (b:Book {id: 'alternativeinstruments'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Securitization'}) ON CREATE SET _n += {definition: 'Pooling assets into tranches (senior/mezzanine/equity) and selling claims on cashflows.', category: 'alternativeinstruments', source_book: 'alternativeinstruments'};
-MATCH (c:Concept {name: 'Securitization'}), (cat:Category {name: 'alternativeinstruments'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Securitization'}), (b:Book {id: 'alternativeinstruments'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Real Assets'}) ON CREATE SET _n += {definition: 'Real estate, infrastructure, commodities; income + inflation hedge.', category: 'alternativeinstruments', source_book: 'alternativeinstruments'};
-MATCH (c:Concept {name: 'Real Assets'}), (cat:Category {name: 'alternativeinstruments'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Real Assets'}), (b:Book {id: 'alternativeinstruments'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Digital Assets'}) ON CREATE SET _n += {definition: 'Cryptocurrencies and blockchain-native instruments; high vol, nascent liquidity.', category: 'alternativeinstruments', source_book: 'alternativeinstruments'};
-MATCH (c:Concept {name: 'Digital Assets'}), (cat:Category {name: 'alternativeinstruments'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Digital Assets'}), (b:Book {id: 'alternativeinstruments'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Credit Default'}) ON CREATE SET _n += {definition: 'Counterparty fails to meet a debt obligation in full or on time.', category: 'credit_financing', source_book: 'credit_risk'};
 MATCH (c:Concept {name: 'Credit Default'}), (cat:Category {name: 'credit_financing'}) MERGE (c)-[:BELONGS_TO]->(cat);
@@ -7818,13 +7795,10 @@ MERGE (_n:Concept {name: 'Volatility-Correlation Nexus'}) ON CREATE SET _n += {d
 MATCH (c:Concept {name: 'Volatility-Correlation Nexus'}), (cat:Category {name: 'volatility_correlation'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Volatility-Correlation Nexus'}), (b:Book {id: 'volatility_correlation'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Leverage Effect'}) ON CREATE SET _n += {definition: 'Volatility is lower in rising markets and higher in falling markets; negative equity-vol feedback.', category: 'module5', source_book: 'module5'};
-MATCH (c:Concept {name: 'Leverage Effect'}), (cat:Category {name: 'module5'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Leverage Effect'}), (b:Book {id: 'module5'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Non-Linearity'}) ON CREATE SET _n += {definition: 'Portfolio responses and hedge ratios are nonlinear in the underlying; gamma captures it.', category: 'module5', source_book: 'module5'};
-MATCH (c:Concept {name: 'Non-Linearity'}), (cat:Category {name: 'module5'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Non-Linearity'}), (b:Book {id: 'module5'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Non-Linear Mean Reversion'}) ON CREATE SET _n += {definition: 'Mean reversion is stronger at wider departures: speed of reversion grows with distance.', category: 'module5', source_book: 'module5'};
-MATCH (c:Concept {name: 'Non-Linear Mean Reversion'}), (cat:Category {name: 'module5'}) MERGE (c)-[:BELONGS_TO]->(cat);
 MATCH (c:Concept {name: 'Non-Linear Mean Reversion'}), (b:Book {id: 'module5'}) MERGE (b)-[:HAS_CHAPTER]->(c);
 MERGE (_n:Concept {name: 'Retrieval-Augmented Generation'}) ON CREATE SET _n += {definition: 'Retrieve relevant external knowledge then generate grounded responses; reduces hallucination.', category: 'rag_systems', source_book: 'buildingagents'};
 MATCH (c:Concept {name: 'Retrieval-Augmented Generation'}), (cat:Category {name: 'rag_systems'}) MERGE (c)-[:BELONGS_TO]->(cat);
@@ -7896,30 +7870,8 @@ MATCH (s:Strategy {name: 'Crypto Momentum'}),         (c:Concept {name: 'Digital
 MATCH (s:Strategy {name: 'Crypto Trend Following'}),  (c:Concept {name: 'Digital Assets'})            MERGE (s)-[:DERIVED_FROM]->(c);
 MATCH (s:Strategy {name: 'Crypto Mean Reversion'}),   (c:Concept {name: 'Digital Assets'})            MERGE (s)-[:DERIVED_FROM]->(c);
 MATCH (s:Strategy {name: 'BTC Portfolio Hedge'}),     (c:Concept {name: 'Digital Assets'})            MERGE (s)-[:DERIVED_FROM]->(c);
-MATCH (s:Strategy {name: 'Buy & Hold Benchmark'}), (r:Regime {name: 'Neutral'}) MERGE (s)-[:ACTIVATED_BY {weight:0.5}]->(r);
-MATCH (s:Strategy {name: 'S&P500 Momentum'}), (r:Regime {name: 'Trending'}) MERGE (s)-[:ACTIVATED_BY {weight:0.7}]->(r);
-MATCH (s:Strategy {name: 'S&P500 Momentum'}), (r:Regime {name: 'Recovery'}) MERGE (s)-[:ACTIVATED_BY {weight:0.6}]->(r);
-MATCH (s:Strategy {name: 'Cointegrated Pairs Trading'}), (r:Regime {name: 'MeanReverting'}) MERGE (s)-[:ACTIVATED_BY {weight:0.8}]->(r);
-MATCH (s:Strategy {name: 'Intraday Mean Reversion'}), (r:Regime {name: 'MeanReverting'}) MERGE (s)-[:ACTIVATED_BY {weight:0.7}]->(r);
-MATCH (s:Strategy {name: 'ML Predictive Strategy'}), (r:Regime {name: 'Trending'}) MERGE (s)-[:ACTIVATED_BY {weight:0.6}]->(r);
-MATCH (s:Strategy {name: 'ML Predictive Strategy'}), (r:Regime {name: 'Neutral'}) MERGE (s)-[:ACTIVATED_BY {weight:0.5}]->(r);
-MATCH (s:Strategy {name: 'News Sentiment Strategy'}), (r:Regime {name: 'Crisis'}) MERGE (s)-[:ACTIVATED_BY {weight:0.7}]->(r);
-MATCH (s:Strategy {name: 'News Sentiment Strategy'}), (r:Regime {name: 'HighVolatility'}) MERGE (s)-[:ACTIVATED_BY {weight:0.6}]->(r);
-MATCH (s:Strategy {name: 'S&P500 Momentum'}), (f:Formula {name: 'ARMA Model'}) MERGE (s)-[:HAS_FORMULA]->(f);
-MATCH (s:Strategy {name: 'S&P500 Momentum'}), (c:Concept {name: 'ARMA(p,q)'}) MERGE (s)-[:DERIVED_FROM]->(c);
-MATCH (s:Strategy {name: 'Cointegrated Pairs Trading'}), (f:Formula {name: 'Johansen Test'}) MERGE (s)-[:HAS_FORMULA]->(f);
-MATCH (s:Strategy {name: 'Cointegrated Pairs Trading'}), (c:Concept {name: 'Cointegration'}) MERGE (s)-[:DERIVED_FROM]->(c);
-MATCH (s:Strategy {name: 'Intraday Mean Reversion'}), (f:Formula {name: 'Beta Posterior'}) MERGE (s)-[:HAS_FORMULA]->(f);
-MATCH (s:Strategy {name: 'Intraday Mean Reversion'}), (c:Concept {name: 'Beta-Binomial Model'}) MERGE (s)-[:DERIVED_FROM]->(c);
-MATCH (s:Strategy {name: 'ML Predictive Strategy'}), (f:Formula {name: 'Bias-Variance'}) MERGE (s)-[:HAS_FORMULA]->(f);
-MATCH (s:Strategy {name: 'ML Predictive Strategy'}), (c:Concept {name: 'Walk-Forward Analysis'}) MERGE (s)-[:DERIVED_FROM]->(c);
-MATCH (s:Strategy {name: 'News Sentiment Strategy'}), (f:Formula {name: 'TF-IDF'}) MERGE (s)-[:HAS_FORMULA]->(f);
-MATCH (s:Strategy {name: 'News Sentiment Strategy'}), (c:Concept {name: 'Document Classification'}) MERGE (s)-[:DERIVED_FROM]->(c);
-MATCH (a:Strategy {name: 'Cointegrated Pairs Trading'}), (b:Strategy {name: 'Factor Momentum Rotation'}) MERGE (a)-[:CONTRADICTED_BY]->(b);
-MATCH (a:Strategy {name: 'Intraday Mean Reversion'}), (b:Strategy {name: 'Momentum Breakout'}) MERGE (a)-[:CONTRADICTED_BY]->(b);
-MATCH (a:Strategy {name: 'News Sentiment Strategy'}), (b:Strategy {name: 'Systemic Risk Hedge'}) MERGE (a)-[:CONTRADICTED_BY]->(b);
 MATCH (s:Strategy {name: 'Long Variance Swap'}) SET s.tradeable_venue = 'research_only';
-MATCH (s:Strategy {name: 'Short Variance Swap'}) SET s.tradeable_venue = 'research_only';
+MATCH (s:Strategy {name: 'Short Variance Swap (Vol Premium Harvest)'}) SET s.tradeable_venue = 'research_only';
 MATCH (s:Strategy {name: 'Transformer Vol Forecast'}) SET s.tradeable_venue = 'research_only';
 MATCH (s:Strategy {name: 'Gamma Scalp'}) SET s.tradeable_venue = 'research_only';
 MATCH (s:Strategy {name: 'Delta-Neutral Carry'}) SET s.tradeable_venue = 'research_only';

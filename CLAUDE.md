@@ -58,6 +58,9 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/register.py`, `api/routes/assets.py` | The asset register (class, sector, currency, tradable) and universes with dated members; "Agent" is what the agent may open positions in |
 | `infra/postgres/migrations/017_screener.sql` | `asset_stats`, `asset_venues`, `screener_runs` |
 | `agent/trading/screener.py` | Every name measured once a day (returns, volatility, beta, volume) and the exchanges' pairs; hourly, beside the cycles; live prices for the rows on the screen |
+| `agent/trading/causes.py`, `infra/postgres/migrations/028_factors.sql` | Protect → Risk → By cause: shares of the risk by cause, linked names that are one bet, components tied to yesterday's. Shown only; no limit reads it |
+| `agent/trading/formulas.py`, `infra/postgres/migrations/027_formulas.sql`, `graph/schema/quality_extension.cypher` | Graph formulas by rule or engine function, each with a worked example; what each said per session |
+| `scripts/tenets.py`, `graph/schema/tenets.cypher` | The plan's principles as graph nodes, written from the plan |
 | `agent/trading/where.py` | What buying a coin costs at each exchange now: order book, fee, in dollars |
 | `agent/trading/pricing_context.py`, `common/treasury.py`, `infra/postgres/migrations/018_rates.sql` | What an option is priced with: the Treasury rate of its expiry, each cash dividend, our own volatility, and the tests of its quote |
 | `agent/trading/vol.py`, `infra/postgres/migrations/021_volatility.sql` | One volatility forecast per name and horizon (sizes), the day's surface and 30-day index stored in the last half hour, implied against expected |
@@ -150,6 +153,8 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
   `RULES` 5 on, so old decisions still replay. An exit is never refused for a scenario, correlation, vega or option-loss limit.
 - An alarm ends by itself, its case does not. `risk_forecasts` and `risk_results` only take new rows.
 - An unknown market state is "Unknown", never "Neutral": no strategy is active and no bet is made. `regime_states`, `regime_models` and `iv_surface` only take new rows; a past day is never computed again.
+- A graph formula has a `rule` or an `engine_function`, `units`, `test_inputs` and `test_value`; `tests/test_graph_quality.py` computes each. Graph files: no circle of `PREREQ_OF`, no link to a name that is absent.
+- Mean reversion is claimed only by `portfolio.reversion` (against random walks), never by a fixed limit of a statistic.
 - The time is read with `common.clock`, never with `time.time()` or `now()` of the database in anything a decision rests on: a test over the past runs
   the same code at another time. `tests/test_time_honesty.py` fails otherwise. There is no second backtest engine and none may come.
 - A signal that lacks its data raises `NoSignal`; it never answers 0. Prices of several names are joined by date: a fund has no Sunday.

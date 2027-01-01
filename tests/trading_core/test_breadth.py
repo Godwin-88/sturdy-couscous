@@ -238,6 +238,26 @@ def test_the_study_of_past_years_uses_the_live_function():
     assert all(abs(s["whole"]["t"]) < 3.5 for s in measure(0.0)["signals"].values())
 
 
+def test_neighbours_add_only_where_they_know_more_than_the_name_itself():
+    """Groups of three share a level that comes back, each under its own noise: two linked names see it better than one. In a world
+    where nothing is shared the links are chance and nothing is proven (plan GDR5)."""
+    from backtest import signals_past
+    rng, alone, shared = np.random.default_rng(11), world(0.0), world(0.0)
+    days = len(next(iter(shared.values())))
+    for g in range(0, 60, 3):
+        level, own = 0.0, []
+        for e in rng.normal(0, 0.012, days):
+            was, level = level, 0.9 * level + e
+            own.append(level - was)
+        for s in NAMES[g:g + 3]:
+            shared[s] = shared[s].assign(Close=shared[s]["Close"] * np.cumprod(1 + np.array(own)))
+    ask = lambda f: signals_past.beside_neighbours(breadth.table(f, NAMES, SECTOR, with_vols=False), date(2017, 3, 1), date(2019, 12, 31))  # noqa: E731
+    got = ask(shared)["reversal_5d"]
+    assert got["adds"] and not got["renewing_helps"] and got["links"]["ic"] > 5 * got["links"]["error"] and abs(got["random"]["ic"]) < got["links"]["ic"] / 2, got
+    none = ask(alone)
+    assert not none["reversal_5d"]["adds"] and not none["momentum_12_1"]["adds"], none
+
+
 def test_the_page_reads_the_report_and_the_days(a_year, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
