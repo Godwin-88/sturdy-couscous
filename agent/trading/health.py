@@ -134,6 +134,21 @@ def _graph() -> None:
     list(get_db().execute_and_fetch("RETURN 1 AS n"))
 
 
+def _theory(conn: Any = None) -> Dict[str, Any]:
+    """Whether the chat can look up theory (plan AIR2): without the text index it finds nothing, and that must be seen."""
+    try:
+        from agent import theory
+    except ModuleNotFoundError as e:
+        if e.name != "agent":
+            raise
+        import theory
+    try:
+        why = theory.problem()
+    except Exception as exc:
+        return _part("theory", "Theory search", None, f"could not be checked ({type(exc).__name__})")
+    return _part("theory", "Theory search", why is None, why or f"finds the right page for {theory.measured()['recall']:.0%} of the test questions")
+
+
 def _database() -> None:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT pg_is_in_recovery() OR current_setting('transaction_read_only')::bool")
@@ -176,6 +191,7 @@ def parts(now: Optional[float] = None) -> List[Dict[str, Any]]:
     out.append(_part("prices", "Price history", why is None, (why or f"complete to {market.last_session(now)}") + more, link="/operate/prices"))
     out.append(_answers("messages", "Message store (Redis)", _redis))
     out.append(_answers("graph", "Knowledge graph", _graph))
+    out.append(_keep("theory", 60, _theory))
     used = disk()
     out.append(_part("disk", "Disk", used < DISK_FULL, f"{used:.0%} full"))
     return out

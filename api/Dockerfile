@@ -32,6 +32,10 @@ COPY --from=engine /wheels /wheels
 COPY --from=engine /src/.git/HEAD /etc/quant_engine_ref
 RUN pip install --no-cache-dir /wheels/quant_engine-*.whl && rm -rf /wheels
 
+# The model that finds pages of theory by meaning; afterwards no question leaves the computer.
+RUN --mount=type=cache,target=/tmp/theory python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='/tmp/theory')" && \
+    cp -rL /tmp/theory /opt/theory-model && chmod -R a+rX /opt/theory-model
+
 COPY . .
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

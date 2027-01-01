@@ -150,15 +150,6 @@ async def speechmatics(v: Mapping[str, str]) -> Dict[str, Any]:
         "ok": False, "message": _status(r, "Speechmatics")}
 
 
-async def embeddings(v: Mapping[str, str]) -> Dict[str, Any]:
-    async with httpx.AsyncClient(timeout=20.0) as http:
-        r = await http.post(f"{v['base_url'].rstrip('/')}/embeddings", headers={"Authorization": f"Bearer {v['api_key']}"},
-                            json={"model": v["model"], "input": "ready"})
-    if r.status_code != 200:
-        return {"ok": False, "message": _status(r, "The service")}
-    return {"ok": True, "message": f"{v['model']} answered ({len(r.json()['data'][0]['embedding'])} numbers per text)."}
-
-
 async def _rpc(http: httpx.AsyncClient, url: str) -> int:
     r = await http.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []})
     r.raise_for_status()
@@ -225,7 +216,7 @@ async def check(cid: str, v: Mapping[str, str]) -> Dict[str, Any]:
             out = await practice(cid, v)
         else:
             out = await {"alpaca": alpaca, "kraken": kraken, "ibkr": ibkr, "fred": fred, "sec_edgar": sec_edgar, "speechmatics": speechmatics,
-                         "embeddings": embeddings, "email": email}[cid](v)
+                         "email": email}[cid](v)
     except (httpx.TimeoutException, asyncio.TimeoutError):
         out = {"ok": False, "message": f"{c.name} did not answer in time."}
     except (httpx.TransportError, httpx.InvalidURL, OSError):

@@ -3,6 +3,7 @@ import redis
 import json
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
+from agent import theory
 from common.graph import assert_read_query, get_db, label
 
 router = APIRouter(prefix="/graph", tags=["graph"])
@@ -23,6 +24,12 @@ def _redis():
         port=int(os.getenv("REDIS_PORT", 6379)),
         decode_responses=True,
     )
+
+
+@router.get("/reason")
+def reason(term: str = Query(min_length=1, max_length=80)) -> dict:
+    """Why a figure is worked out as it is: its principles with book and page, and its formula (plan NR6)."""
+    return theory.reason(term)
 
 
 @router.post("/query")

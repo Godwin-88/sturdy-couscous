@@ -9,14 +9,18 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = [ROOT / "master.cypher", *sorted((ROOT / "graph" / "schema").glob("*_extension.cypher"))]
+FILES = [ROOT / "master.cypher", *sorted((ROOT / "graph" / "schema").glob("*_extension.cypher")), ROOT / "graph" / "schema" / "figures.cypher"]
 INSIDE = r"(?:[^{}'\"]|'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")*"          # of braces: a text may hold braces of its own
 TEXT = r"(?:'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\")"
 
 
 def statements():
     """Each statement of the files without its comments, split at the semicolons that stand outside of quotes."""
-    out, now, quote, text = [], [], None, "\n".join(f.read_text() for f in FILES)
+    return statements_of("\n".join(f.read_text() for f in FILES))
+
+
+def statements_of(text):
+    out, now, quote = [], [], None
     i = 0
     while i < len(text):
         c = text[i]
@@ -246,3 +250,24 @@ def test_the_principles_in_the_graph_are_those_of_the_plan():
     assert [t["id"] for t in got if t["id"][0] == "T"] == [f"T{i}" for i in range(1, 191)] and len(got) == 195
     assert all(t["says"] and t["book"] and t["place"] for t in got)
     assert (ROOT / "graph" / "schema" / "tenets.cypher").read_text() == tenets.cypher(plan)
+
+
+def test_every_figure_leads_to_a_principle_and_its_page(graph):
+    """Plan NR6: value at risk, confidence, hedge band and cost each open their principle, formula and book page."""
+    text = (ROOT / "graph" / "schema" / "figures.cypher").read_text()
+    words = {w.lower() for w in re.findall(r'^  "([^"]+)": e\(', (ROOT / "frontend" / "src" / "lib" / "glossary.ts").read_text(), re.M)}
+    principles = graph_of_tenets()
+    rows = re.findall(r"\{term: '([^']+)', tenets: \[([^\]]*)\], formulas: \[([^\]]*)\]\}", text)
+    assert len(rows) == text.count("{term: '") and len(rows) >= 30
+    for term, tenets, formulas in rows:
+        assert term in words, f"{term!r} is not a word of the interface"
+        for t in re.findall(r"'([^']+)'", tenets):
+            assert principles[t]["book"], (term, t)
+        for f in re.findall(r"'([^']+)'", formulas):
+            assert f in graph.of("Formula"), (term, f)
+    with_formula = {t for t, _, f in rows if f}
+    assert {"loss on a bad day", "p(skill)", "hedge band", "expected cost"} <= with_formula
+
+
+def graph_of_tenets():
+    return Graph([s for s in statements_of((ROOT / "graph" / "schema" / "tenets.cypher").read_text())]).of("Tenet")

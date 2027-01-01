@@ -15,7 +15,6 @@ from pathlib import Path
 import requests
 from loguru import logger
 
-from common.connectors import embed, env
 from common.graph import get_db
 
 REF_DIR = Path(os.getenv("REF_DIR", "REF"))
@@ -153,36 +152,11 @@ def parse_book(text, book_id):
     return _split_hull(text)
 
 
-def _ensure_indexes(db):
-    try:
-        db.execute_and_fetch(
-            "CREATE FULLTEXT INDEX ref_section_fulltext IF NOT EXISTS FOR (n:Section) ON EACH [n.title, n.body]"
-        )
-    except Exception as e:
-        logger.warning(f"fulltext index (section) note: {e}")
-    try:
-        db.execute_and_fetch(
-            "CREATE FULLTEXT INDEX ref_concept_fulltext IF NOT EXISTS FOR (n:Concept) ON EACH [n.name, n.definition]"
-        )
-    except Exception as e:
-        logger.warning(f"fulltext index (concept) note: {e}")
-    if env("EMBEDDING_API_KEY"):
-        try:
-            dim = int(env("EMBEDDING_DIM", "1024"))
-            db.execute_and_fetch(
-                "CREATE VECTOR INDEX ref_section_vector IF NOT EXISTS FOR (n:Section) ON (n.embedding) "
-                f"OPTIONS {{indexConfig: {{`vector.dimensions`: {dim}, `vector.similarity_function`: 'cosine'}}}}"
-            )
-        except Exception as e:
-            logger.warning(f"vector index note: {e}")
-
-
 def ingest():
     db = get_db(write=True)
-    summary = {"sections": 0, "concepts": 0, "book_edges": 0, "embedded": 0}
+    summary = {"sections": 0, "concepts": 0, "book_edges": 0}
     concepts = {r["name"] for r in db.execute_and_fetch("MATCH (c:Concept) RETURN c.name AS name")}
     logger.info(f"loaded {len(concepts)} existing concepts for COVERS matching")
-    _ensure_indexes(db)
 
     # PHASE 1: parse all books into memory (no db writes yet)
     books = []
@@ -201,14 +175,9 @@ def ingest():
         if not book_rows:
             logger.warning(f"Book node {book_id} not found in graph — skipping")
             continue
-        bodies = [s.body for s in sections]
-        vecs = embed(bodies)
         for idx, sec in enumerate(sections):
             props = {"id": f"{book_id}::{sec.section_id}", "book": book_id, "chapter": sec.chapter,
                      "title": sec.title, "body": sec.body, "seq": idx, "source": str(path)}
-            if vecs:
-                props["embedding"] = vecs[idx]
-                summary["embedded"] += 1
             books.append((book_id, props, sec))
 
     # PHASE 2: write everything in batches (avoid lazy-generator clobbering)

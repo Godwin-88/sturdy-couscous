@@ -104,6 +104,10 @@ SETTINGS: Dict[str, Setting] = {
     "enforce_drawdown_size_cap": Setting("Cut size to respect the largest loss you accept", False, 9, bool),
     "largest_loss_accepted": Setting("Largest loss you accept at any time, share of equity", 0.20, 9, float, 0.01, 0.99),
     "goal_gain": Setting("Gain you aim for, share of equity", 1.0, 9, float, 0.01, 100),
+    "chat_runs_a_day": Setting("Questions the chat agent may answer in a day", 100.0, 9, float, 0, 10_000),
+    "chat_usd_a_day": Setting("Dollars the chat agent may spend in a day, 0 for no limit; needs the two prices below", 0.0, 9, float, 0, 1000),
+    "chat_usd_per_million_in": Setting("What your AI model charges for a million tokens read, 0 if you do not know", 0.0, 9, float, 0, 1000),
+    "chat_usd_per_million_out": Setting("What your AI model charges for a million tokens written, 0 if you do not know", 0.0, 9, float, 0, 1000),
     "goal_years": Setting("Years you give it", 10.0, 9, float, 0.25, 50),
 }
 

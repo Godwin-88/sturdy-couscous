@@ -2054,6 +2054,19 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **Found on the way:** a company bought for cash broke the download of all prices asked for with it, and a list of dividends stopped at 1,000 entries without a word (1,739 for 40 companies over 16 years). Both are repaired.
 - **Left for part c:** NR6 (the principles are in the graph; the figures do not open them yet), AIR2, AIR5.
 
+### 14.19 Step 10 as built, part c: AIR2, NR6, AIR5
+
+- **A search that finds the theory** (AIR2, `agent/theory.py`, `evals/retrieval.py`): one text index with English word stems over concepts, principles and sections of loaded books, and the meaning of each text as a vector from a small model inside our own image. No key, no outside service, no telemetry: the outside embedding service is removed. The two rankings are joined by reciprocal rank.
+- **Measured on 105 questions** (45 of the quiz, 60 from the principles; the right page among the first 8): the old search returned nothing, because its index was never made. Words alone 61%; with vectors **74% ± 4%**, so vectors stay. A larger model (75%) and a second model that ranks again (78%) gained no more than one standard error and were left out.
+- **74% is under the 80% asked for, so the chat may not cite theory.** A page is shown as "may fit" and has no source id; a number from it is not confirmed. `theory_measured.json` decides, and the same command measures again when the texts improve. The quiz is the weak part (56%): its questions often name what the linked concept's definition does not.
+- **A missing index is an error**, on the Health page and in the answer. It is made when the API starts and when the graph is loaded.
+- **Every figure can say why** (NR6, `graph/schema/figures.cypher`, `GET /graph/reason`): 42 figures open their principles, with book and page, and their formula, from the information mark. Loss on a bad day, the chance that a signal has skill, the hedge band and the expected cost are among them. Value at risk, cost and band got formulas with worked examples that the tests calculate. The band in use is a fixed number of shares; the one from cost and gamma comes with step 11.
+- **Every question on record** (AIR5, `agent/runs.py`, migration 029, Operate, Agents, Chat): model, version of the instructions, tools and attempts with their times, tokens, cost, reason for the end, numbers confirmed. 60 seconds; one more try after a passing fault, then the second model, then "not available" without any number. 100 questions in 24 hours until you choose; a limit in dollars needs the prices of your model, and without them nothing is spent. The stop button ended a hanging request after 0.13 seconds.
+- **60 test cases, each asked five times** (`evals/fe_agent_eval.py`): a case counts only when all five are right; Wilson's interval stands beside the share. A model and its instructions are live with 54 of 60 and no hostile case failed. Before that the chat answers, says that it is untested, and drafts no orders.
+- **Different from the plan:** the record is under Operate, Agents and not under Research, because the other agents are there.
+- **Not done:** no AI model is set up on this platform, so none has been tested yet. The command is on the page.
+- **Found on the way:** the floating "Close" covered the chat's Send button.
+
 ## 15. Solution architecture
 
 *The same plan, seen as a solution architect sees it. The canvas in `centiwise-gateway/docs/reference/seedgraph.cypher` supplies the domains and capabilities. Its own epics and features are empty placeholders and are not used: every epic below is new and written from this plan.*

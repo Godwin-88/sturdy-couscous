@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, Field
 
-from agent import contracts
+from agent import contracts, runs
 from agent.trading import alarms, cases, health, market, prices, promises
 from routes.trading import _jsonable, require_admin
 
@@ -35,6 +35,14 @@ def get_health() -> Dict[str, Any]:
         with reports() as conn:
             kept = [_jsonable(p) for p in promises.measure(conn, time.time())]
     return {"ready": all(p["ok"] is not False for p in parts), "parts": parts, "promises": kept}
+
+
+@router.get("/chat")
+def get_chat(limit: int = Query(100, ge=1, le=500)) -> Dict[str, Any]:
+    """The chat agent: limits of the day, tests of the model, and its last questions (plan AIR5)."""
+    with reports() as conn:
+        got = runs.view(conn, limit)
+    return {**_jsonable({k: v for k, v in got.items() if k not in ("runs", "test", "today")}), "today": _jsonable(got["today"]), "test": got["test"] and _jsonable(got["test"]), "runs": [_jsonable(r) for r in got["runs"]]}
 
 
 @router.get("/events")

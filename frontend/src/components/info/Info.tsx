@@ -2,7 +2,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { Info as Mark } from "lucide-react";
-import { explain, type Entry } from "@/lib/glossary";
+import { explain, REASONS, type Entry } from "@/lib/glossary";
+import { kgApi, type Reason } from "@/lib/api";
 
 /** How much the reader wants to be told. "off" hides every mark. Kept on this computer. */
 export const LEVELS = ["novice", "competent", "expert", "master"] as const;
@@ -15,11 +16,29 @@ export function setLevel(v: Level | "off") { now = v; try { localStorage.setItem
 export const useLevel = () => useSyncExternalStore(f => { heard.add(f); return () => heard.delete(f); }, () => now);
 
 const WIDTH = 340;
+const asked = new Map<string, Promise<Reason>>();
+const reason = (term: string) => { let r = asked.get(term); if (!r) { r = kgApi.reason(term); r.catch(() => asked.delete(term)); asked.set(term, r); } return r; };
+
+/** Why the figure is worked out as it is: principle, formula and book page from the knowledge graph. */
+function Why({ term, onSize }: { term: string; onSize: () => void }) {
+  const [r, setR] = useState<Reason>(), [error, setError] = useState(false);
+  useEffect(() => { let here = true; reason(term).then(x => here && setR(x), () => here && setError(true)); return () => { here = false; }; }, [term]);
+  useEffect(onSize, [r, error]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (error) return <p role="alert" className="mt-2 text-amber-300">The knowledge graph does not answer, so the reason is not known now.</p>;
+  if (!r) return <p className="mt-2 text-slate-400">Looking it up…</p>;
+  if (!r.tenets.length && !r.formulas.length) return <p className="mt-2 text-slate-300">No principle is linked to this figure yet.</p>;
+  return (
+    <div className="mt-2 max-h-64 space-y-2.5 overflow-y-auto" data-testid="why">
+      {r.formulas.map(f => <div key={f.id}><div className="font-medium text-slate-100">{f.name ?? "Formula"}</div><code className="block whitespace-pre-wrap break-words font-mono text-xs text-slate-200">{f.expression}</code>{f.source && <div className="text-xs text-slate-400">{f.source}</div>}</div>)}
+      {r.tenets.map(t => <div key={t.id}><p className="text-slate-100">{t.definition}</p>{t.here && <p className="text-slate-300">Here: {t.here}</p>}<div className="text-xs text-slate-400">{[t.book, t.place].filter(Boolean).join(", ")}</div></div>)}
+    </div>);
+}
 
 /** The mark ⓘ: hover or focus shows the explanation, a click keeps it open, Escape closes it. */
-export function Info({ entry, name, children }: { entry: Entry; name: string; children?: ReactNode }) {
+export function Info({ entry, name, term, children }: { entry: Entry; name: string; term?: string; children?: ReactNode }) {
   const level = useLevel(), id = useId();
   const at = useRef<HTMLSpanElement>(null), card = useRef<HTMLDivElement>(null), timer = useRef<number>();
+  const [why, setWhy] = useState(false), [size, setSize] = useState(0);
   const [open, setOpen] = useState(false), [kept, setKept] = useState(false), [place, setPlace] = useState<{ left: number; top: number }>();
   const soon = (v: boolean, ms: number) => { window.clearTimeout(timer.current); timer.current = window.setTimeout(() => setOpen(v), ms); };
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -28,7 +47,8 @@ export function Info({ entry, name, children }: { entry: Entry; name: string; ch
     if (!shown) { setPlace(undefined); return; }
     const r = at.current!.getBoundingClientRect(), h = card.current?.offsetHeight ?? 160, w = Math.min(WIDTH, window.innerWidth - 16);
     setPlace({ left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)), top: r.bottom + 6 + h > window.innerHeight && r.top > h + 12 ? r.top - h - 6 : r.bottom + 6 });
-  }, [shown, level]);
+  }, [shown, level, size]);
+  useEffect(() => { if (!shown) setWhy(false); }, [shown]);
   useEffect(() => {
     if (!shown) return;
     const close = () => { setOpen(false); setKept(false); };
@@ -51,6 +71,7 @@ export function Info({ entry, name, children }: { entry: Entry; name: string; ch
           className="fixed z-[80] rounded-lg border border-slate-500 bg-slate-800 p-3 text-left text-[13px] font-normal normal-case leading-relaxed tracking-normal text-slate-200 shadow-xl">
           <div className="font-semibold text-slate-100">{name}</div>
           <p className="mt-1 whitespace-pre-line">{entry[level]}</p>
+          {term && (why ? <Why term={term} onSize={() => setSize(s => s + 1)} /> : <button type="button" data-testid="why-open" onClick={() => { setKept(true); setWhy(true); }} className="mt-2 text-brand-400 hover:underline">Why is it worked out like this?</button>)}
           <div role="group" aria-label="How much to explain" className="mt-2.5 flex gap-1 border-t border-slate-600 pt-2">{LEVELS.map(l => (
             <button key={l} type="button" aria-pressed={l === level} onClick={() => { setKept(true); setLevel(l); }}
               className={clsx("rounded px-1.5 py-0.5 text-xs", l === level ? "bg-brand-600 text-white" : "text-slate-300 hover:bg-slate-700")}>{LEVEL_NAME[l]}</button>))}</div>
@@ -63,7 +84,7 @@ export function Info({ entry, name, children }: { entry: Entry; name: string; ch
 export function Term({ children, id }: { children: ReactNode; id?: string }) {
   const key = id ?? (typeof children === "string" ? children : Array.isArray(children) ? children.join("") : "");
   const entry = explain(key);
-  return entry ? <Info entry={entry} name={entry.name ?? (typeof children === "string" ? children : key)}>{children}</Info> : <>{children}</>;
+  return entry ? <Info entry={entry} name={entry.name ?? (typeof children === "string" ? children : key)} term={REASONS.has(key.trim().toLowerCase()) ? key.trim().toLowerCase() : undefined}>{children}</Info> : <>{children}</>;
 }
 
 /** One figure: its name with the explanation, the value, and a short remark. */

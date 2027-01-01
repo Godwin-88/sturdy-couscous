@@ -63,9 +63,15 @@ def _shortfall(x: Inputs) -> float:
     return float(var.var_historical(np.asarray(x["returns"], float), alpha=1 - x["confidence"]).es)
 
 
+def _trade_cost(x: Inputs) -> float:
+    from .quant import gateway
+    c = gateway.transaction_cost(x["price"], x["quantity"], side="buy", daily_vol=x["volatility_day"], adv=x["volume_day"], fee_bps=x["fee_bps"], default_half_spread_bps=x["half_spread_bps"])
+    return float(c.half_spread + c.impact + c.fees)
+
+
 FUNCTIONS: Dict[str, Callable[[Inputs], float]] = {
     "option_price": _greek("price"), "option_delta": _greek("delta"), "option_gamma": _greek("gamma"), "option_theta_year": _greek("theta", 365.0), "option_vega_unit": _greek("vega", 100.0),
-    "option_worth": _worth, "factor_beta": _line(1), "factor_alpha": _line(0), "mean_correlation": _alike, "absorption_ratio": _absorbed, "expected_shortfall": _shortfall,
+    "option_worth": _worth, "factor_beta": _line(1), "factor_alpha": _line(0), "mean_correlation": _alike, "absorption_ratio": _absorbed, "expected_shortfall": _shortfall, "trade_cost": _trade_cost,
 }
 
 
