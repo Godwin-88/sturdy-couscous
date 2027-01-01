@@ -483,3 +483,22 @@ def calibration():
 
     with connect() as conn:
         return {"report": store.calibration_report(conn)}
+
+
+@router.get("/evidence")
+def evidence():
+    """What each source's record proves, what is still needed and when, worked out after the last session (trading/proof.py)."""
+    from agent.trading import proof
+
+    with connect() as conn:
+        got = proof.latest(conn)
+    return got or {"session": None, "why": "No session was worked out yet. The agent does it after each close."}
+
+
+@router.get("/evidence/{source}")
+def evidence_days(source: str, limit: int = 250):
+    """Its skill session by session: the correlation of its scores with what came, newest last, and its newest scores."""
+    from agent.trading import proof
+
+    with connect() as conn:
+        return proof.days(conn, source, max(1, min(limit, 1000)))

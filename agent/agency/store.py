@@ -48,6 +48,9 @@ def record_predictions(
     """
     rows = [(src, tk, float(z), None) for src, tk, z in raw]
     rows += [("ensemble", e["ticker"], float(e["score"]), e.get("win_prob")) for e in ensemble]
+    from . import promotion
+    allowed = promotion.may_record(conn, {r[0] for r in rows})      # a model without an admitted card says nothing (QMR4)
+    rows = [r for r in rows if r[0] in allowed]
     session, market_open = sessions.place(now)
     due_session = sessions.add(session, horizon_days)
     n = 0

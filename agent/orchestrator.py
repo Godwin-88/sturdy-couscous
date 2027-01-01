@@ -44,7 +44,7 @@ from kg_signal_generator import KGSignalGenerator
 from common import events
 from common.db import connect
 from hedge_agent import HedgeAgent
-from trading import edges, register, scores, screener, vol
+from trading import breadth, edges, register, scores, screener, vol
 from dreamdex_agent import DreamDEXAgent
 from creditgraph_agent import CreditGraphAgent
 from defi_agent import DeFiAgent
@@ -747,6 +747,7 @@ class Orchestrator:
             try:
                 await asyncio.to_thread(screener.refresh)
                 await asyncio.to_thread(edges.refresh)       # the links between companies, once a week
+                await asyncio.to_thread(breadth.refresh)     # 200 stocks forecast without orders, and what each record proves
             except Exception as exc:
                 logger.warning(f"asset list not refreshed: {exc}")
         self._screening = asyncio.create_task(work())

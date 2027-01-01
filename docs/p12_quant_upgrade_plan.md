@@ -2032,6 +2032,17 @@ Built on the branch `graphalpha-step-4a`; not on the running platform yet.
 - **Owner settings of step 7 now reach the risk check:** the worst scenario, the loss of all options and the charge of a model scored bad were stored and not used. Their defaults are the limits already in force, so nothing changed by itself.
 - **Moved to step 10:** the market, sector and style limits of the 200-stock book (FPR2), because that book does not exist yet. The engine's constraints and the builder's market limit are in place.
 
+### 14.17 Step 10 as built, part a: QMR1, SR7, FR1, HMR3, QMR4, TUR1, TUR2
+
+- **200 stocks, no orders** (QMR1, `agent/trading/breadth.py`, engine 0.8.0 `alpha.behaviour`): the 200 stocks with the largest median dollars traded, above $10 and with two years of prices, chosen again each quarter; earlier members keep their dates. After each close every stock gets its slopes to market and sector, its scores and the cost of both legs. A forecast that comes after the next close is not made.
+- **Three signals** (SR7): five-day reversal, twelve-month momentum and the drift after a jump, all on returns less market and sector. Five sessions later each is scored on what market and sector do not explain.
+- **What a record proves** (FR1, HMR3, TUR1, `proof.py`, Research, Signals): results so far, how many separate ones they are worth, how many the measured skill needs, and the session on which they could be there. Old results fade by half in a year, so a record has a ceiling: a skill of .015 on 200 stocks is **never** proven at the pace that was measured in 9.4, and the page says "never", not a date.
+- **The simplest answers first** (FR1, HMR3): each source's direction is tested against always up, always down and as last time (Pesaran and Timmermann); the volatility forecast of each instrument against last week, the average so far, its slope and its distribution.
+- **Known things in disguise** (TUR2): what is left of a skill once momentum, reversal, market and sector are out. If it is lower by more than its error, the weight uses the lower figure. It never raises a weight.
+- **Models need a card** (QMR4, `promotion.admit`): a source named `model:…` records nothing until it beats equal weights and a linear regression on ordered folds with a gap, and does not know its training years by heart. Both the request and the card are kept.
+- **Past years** (`backtest/signals_past.py`): the same engine function on old prices. It can rule a signal out, never in, because today's large companies all survived.
+- **Not built, and why:** the orders of the 200-stock book with its market, sector and style limits (FPR2). No signal is proven, so there is nothing to trade; the page shows what such a book would hold and that its market and sector hedges leave nothing open. The trading leg follows the first proof.
+
 ## 15. Solution architecture
 
 *The same plan, seen as a solution architect sees it. The canvas in `centiwise-gateway/docs/reference/seedgraph.cypher` supplies the domains and capabilities. Its own epics and features are empty placeholders and are not used: every epic below is new and written from this plan.*

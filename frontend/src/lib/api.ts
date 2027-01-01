@@ -1803,6 +1803,24 @@ export interface HedgeLine {
   symbol: string; net_delta: number | null; trade: number; reason: string; gamma: number | null; spot: number | null;
 }
 
+/** What one source's record proves so far (agent/trading/proof.py). */
+export interface SourceEvidence {
+  source: string; kind: "own" | "relative"; horizon: number; results: number; sessions: number; separate: number; ic: number | null; ic_error: number | null; ic_after_costs: number | null;
+  p_skill: number; p_after_costs: number; proven: boolean; says: string; needed: number | null; ready: string | null;
+  direction: { n: number; hits: number; base_rate: number; visible: number; admitted: boolean; why: string } | null; remainder: { ic: number | null; differs?: boolean; why?: string } | null;
+}
+interface StudySkill { ic: number; t: number; separate: number; results: number }
+export interface EvidenceReport {
+  session: string | null; why?: string; at?: string | null; half_life?: number; needs?: number; sources?: SourceEvidence[];
+  pairs?: { a: string; b: string; sessions: number; scores?: number | null; profit?: [number, number, number] | null }[];
+  breadth?: { names: number; since: string | null; forecasts: number; scored: number; measured: { rho: number; names: number; sessions: number } | null; a_year: number | null; years: { ic: number; needed: number; years: number; with_fading: number | null }[] };
+  book?: { session: string; names: number; net: number; market: number; funds: Record<string, number>; left_market: number; left_sector: number } | null;
+  volatility?: { symbol: string; why?: string; spread?: { outer: number; faults: string[] } | null;
+    value?: { enough: boolean; against_no_change: number | null; against_base_rate: number | null; slope: { estimate: number; se: number } | null; faults: string[] } }[];
+  study?: { at: string; result: { first: string; last: string; names: number; signals: Record<string, { whole: StudySkill; after_costs: StudySkill; first_half: StudySkill; second_half: StudySkill }> } } | null;
+}
+export interface EvidenceDays { source: string; days: { session: string; names: number; gross: number; net: number }[]; scores: { symbol: string; score: number; fund: string | null; session: string; due_session: string }[] }
+
 export interface StrategySummary {
   strategy: string;
   status: "shadow" | "paper" | "live" | "n/a";
@@ -2004,6 +2022,8 @@ export const tradingApi = {
   putLossPlan: (strategy: string, body: { halve_at: number; stop_at: number; reason: string; run_id?: string }) =>
     adminFetch<LossPlanView>(`/trading/strategies/${encodeURIComponent(strategy)}/loss-plan`, { method: "PUT", body: JSON.stringify(body) }),
   calibration: () => apiFetch<CalibrationReport>("/trading/calibration"),
+  evidence: () => apiFetch<EvidenceReport>("/trading/evidence"),
+  evidenceDays: (source: string) => apiFetch<EvidenceDays>(`/trading/evidence/${encodeURIComponent(source)}`),
   promote: (strategy: string, requested: "shadow" | "paper" | "live") =>
     adminFetch<PromotionDecision>(`/trading/strategies/${encodeURIComponent(strategy)}/promote`, {
       method: "POST", body: JSON.stringify({ requested }),
