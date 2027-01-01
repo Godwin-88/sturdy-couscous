@@ -12,7 +12,7 @@ concurrency:
 env:
   # Rust quant_engine commit. Keep identical to QUANT_ENGINE_REF in api/Dockerfile
   # and agent/Dockerfile (tests/test_quant_engine_pin.py enforces it).
-  QUANT_ENGINE_REF: 975a4cf19637d66f83f8192c0dd4b0a45b1467ea  # quant_engine 0.7.0: whole-book decisions (plan step 9)
+  QUANT_ENGINE_REF: 975a4cf19637d66f83f8192c0dd4b0a45b1467ea  # quant_engine 0.8.0: evidence of each signal, formulas, networks (plan step 10)
 
 jobs:
   test:
