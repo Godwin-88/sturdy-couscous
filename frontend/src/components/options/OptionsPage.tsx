@@ -15,7 +15,7 @@ import { Hedge } from "./Hedge";
 import { Ideas } from "./Ideas";
 import { PositionPane } from "./PositionPane";
 import { daysTo, expiryName, field, type Opt, parseOcc, positionUrl, useOptions, VIEWS } from "./query";
-import { Volatility } from "./Volatility";
+import { PremiumView, Volatility } from "./Volatility";
 
 /** Invest, Options: names and expiries on the left, the chain and its views in the middle, the position being built on the right. */
 export default function OptionsPage() {
@@ -97,6 +97,7 @@ function One({ q, name }: { q: Opt; name: string }) {
             className={clsx("whitespace-nowrap border-b-2 px-3 py-2 text-sm", v.id === q.view ? "border-brand-400 text-slate-100" : "border-transparent text-slate-400 hover:text-slate-200")}>{v.label}</button>)}</div>
         </header>
         <div className="min-h-0 flex-1 overflow-auto"><ErrorBoundary name="This view">
+          {q.view === "volatility" && name && <PremiumView name={name} />}
           {dates.error ? <Failed what="The options of this name could not be read" error={dates.error} /> : dates.data && !list.length ? <p className="p-4 text-sm text-slate-300">No options on {name} are listed at Alpaca.</p>
             : q.view === "ideas" ? <Ideas q={q} /> : q.view === "hedge" ? <Hedge q={q} />
             : needsChain && chain.error && !kept ? <Failed what="The chain could not be read" error={chain.error} />

@@ -77,6 +77,16 @@ def _register():
     return register
 
 
+def _vol():
+    try:
+        from agent.trading import vol
+    except ModuleNotFoundError as e:
+        if e.name not in ("agent", "agent.trading"):
+            raise
+        from trading import vol
+    return vol
+
+
 def _marks():
     try:
         from agent.trading import marks
@@ -249,15 +259,14 @@ class RiskAgent:
     def _edge(self, signal: dict, nav: float, price: float, position_cap: float):
         """Confidence, net edge and Kelly fraction of NAV (Rust `alpha.edge`), and the cost.
 
-        σ is √H times the volatility of the last 60 daily returns, H the forecast horizon
-        in sessions. The cost is charged at the largest size the cap allows, so it is
+        σ is √H times the daily volatility forecast for the next H sessions (`trading/vol.py`), H the
+        forecast horizon. A name too young for a forecast uses its last 60 daily returns. The cost is charged at the largest size the cap allows, so it is
         never understated. No evidence, volatility or price: no bet.
         """
         q, cfg = _quant(), _agency_config()
         ev = signal.get("evidence") or {}
-        rets = self.last_returns_history.get(signal.get("ticker"), [])[-60:]
-        vol = float(np.std(rets, ddof=1)) if len(rets) >= 20 else None
         horizon = cfg.HORIZON_DAYS
+        vol = self._daily_vol(signal.get("ticker"), horizon)
         cost = None
         if vol and nav > 0 and price > 0:
             short = signal.get("direction") == "sell"
@@ -270,6 +279,17 @@ class RiskAgent:
                             cost.round_trip if cost is not None else None, cfg.EDGE_SPREAD,
                             cfg.KELLY_MULTIPLIER, rw if isinstance(rw, (int, float)) else None)
         return edge, cost
+
+    def _daily_vol(self, ticker, horizon: int) -> float | None:
+        v = _vol()
+        try:
+            return v.forecast(ticker, horizon)["daily"]
+        except v.NoVolatility as exc:
+            logger.info(f"no volatility forecast: {exc}")
+        except Exception as exc:
+            logger.warning(f"volatility forecast of {ticker} failed: {type(exc).__name__}: {exc}")
+        rets = self.last_returns_history.get(ticker, [])[-60:]
+        return float(np.std(rets, ddof=1)) if len(rets) >= 20 else None
 
     def _adv(self, ticker) -> float | None:
         """20-day mean daily volume in shares, or None if unavailable."""

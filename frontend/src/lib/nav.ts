@@ -75,6 +75,7 @@ export const SECTIONS: Section[] = [
       { id: "templates", label: "Templates" },
     ],
   },
+  { id: "marketstate", label: "Market state", subviews: [{ id: "history", label: "History" }, { id: "model", label: "Model" }] },
   { id: "analytics", label: "Analytics" },
   { id: "hypotheses", label: "Hypotheses", entityNoun: "Hypothesis" },
   {
@@ -191,6 +192,7 @@ export const PLACES: Place[] = [
 
   { menu: "research", path: "research/signals", label: "Signals", section: "controls", sub: "strategies" },
   { menu: "research", path: "research/backtests", label: "Backtests", section: "backtest" },
+  { menu: "research", path: "research/state", label: "Market state", section: "marketstate" },
   { menu: "research", path: "research/market", label: "Market", section: "analytics" },
   { menu: "research", path: "research/news", label: "News", section: "intelligence" },
   { menu: "research", path: "research/experiments", label: "Experiments", section: "hypotheses" },

@@ -133,7 +133,9 @@ class EventEngine:
         hyg = w.get("HYG", pd.Series(dtype=float))
         if spy.empty or len(spy) < 22:
             return "LowVolatility"
-        vix_now = float(vix.iloc[-1]) if not vix.empty else 20.0
+        if vix.dropna().empty:
+            return "Neutral"        # not known: no invented level
+        vix_now = float(vix.dropna().iloc[-1])
         ret_21 = float(spy.pct_change(21).iloc[-1]) if len(spy) > 21 else 0.0
         vol_21 = float(spy.pct_change().rolling(21).std().iloc[-1] * np.sqrt(252)) if len(spy) > 21 else 0.1
         ma_200 = float(spy.rolling(200).mean().iloc[-1]) if len(spy) >= 200 else float(spy.mean())

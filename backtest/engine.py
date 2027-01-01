@@ -137,7 +137,9 @@ def classify_regime(prices, idx):
     if spy.empty or len(spy) < 22:
         return "LowVolatility"
     
-    vix_now = float(vix.iloc[-1]) if not vix.empty else 20.0
+    if vix.dropna().empty:
+        return "Neutral"            # not known: no invented level
+    vix_now = float(vix.dropna().iloc[-1])
     ret_21  = spy.pct_change(21).iloc[-1]
     vol_21  = spy.pct_change().rolling(21).std().iloc[-1] * np.sqrt(252)
     ma_200  = spy.rolling(200).mean().iloc[-1] if len(spy) >= 200 else spy.mean()

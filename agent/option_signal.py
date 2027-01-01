@@ -33,17 +33,17 @@ except ImportError:  # pragma: no cover
     from option_utils import build_contract_symbol, parse_contract_symbol  # type: ignore
 
 try:
-    from agent.trading import marks, option_view as view
+    from agent.trading import marks, option_view as view, vol
 except ModuleNotFoundError as e:
     if e.name not in ("agent", "agent.trading"):
         raise
-    from trading import marks, option_view as view  # type: ignore
+    from trading import marks, option_view as view, vol  # type: ignore
 
 from common.db import connect
 from common.graph import get_db
 
 REGIME_CACHE_TTL = float(os.getenv("OPTION_REGIME_CACHE_TTL", "300"))
-_regime_cache: dict = {"at": 0.0, "regime": "Neutral", "confidence": 0.0}
+_regime_cache: dict = {"at": 0.0, "regime": "Unknown", "confidence": 0.0}
 
 MULT = 100
 
@@ -104,12 +104,12 @@ async def current_regime() -> dict:
         out = await agent.run()
         _regime_cache = {
             "at": now,
-            "regime": out.get("regime", "Neutral"),
-            "confidence": float(out.get("confidence", 0.0)),
+            "regime": out.get("regime", "Unknown"),
+            "confidence": float(out.get("confidence") or 0.0),
         }
     except Exception as e:
         logger.warning(f"regime lookup failed for options suggestions: {e}")
-        _regime_cache = {"at": now, "regime": "Neutral", "confidence": 0.0}
+        _regime_cache = {"at": now, "regime": "Unknown", "confidence": 0.0}
     return {"regime": _regime_cache["regime"], "confidence": _regime_cache["confidence"]}
 
 
@@ -361,13 +361,14 @@ def _spot(rows: list[dict]) -> float | None:
     return next((float(r["spot"]) for r in rows if r.get("spot")), None)
 
 
-def _iv_rank(row: dict, rows: list[dict]) -> float | None:
-    """Cross-sectional IV percentile of this contract within its chain."""
-    ivs = sorted(float(r.get("implied_volatility") or 0.0) for r in rows if r.get("implied_volatility"))
-    iv = row.get("implied_volatility")
-    if iv is None or not ivs:
+def _iv_rank(underlying: str) -> float | None:
+    """Implied volatility against its own last year (plan HR5); None until 60 days are stored. The place of one
+    strike among the others of the same day says nothing about dear or cheap: that is only the smile."""
+    try:
+        return vol.iv_rank(underlying)
+    except Exception as exc:
+        logger.warning(f"no implied-volatility history of {underlying}: {type(exc).__name__}")
         return None
-    return float(np.searchsorted(ivs, float(iv)) / max(len(ivs), 1))
 
 
 def _liquidity(row: dict) -> bool:
@@ -764,7 +765,7 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
     cards: list[dict] = []
     rejected: list[dict] = []
     chain_label = f"{dte}DTE/{contract_type}"
-    spot = _spot(rows_c + rows_p)
+    spot, iv_rank = _spot(rows_c + rows_p), _iv_rank(underlying)
 
     for strat in kg:
         method = strat["method"]
@@ -810,7 +811,7 @@ def _build_cards(rows_c: list[dict], rows_p: list[dict], kg: list[dict],
         max_profit = None if best is None else best - cost / 2
         if unlimited:
             notes.append(f"Unlimited loss; {max_loss:.0f} if the price doubles")
-        raw_score = _score(method, legs[0], strat["weight"], _iv_rank(legs[0], rows_c + rows_p),
+        raw_score = _score(method, legs[0], strat["weight"], iv_rank,
                            dte, all(_liquidity(l) for l in legs))
         # ── Loss-aversion hard gate (leave the account, not the strategy) ─────
         max_loss_pct_nav = (max_loss / nav) * 100.0 if nav > 0 and max_loss > 0 else 0.0

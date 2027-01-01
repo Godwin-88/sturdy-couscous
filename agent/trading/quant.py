@@ -13,7 +13,8 @@ from typing import Mapping, Optional, Sequence
 try:
     from quant_engine import alpha  # noqa: F401  (re-exported: forecast combination, skill, calibration)
     from quant_engine import options  # noqa: F401  (one contract: Greeks, implied volatility, quote tests, costs)
-    from quant_engine.risk import gateway
+    from quant_engine import vol  # noqa: F401  (forecast, surface, implied variance, cone)
+    from quant_engine.risk import gateway, regime  # noqa: F401  (regime: the state of the market)
 except ImportError as exc:  # pragma: no cover - exercised only when missing
     raise ImportError(
         "GraphAlpha needs the quant_engine library (Rust pricing and risk engine). "
@@ -102,5 +103,7 @@ __all__ = [
     "incremental_var",
     "options",
     "portfolio_var",
+    "regime",
     "size_position",
+    "vol",
 ]
