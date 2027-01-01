@@ -183,6 +183,31 @@ services:
     command: python3 orchestrator.py
     restart: unless-stopped
 
+  # ── Research: models are fitted here and nowhere else, once a quarter (optional; profiles:[research]) ──
+  research:
+    build:
+      context: ./research
+      dockerfile: Dockerfile
+      additional_contexts:
+        base: service:api
+    container_name: graphalpha-research
+    <<: *logs
+    env_file: .env
+    environment:
+      - POSTGRES_USER=ga_app
+      - POSTGRES_PASSWORD=${POSTGRES_APP_PASSWORD:?run ./start.sh, which creates it}
+      - OMP_NUM_THREADS=2
+    volumes:
+      - ./research:/app/research:ro
+      - ./agent:/app/agent:ro
+      - ./backtest:/app/backtest:ro
+      - ./common:/app/common:ro
+    command: python -m research.quarterly
+    cpus: 2
+    mem_limit: 2500m
+    restart: unless-stopped
+    profiles: ["research"]
+
   # ── Interactive Brokers Gateway (paper trading) ────────────────────────────
   ib-gateway:
     image: ghcr.io/unusualalpha/ib-gateway-docker:latest

@@ -748,7 +748,7 @@ cd graphalpha
    the API imports the Rust engine
 
 ```bash
-./start.sh --with dreamdex,monitoring   # optional: dreamdex, monitoring, creditgraph, web3, ibkr
+./start.sh --with dreamdex,monitoring   # optional: dreamdex, monitoring, research, creditgraph, web3, ibkr
 ./start.sh --rebuild                    # after QUANT_ENGINE_REF or requirements change
 ./start.sh status                       # containers, health
 ./start.sh logs api                     # follow one service

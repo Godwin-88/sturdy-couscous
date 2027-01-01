@@ -491,11 +491,13 @@ class Orchestrator:
     def _keep_hedge_steps(self, state: dict) -> None:
         """Hedge or wait, with its probability and what came of it (plan SBR1). Losing it changes nothing in the cycle."""
         try:
-            from trading import market, steps
+            from trading import learned, market, steps
             from trading.db import connect
             if market.is_open(time.time()):
                 with connect() as conn:
                     steps.hedges(conn, state)
+                with connect() as conn:
+                    learned.daily(conn, state, time.time())
         except Exception as exc:
             logger.warning(f"the hedge steps were not kept: {type(exc).__name__}: {exc}")
 

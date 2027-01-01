@@ -87,7 +87,7 @@ class Setting:
 
 
 WITH_PROOF = 99  # needs a proven signal first: no step of the plan switches it on
-BUILT = 13  # steps of the plan in force; a later setting is stored but not used yet
+BUILT = 14  # steps of the plan in force; a later setting is stored but not used yet
 SETTINGS: Dict[str, Setting] = {
     "require_evidence": Setting("No trades until a source has shown skill", True, 4, bool),
     "evidence_half_life": Setting("Sessions until old evidence counts half", 252.0, 1, float, 20, 5000),
@@ -109,6 +109,7 @@ SETTINGS: Dict[str, Setting] = {
     "chat_usd_a_day": Setting("Dollars the chat agent may spend in a day, 0 for no limit; needs the two prices below", 0.0, 9, float, 0, 1000),
     "chat_usd_per_million_in": Setting("What your AI model charges for a million tokens read, 0 if you do not know", 0.0, 9, float, 0, 1000),
     "chat_usd_per_million_out": Setting("What your AI model charges for a million tokens written, 0 if you do not know", 0.0, 9, float, 0, 1000),
+    "explore_share": Setting("Share of paper hedges on which a learned rule may be tried", 0.0, 14, float, 0, 0.10),
     "goal_years": Setting("Years you give it", 10.0, 9, float, 0.25, 50),
 }
 

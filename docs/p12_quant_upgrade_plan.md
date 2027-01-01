@@ -1,6 +1,6 @@
 # P12: Quantitative Upgrade Plan
 
-**Status:** all 24 books done (2026-12-31). Steps 1 to 13 of [section 14](#14-order-of-work) are built, tested and on `main`; each has its "as built" section from [14.6](#146-steps-1-to-4-as-built) to [14.22](#1422-step-13-as-built-sr11-qmr6-nr8-nr9). Next: step 14 (learning agents).
+**Status:** all 24 books done (2026-12-31). All 14 steps of [section 14](#14-order-of-work) are built, tested and on `main`; each has its "as built" section from [14.6](#146-steps-1-to-4-as-built) to [14.23](#1423-step-14-as-built-gdr6-sbr3-sbr4-air6-sbr5-waits). Left: what only the owner or time can bring (14.23).
 **Architecture:** 12 domains, 43 epics, 92 features, 144 user stories and 291 acceptance criteria in [section 15](#15-solution-architecture).
 **Reading source:** `Strategic reading timetable.xlsx` (12 weeks from 2026-12-28).
 **Code:** GraphAlpha (`agent/`, `api/`, `backtest/`) and the Rust `quant_engine` (psychic-invention, `src/`).
@@ -2110,6 +2110,25 @@ Migration 032; `agent/trading/overrides.py`, `common/others.py`; Protect, Overri
 - **Before others use it** (NR8, NR9): duties for each country and service with a person and a date, legal clearances with who signed and until when, and consent of each person for each purpose. The database itself refuses a second account without a clearance in force and all duties done, whoever asks. All are empty: what the law asks is for a lawyer to say.
 - **Not built: other markets** (AR4). It needs a second broker, which is the owner's choice. Until then, funds listed in the US in dollars.
 - **Limits of this:** sales by hedges and expiries are not overrides. A reason can be a poor one; nobody checks it but you. Decisions come in groups, so the true error of the average is larger than the one shown.
+
+### 14.23 Step 14 as built: GDR6, SBR3, SBR4, AIR6; SBR5 waits
+
+Migration 033; `research/`, `agent/trading/learned.py`, `agent/research_team.py`, `evals/research_team.py`; Research, Learning. Engine 0.11.0 (`rl/correct.rs`, `rl/gates.rs`, `graph/net.rs`). Training is its own image, started with `./start.sh --with research`; PyTorch is in no image that trades.
+
+- **A correction, not a strategy** (SBR3). Two uses. *Hedging band:* ×.5 to ×3 as wide, its middle moved by at most 30% of the half width. *Option orders:* first price at most half way to the far side, 2 to 4 moves, 10 to 30 seconds each. Twelve learners, each on 50,000 simulated months or orders in markets drawn at random (volatility 10 to 60%, costs 5 to 30 bp, jumps of volatility); each chooses with one half and values with the other, and is scored on markets that none has seen.
+
+| Use | Median choice | Gain over theory, mean ± error | Worst of 12 | Gate 1 |
+|---|---|---|---|---|
+| Hedging band | ×.7, middle unmoved | .0029 ± .0004 (.7% of theory's cost) | +.0012 | passed |
+| Option order | midpoint, 4 moves of 20 s | .029 ± .004 | +.0074 | passed |
+
+- **The second table of 29.4 is not reproduced.** It said ×1.5 wider and about 2% better, in a world whose description was not kept. In the worlds here the best correction gains .3 to 1.5% and is slightly *narrower*. The acceptance number "within .01" is therefore not met, and no world was bent until it was. With only 5,000 months, the least that the plan asks, both uses were refused, because the worst learner lost to theory.
+- **Five gates** (SBR4): practice market; our own records, corrected by weight, with 200 effective ones; 60 sessions in thought; 60 on paper; then real money, by the owner alone. Each is judged once by the engine, is stored with what it rests on, and replays. A fall beyond its loss plan stops it. A missing input or one outside its training means theory in the same cycle. Trials on paper are at most 10% of days and are **off** until the owner allows some (setting `explore_share`), so today nothing learned acts.
+- **Option orders stop at gate 2.** What an order not sent would have paid is not known without quotes second by second, and none is made up.
+- **A graph network that remembers** (GDR6): two layers and a memory over 12 weeks, 16 units, under 5,000 numbers. Engine and PyTorch agree to 1e-5 (3e-8 measured). @@NET@@
+- **A research team that must beat one researcher** (AIR6): a researcher proposes a rule in the engine's formula language, which has no word for a later day; our own critic refuses look-ahead (20 of 20 planted ones), copies, short histories and rules that costs eat; the model's critic can only refuse more; the tester is the engine. Each proposal is an attempt, also a refused one (100 proposals, 100 attempts). The best that can come out is a candidate at weight 0. The comparison on 20 questions needs an AI model, which is the owner's to set up; until then the team is off.
+- **SBR5 is not built**, as the plan says: it needs an admitted graph network and six months in which a correction has beaten theory. The page shows how far both are.
+- **Limits of this:** the practice market is our own idea of a market; passing it says that a correction is not noise there, no more. The names of the graph study are today's largest, which flatters every rung alike, so it can rule a model out and never in.
 
 ## 15. Solution architecture
 
@@ -4556,7 +4575,7 @@ An agent is a language model with tools. It becomes dependable through what surr
 
 **AIR6. A research team that must beat one researcher** (T172; needs CR2, HMR1, TUR2)
 - *Spec:* Three roles, no order tools. *Researcher:* proposes a rule from graph, papers and data, in a fixed form (universe, signal, horizon, reason, expected sign). *Critic:* looks for look-ahead, cost, copies of existing sources, and too short a history (JR2). *Tester:* runs HMR1's code and nothing else. Every proposal counts as an attempt in CR2's log, also the discarded ones. Result: a candidate at weight 0. Run beside a single agent with the same budget on 20 past questions; the team stays only if it is better by one standard error.
-- *Files:* `agent/research_agent.py`; `evals/`.
+- *Files:* `agent/research_team.py`; `evals/`.
 - *Accept:* A planted rule with look-ahead is refused in 20 of 20. 100 proposals raise the number of attempts by 100. No path leads from this team to `Executor`.
 
 **AIR7. AI agents regression file:** the ✓ rows of 27.3, the table of 27.4 and all hostile sentences.

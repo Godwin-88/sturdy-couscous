@@ -241,7 +241,7 @@ class HedgeAgent:
             logger.warning(f"hedge_agent: no band: {type(e).__name__}: {e}")
             terms, why = None, f"the band is not known: {type(e).__name__}"
         for n in names:
-            hedges.append(self._hedge(n, [p for p in pg["positions"] if p["underlying"] == n], spots.get(n), terms, why))
+            hedges.append(await asyncio.to_thread(self._hedge, n, [p for p in pg["positions"] if p["underlying"] == n], spots.get(n), terms, why))
         mine = next((h for h in hedges if h["symbol"] == underlying), None)
         proposals = [{"symbol": h["symbol"], "side": "buy" if h["trade"] > 0 else "sell", "qty": int(abs(h["trade"]))} for h in hedges if h["trade"]]
         return {
@@ -263,7 +263,7 @@ class HedgeAgent:
     def _hedge(self, name: str, held: list[dict], spot: float | None, terms: dict | None, why: str | None) -> dict[str, Any]:
         from quant_engine import hedging
 
-        out = {"symbol": name, "net_delta": None, "gamma": None, "spot": spot, "trade": 0.0, "band": None, "bands": None, "cost": None, "risk_removed": None, "skew": None, "reason": why or ""}
+        out = {"symbol": name, "net_delta": None, "gamma": None, "spot": spot, "trade": 0.0, "band": None, "bands": None, "cost": None, "risk_removed": None, "skew": None, "reason": why or "", "inputs": None, "correction": None}
         if any(p["delta"] is None for p in held):
             return {**out, "reason": "the delta of a position is not known"}
         mine = (terms or {}).get("names", {}).get(name) or {}
@@ -279,12 +279,26 @@ class HedgeAgent:
         if not terms or not spot or mine.get("cost") is None or not mine.get("volatility"):
             return {**out, "reason": why or "the price, the cost or the volatility of the share is not known: no band, no hedge"}
         days = [(_expiry(p["symbol"]) - datetime.now().date()).days for p in held if p["cls"] == "option"]
+        years = max(min(days), 1) / 365
+        contracts = sum(abs(p["qty"]) * MULT for p in held if p["cls"] == "option")
+        out["inputs"] = {"volatility": mine["volatility"], "cost": mine["cost"], "years": years, "rate": terms["rate"], "exposure": contracts * spot / terms["equity"], "sold": 1.0 if out["gamma"] < 0 else 0.0}
+        fix = out["correction"] = self._correction(name, out["inputs"])
         try:
-            got = hedging.advise(name, delta, out["gamma"], spot, mine["cost"], mine["volatility"], max(min(days), 1) / 365, terms["equity"], rate=terms["rate"],
-                                 risk_aversion=terms["risk_aversion"])
+            got = hedging.advise(name, delta, out["gamma"], spot, mine["cost"], mine["volatility"], years, terms["equity"], rate=terms["rate"],
+                                 risk_aversion=terms["risk_aversion"], correction={k: fix[k] for k in ("width", "centre")} if fix and fix["by"] == "learned" else None)
         except ValueError as e:
             return {**out, "reason": str(e)}
         return {**out, **{k: got[k] for k in ("trade", "band", "bands", "cost", "risk_removed", "reason")}}
+
+    def _correction(self, name: str, inputs: dict) -> dict | None:
+        """What a learned rule changes about the band, once it has passed its gates (`trading/learned.py`). None is theory."""
+        try:
+            learned, db, market = (_trading(n) for n in ("learned", "db", "market"))
+            with db.connect() as conn:
+                return learned.correction(conn, name, inputs, market.today(learned.clock.now()))
+        except Exception as e:
+            logger.warning(f"hedge_agent: theory for {name}: {type(e).__name__}: {e}")
+            return None
 
     @staticmethod
     def _mult(p: dict) -> float:

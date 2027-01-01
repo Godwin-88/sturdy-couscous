@@ -341,4 +341,5 @@ CREATE TABLE IF NOT EXISTS user_risk_prefs (
 \ir migrations/030_option_book.sql
 \ir migrations/031_event_contracts.sql
 \ir migrations/032_guards.sql
+\ir migrations/033_learning.sql
 \ir migrations/roles.sql
