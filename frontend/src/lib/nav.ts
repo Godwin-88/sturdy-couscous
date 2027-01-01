@@ -65,8 +65,9 @@ export const SECTIONS: Section[] = [
   },
   {
     id: "risk", label: "Risk", entityNoun: "Holding",
-    subviews: [{ id: "moves", label: "Large moves" }, { id: "options", label: "Options" }, { id: "tails", label: "Large days" }, { id: "record", label: "Track record" }],
+    subviews: [{ id: "moves", label: "Large moves" }, { id: "options", label: "Options" }, { id: "tails", label: "Large days" }, { id: "plan", label: "Plan" }, { id: "record", label: "Track record" }],
   },
+  { id: "portfolios", label: "Portfolios", entityNoun: "Portfolio" },
   { id: "cases", label: "Cases", entityNoun: "Case" },
   {
     id: "backtest", label: "Backtests", entityNoun: "Test",
@@ -170,7 +171,7 @@ export const PLACES: Place[] = [
 
   { menu: "invest", path: "invest/approvals", label: "Approvals", section: "controls", sub: "approvals" },
   { menu: "invest", path: "invest/assets", label: "Assets", section: "assets" },
-  planned("invest", "portfolios", "Portfolios", { step: "9", answers: "Which mix of the assets you choose earns the most for the risk you allow, after costs?", meanwhile: { label: "Compare assets now", to: "/invest/assets" } }),
+  { menu: "invest", path: "invest/portfolios", label: "Portfolios", section: "portfolios" },
   { menu: "invest", path: "invest/holdings", label: "Holdings", section: "holdings" },
   { menu: "invest", path: "invest/orders", label: "Orders", section: "orders" },
   { menu: "invest", path: "invest/options", label: "Options", section: "options" },

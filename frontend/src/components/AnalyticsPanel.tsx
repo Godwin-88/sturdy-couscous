@@ -12,7 +12,6 @@ import {
   type VolatilityAnalysis,
   type SignalICResult,
   type FactorExposure,
-  type PortfolioOptimizationResult,
   type AIInterpretation,
   type AnomalyResult,
   type ForecastResult,
@@ -29,13 +28,12 @@ import {
 import clsx from "clsx";
 import { setScreenContext } from "@/lib/screenContext";
 
-type Tier = "descriptive" | "diagnostic" | "predictive" | "prescriptive" | "cognitive";
+type Tier = "descriptive" | "diagnostic" | "predictive" | "cognitive";
 
 const TIERS: { id: Tier; label: string; icon: React.ReactNode; desc: string }[] = [
   { id: "descriptive",  label: "Descriptive",  icon: <BarChart2   size={13} />, desc: "What happened?" },
   { id: "diagnostic",   label: "Diagnostic",   icon: <Activity    size={13} />, desc: "Why did it happen?" },
   { id: "predictive",   label: "Predictive",   icon: <TrendingUp  size={13} />, desc: "What will happen?" },
-  { id: "prescriptive", label: "Prescriptive", icon: <ShieldAlert size={13} />, desc: "What should we do?" },
   { id: "cognitive",    label: "Cognitive",    icon: <Brain       size={13} />, desc: "What does it mean?" },
 ];
 
@@ -44,7 +42,6 @@ const TIER_HINT: Record<Tier, string> = {
   descriptive:  "What happened — central tendency, dispersion, distribution shape, stationarity of the series.",
   diagnostic:   "Why it happened — volatility clustering (GARCH), signal accuracy (IC/IR), factor exposures (α, β, R²).",
   predictive:   "What will happen — ARMA/GARCH forecasts with persistence, half-life, and model-comparison criteria (AIC/BIC).",
-  prescriptive: "What should we do — portfolio optimization (MVO) weights and efficient-frontier output.",
   cognitive:    "What does it mean — anomaly detection + LLM interpretation of the descriptive/diagnostic results in narrative form.",
 };
 
@@ -77,7 +74,6 @@ export default function AnalyticsPanel() {
   const [volatility, setVolatility] = useState<VolatilityAnalysis | null>(null);
   const [signalIC, setSignalIC] = useState<SignalICResult | null>(null);
   const [factors, setFactors] = useState<FactorExposure | null>(null);
-  const [optimization, setOptimization] = useState<PortfolioOptimizationResult | null>(null);
   const [interpretation, setInterpretation] = useState<AIInterpretation | null>(null);
   const [anomalies, setAnomalies] = useState<AnomalyResult | null>(null);
 
@@ -189,16 +185,6 @@ export default function AnalyticsPanel() {
         setVolatility(vol);
         setSignalIC(ic);
         setFactors(fac);
-      } else if (activeTier === "prescriptive") {
-        const ticker = selectedSeries.split(":")[1];
-        if (ticker) {
-          const opt = await analyticsApi.optimize({
-            tickers: [...new Set([ticker, "SPY", "TLT", "GLD"])],
-            method: "mvo",
-            max_weight: 0.5,
-          }).catch((e) => { setError(String(e)); return null; });
-          setOptimization(opt);
-        }
       } else if (activeTier === "cognitive") {
         const [anom, interp] = await Promise.all([
           analyticsApi.anomalies(selectedSeries, startDate, endDate).catch(() => null),
@@ -378,11 +364,6 @@ export default function AnalyticsPanel() {
               key={selectedSeries}
               ticker={selectedSeries.split(":")[1]}
             />
-          )}
-          {activeTier === "prescriptive" && (
-            <>
-              {optimization && <OptimizationPanel data={optimization} />}
-            </>
           )}
           {activeTier === "cognitive" && (
             <>
@@ -1079,8 +1060,8 @@ function PCAPanel({ ticker }: { ticker: string }) {
               <span className="text-xs font-semibold text-slate-200">PCA Summary</span>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <StatCard label="Assets" value={String(result.n_observations)} />
-              <StatCard label="Sig. Components (Kaiser)" value={String(result.kaiser_significant_components)} />
+              <StatCard label="Assets" value={String(result.tickers.length)} />
+              <StatCard label="Components beyond chance" value={String(result.significant_components)} />
               <StatCard label="90% Variance" value={`${result.components_for_90pct_variance} PCs`} />
               <StatCard label="PC1" value={result.pc1_interpretation} />
             </div>
@@ -1100,7 +1081,7 @@ function PCAPanel({ ticker }: { ticker: string }) {
                     <g key={s.component}>
                       <rect x={i * (380 / result.scree.length) + 10} y={110 - barH}
                         width={Math.max(10, 380 / result.scree.length - 5)} height={barH}
-                        fill={i < result.kaiser_significant_components ? "#6a84de" : "#2e3a68"}
+                        fill={i < result.significant_components ? "#6a84de" : "#2e3a68"}
                         rx={1} />
                     </g>
                   );
@@ -1596,107 +1577,6 @@ function PredictivePanel({ ticker }: { ticker: string }) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// TIER 4: Prescriptive Panel
-// ═══════════════════════════════════════════════════════════════════════════════
-
-function OptimizationPanel({ data }: { data: PortfolioOptimizationResult }) {
-  return (
-    <div className="rounded-xl border border-slate-700 bg-slate-900 p-4 space-y-4">
-      <div className="flex items-center gap-2">
-        <ShieldAlert size={14} className="text-brand-400" />
-        <span className="text-xs font-semibold text-slate-200">Portfolio Optimization ({data.method.toUpperCase()})</span>
-      </div>
-
-      <div className="text-[11px] text-amber-300">
-        {data.label} {data.shared_days} shared days, {data.from} to {data.to}.
-      </div>
-
-      {/* Optimal weights */}
-      <div>
-        <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1.5">Optimal Weights</div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {Object.entries(data.optimal_weights).map(([ticker, weight]) => (
-            <StatCard key={ticker} label={ticker} value={fmtPct(weight)}
-              highlight={weight > 0.2} />
-          ))}
-        </div>
-      </div>
-
-      {/* Portfolio comparison */}
-      <div className="grid grid-cols-2 gap-3">
-        <div className="bg-slate-800 rounded-lg p-3 border border-slate-700">
-          <div className="text-[10px] text-slate-500 uppercase">Optimal</div>
-          <div className="text-xs font-mono text-emerald-400 mt-1">
-            Sharpe: {fmtN(data.optimal_portfolio.sharpe_ratio, 2)}
-          </div>
-          <div className="text-[10px] font-mono text-slate-400">
-            Vol: {fmtPct(data.optimal_portfolio.expected_volatility)}
-          </div>
-        </div>
-        <div className="bg-slate-800 rounded-lg p-3 border border-slate-700">
-          <div className="text-[10px] text-slate-500 uppercase">Equal Weight</div>
-          <div className="text-xs font-mono text-slate-300 mt-1">
-            Sharpe: {fmtN(data.equal_weight_portfolio.sharpe_ratio, 2)}
-          </div>
-          <div className="text-[10px] font-mono text-slate-400">
-            Vol: {fmtPct(data.equal_weight_portfolio.expected_volatility)}
-          </div>
-        </div>
-      </div>
-
-      {data.later_data ? (
-        <div className="bg-slate-800 rounded-lg p-3 border border-slate-700">
-          <div className="text-[10px] text-slate-500 uppercase">
-            On the {data.later_data.quarters} quarters after each fit
-          </div>
-          <div className="text-xs font-mono text-slate-200 mt-1">
-            This method: Sharpe {fmtN(data.later_data.method.sharpe_ratio, 2)}, return {fmtPct(data.later_data.method.return)}
-          </div>
-          <div className="text-xs font-mono text-slate-400">
-            Equal weights: Sharpe {fmtN(data.later_data.equal_weight.sharpe_ratio, 2)}, return {fmtPct(data.later_data.equal_weight.return)}
-          </div>
-        </div>
-      ) : (
-        <div className="text-[10px] text-slate-500">Too little history to test this method on later data.</div>
-      )}
-
-      {/* Correlation matrix */}
-      {data.correlation_matrix && (
-        <div>
-          <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1.5">Correlation Matrix</div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-[10px] font-mono">
-              <thead>
-                <tr className="text-slate-500">
-                  <th className="text-left py-1 pr-2"></th>
-                  {Object.keys(data.correlation_matrix).map(t => (
-                    <th key={t} className="text-right py-1 px-1">{t}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(data.correlation_matrix).map(([t1, row]) => (
-                  <tr key={t1} className="border-t border-slate-800">
-                    <td className="py-1 pr-2 text-slate-300">{t1}</td>
-                    {Object.entries(row).map(([t2, v]) => (
-                      <td key={t2} className={clsx("py-1 px-1 text-right",
-                        Math.abs(v) > 0.7 ? "text-brand-400 font-bold" :
-                        Math.abs(v) > 0.4 ? "text-slate-300" : "text-slate-500")}>
-                        {fmtN(v, 2)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // TIER 5: Cognitive Panels
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -1799,7 +1679,7 @@ const STAT_HINTS: Record<string, string> = {
   "β (GARCH)": "GARCH persistence of variance shocks; closer to 1 = shocks decay slowly (long memory).",
   "Persistence": "α+β — <0.85 fast mean-reverting vol, ~0.9+ slowly decaying (persistent). >1 invalid (non-stationary).",
   "Assets": "Number of assets / observations used in the model.",
-  "Sig. Components (Kaiser)": "Principal components with eigenvalue>1 — dominant risk drivers in the covariance matrix.",
+  "Components beyond chance": "Principal components with eigenvalue>1 — dominant risk drivers in the covariance matrix.",
   "90% Variance": "Number of PCs explaining 90% of variance — fewer = stronger common factor structure.",
 };
 function StatCard({ label, value, highlight }: { label: string; value: string; highlight?: boolean }) {

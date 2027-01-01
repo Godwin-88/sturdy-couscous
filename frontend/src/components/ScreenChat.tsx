@@ -411,7 +411,8 @@ args: ${JSON.stringify(st.args)}`,
                           {d.max_profit != null && <span>maxP <b className="text-emerald-300">{d.max_profit}</b></span>}
                           {d.max_loss != null && <span>maxL <b className="text-red-300">{d.max_loss}</b></span>}
                           {d.max_losspct_nav != null && <span>maxL%NAV <b className="text-red-300">{d.max_losspct_nav.toFixed(2)}%</b></span>}
-                          {d.score != null && <span>score <b className="text-slate-100">{d.score}</b></span>}
+                          {d.expected_edge != null && <span>expected after costs <b className="text-slate-100">${d.expected_edge.toFixed(0)}</b></span>}
+                          {d.worth_it === false && <span className="text-amber-300">not worth it{d.why_not && `: ${d.why_not}`}</span>}
                         </div>
                       </div>
                       <div className="flex gap-1.5 px-2 pb-2">

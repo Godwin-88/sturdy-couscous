@@ -71,7 +71,7 @@ export function Stat({ label, value, note, tone, id }: { label: string; value: R
   return (
     <div className="min-w-0 rounded-lg border border-slate-600 bg-slate-900 px-3 py-2.5">
       <div className="text-xs text-slate-400"><Term id={id}>{label}</Term></div>
-      <div className={clsx("mt-1 text-lg font-semibold tabular-nums", tone === "good" ? "text-emerald-400" : tone === "bad" ? "text-red-400" : tone === "warn" ? "text-amber-300" : "text-slate-100")}>{value}</div>
+      <div className={clsx("mt-1 whitespace-nowrap text-lg font-semibold tabular-nums", tone === "good" ? "text-emerald-400" : tone === "bad" ? "text-red-400" : tone === "warn" ? "text-amber-300" : "text-slate-100")}>{value}</div>
       {note && <div className="mt-0.5 text-xs text-slate-400">{note}</div>}
     </div>
   );

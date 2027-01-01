@@ -1120,32 +1120,6 @@ def _factor_interpretation(model) -> str:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# FEATURE 15: Portfolio Optimization (Tier 4 — Prescriptive)
-# ═══════════════════════════════════════════════════════════════════════════════
-
-@router.post("/optimize")
-def post_portfolio_optimize(req: OptimizeRequest):
-    """Weights from past prices (portfolio_opt). Refuses rather than dropping an asset."""
-    import portfolio_opt
-    from agent.trading import assets
-
-    tickers = list(dict.fromkeys(t.strip().upper() for t in req.tickers))
-    refused = [why for t in tickers if (why := assets.classify(t)[1])]
-    if refused:
-        raise HTTPException(status_code=422, detail="; ".join(refused))
-    try:
-        if len(tickers) >= 2:
-            portfolio_opt.check_cap(len(tickers), req.max_weight)  # before any download
-        end = datetime.utcnow().strftime("%Y-%m-%d")
-        frames = {t: _fetch_price_series(t, "2023-01-01", end) for t in tickers}
-        closes = {t: f["Close"] if f is not None and "Close" in f else None for t, f in frames.items()}
-        return _sanitize(portfolio_opt.optimise(closes, req.method, req.max_weight, req.constraint_long_only,
-                                                req.risk_free_rate, req.target_return))
-    except portfolio_opt.CannotSolve as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
 # FEATURE 17: Time Series Forecasting (Tier 3 — Predictive)
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -1914,58 +1888,42 @@ class PCARequest(BaseModel):
     n_components: int = Field(5, ge=1, le=20, description="Number of components to compute")
 
 
+def _real_components(std: pd.DataFrame, variances: list, samples: int = 40) -> int:
+    """How many components are more than chance (plan FPR4; Horn 1965): variance k must exceed the 95th percentile of variance k
+    in `samples` copies in which each series is shuffled by itself. At most 10."""
+    from quant_engine import portfolio
+
+    rng, x = np.random.default_rng(0), std.to_numpy()
+    chance = np.array([portfolio.components([rng.permutation(x[:, j]).tolist() for j in range(x.shape[1])])["variances"] for _ in range(samples)])
+    over = np.array(variances) > np.percentile(chance, 95, axis=0)
+    return min(10, int(len(over) if over.all() else over.argmin()))
+
+
 @router.post("/pca")
 def post_pca(req: PCARequest):
-    """Principal Component Analysis for financial returns with eigenvalue decomposition."""
-    if len(req.tickers) < 2:
+    """Principal components of daily returns, joined by date and scaled to the same volatility (plan PCR2: the engine's one routine)."""
+    from agent.trading import prices
+    from quant_engine import portfolio
+
+    ticker_names = list(dict.fromkeys(t.strip().upper() for t in req.tickers if t.strip()))
+    if len(ticker_names) < 2:
         raise HTTPException(status_code=400, detail="Need at least 2 tickers for PCA")
-
-    # Fetch data for all tickers
-    price_data: dict[str, np.ndarray] = {}
-    for t in req.tickers:
-        df = _fetch_price_series(t, "2020-01-01", datetime.utcnow().strftime("%Y-%m-%d"))
-        if df is not None and not df.empty:
-            price_data[t] = df["Close"].dropna().values
-
-    if len(price_data) < 2:
-        raise HTTPException(status_code=400, detail="Could not fetch sufficient price data")
-
-    # Align to shortest series
-    min_len = min(len(v) for v in price_data.values())
-    aligned = {k: v[-min_len:] for k, v in price_data.items()}
-
-    # Compute returns
-    return_data = {}
-    for k, v in aligned.items():
-        rets = np.diff(np.log(v[np.where(v > 0)]))
-        if len(rets) >= 30:
-            return_data[k] = rets
-
-    if len(return_data) < 2:
-        raise HTTPException(status_code=400, detail="Insufficient return data")
-
-    min_rlen = min(len(v) for v in return_data.values())
-    rets_matrix = np.column_stack([return_data[k][-min_rlen:] for k in return_data])
-    ticker_names = list(return_data.keys())
-    n_comp = min(req.n_components, len(ticker_names), min_rlen - 1)
-
-    # Standardize returns
-    from sklearn.preprocessing import StandardScaler
-    scaler = StandardScaler()
-    rets_std = scaler.fit_transform(rets_matrix)
-
-    # PCA via SVD
-    from sklearn.decomposition import PCA as SklearnPCA
-    pca = SklearnPCA(n_components=n_comp)
-    pca.fit(rets_std)
-
-    # Eigenvalue decomposition
-    eigenvalues = pca.explained_variance_
-    explained_variance_ratio = pca.explained_variance_ratio_
+    try:
+        close = prices.closes(ticker_names, date(2020, 1, 1))
+        rets = np.log(close).diff().iloc[1:]
+        if len(rets) < 60:
+            raise ValueError(f"only {len(rets)} days that all names have; 60 are needed")
+        std = (rets - rets.mean()) / rets.std(ddof=1)
+        got = portfolio.components([std[t].tolist() for t in ticker_names])
+        significant = _real_components(std, got["variances"])
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    min_rlen = len(rets)
+    n_comp = min(req.n_components, len(got["variances"]))
+    eigenvalues = np.array(got["variances"])[:n_comp]
+    explained_variance_ratio = eigenvalues / sum(got["variances"])
     cumulative_variance = np.cumsum(explained_variance_ratio)
-
-    # Factor loadings
-    loadings = pca.components_.T  # n_tickers x n_components
+    loadings = np.array(got["loadings"])[:n_comp].T  # n_tickers x n_components
 
     # Scree data
     scree = [
@@ -1977,9 +1935,6 @@ def post_pca(req: PCARequest):
         }
         for i in range(n_comp)
     ]
-
-    # Kaiser criterion: components with eigenvalue > 1
-    kaiser_significant = sum(1 for e in eigenvalues if e > 1.0)
 
     # 90% variance threshold
     var_90 = next((i + 1 for i, c in enumerate(cumulative_variance) if c >= 0.9), n_comp)
@@ -2013,7 +1968,7 @@ def post_pca(req: PCARequest):
         pc2_interpretation = "Sector rotation / long-short factor" if min(pos_count, neg_count) > 0 else "Secondary market factor"
 
     # Projected data (first 2 PCs for scatter)
-    projected = pca.transform(rets_std)
+    projected = np.array(got["scores"])[:n_comp].T
     projection_data = [
         {"pc1": float(projected[i, 0]), "pc2": float(projected[i, 1]) if n_comp >= 2 else 0}
         for i in range(min(500, len(projected)))
@@ -2029,7 +1984,7 @@ def post_pca(req: PCARequest):
         "cumulative_variance": [float(v) for v in cumulative_variance],
         "factor_loadings": factor_loadings,
         "risk_decomposition": risk_decomp,
-        "kaiser_significant_components": kaiser_significant,
+        "significant_components": significant,
         "components_for_90pct_variance": var_90,
         "pc1_interpretation": pc1_interpretation,
         "pc2_interpretation": pc2_interpretation,

@@ -2,6 +2,7 @@ import { Term } from "@/components/info/Info";
 import { useState } from "react";
 import clsx from "clsx";
 import { AdminKeyBox } from "@/components/AdminKeyBox";
+import { GoalPane } from "@/components/GoalPane";
 import { Failed, Loading, Split } from "@/components/OperatePages";
 import { button, field, primary } from "@/components/options/query";
 import { useCrumbLabel, useDrillDown } from "@/hooks/useDrillDown";
@@ -50,7 +51,7 @@ const show = (v: unknown, u: Unit) => typeof v !== "number" ? "Not set" : u === 
 export default function LimitsPage() {
   const { entity: id, go } = useDrillDown("controls");
   const { data, error, refresh } = usePolling(tradingApi.controls, 60_000), { data: base } = usePolling(tradingApi.defaultLimits, 3_600_000), { data: book } = usePolling(tradingApi.book, 60_000);
-  useCrumbLabel(id ? sectionUrl("controls", "limits", id) : null, id ? about(id).name : null);
+  useCrumbLabel(id ? sectionUrl("controls", "limits", id) : null, id ? (id === "goal" ? "Your goal" : about(id).name) : null);
   if (error && !data) return <Failed what="The limits could not be read" error={error} />;
   if (!data) return <Loading />;
   const now = data.risk_limits, own = data.risk_limit_overrides, keys = Object.keys(now).filter(k => typeof now[k] === "number" || k === "max_sector_pct");
@@ -60,13 +61,14 @@ export default function LimitsPage() {
     <>
       <h1 className="text-xl font-semibold text-slate-100">Limits</h1>
       <p className="mt-1 text-sm text-slate-300">Every order is checked against all of these, also yours. Selling what you hold is always possible.</p>
+      <section className="mt-6"><h2 className="text-sm font-medium text-slate-400">What you want</h2><ul><li className="border-b border-slate-800"><button onClick={() => go("limits", "goal")} aria-current={id === "goal"} className={clsx("flex w-full justify-between gap-4 px-2 py-2.5 text-left text-sm hover:bg-slate-900", id === "goal" && "bg-slate-800")}><span className="text-slate-100">Your goal</span><span className="text-slate-400">What the size of the bets means for it</span></button></li></ul></section>
       {groups.map(({ g, keys: ks }) => <section key={g} className="mt-6"><h2 className="text-sm font-medium text-slate-400">{g}</h2><ul>{ks.map(k => { const a = about(k), u = used(k); return (
         <li key={k} className="border-b border-slate-800"><button onClick={() => go("limits", k)} aria-current={k === id} className={clsx("flex w-full items-center gap-4 px-2 py-2.5 text-left text-sm hover:bg-slate-900", k === id && "bg-slate-800")}>
           <span className="min-w-0 flex-1 text-slate-100">{a.name}{k in own && <span className="ml-2 text-amber-300">changed</span>}</span>
           {u != null && <span className="hidden w-28 items-center gap-2 text-xs text-slate-400 sm:flex"><span className="h-1.5 flex-1 rounded bg-slate-700" aria-hidden="true"><span className={clsx("block h-1.5 rounded", u >= 1 ? "bg-red-400" : u >= 0.8 ? "bg-amber-400" : "bg-brand-500")} style={{ width: `${Math.min(100, 100 * u)}%` }} /></span><span className="w-9 text-right tabular-nums">{Math.round(100 * u)}%</span></span>}
           <span className="w-28 text-right tabular-nums text-slate-100">{show(now[k], a.unit)}</span></button></li>); })}</ul></section>)}
     </>);
-  return <Split list={list} title={id ? about(id).name : undefined} onClose={() => go("limits")} open={id && (keys.includes(id) ? <Edit key={id} k={id} now={now[id]} first={base?.[id]} own={own} used={used(id)} saved={refresh} /> : <p className="text-sm text-slate-300">There is no such limit.</p>)} />;
+  return <Split list={list} title={id ? (id === "goal" ? "Your goal" : about(id).name) : undefined} onClose={() => go("limits")} open={id === "goal" ? <GoalPane /> : id && (keys.includes(id) ? <Edit key={id} k={id} now={now[id]} first={base?.[id]} own={own} used={used(id)} saved={refresh} /> : <p className="text-sm text-slate-300">There is no such limit.</p>)} />;
 }
 
 function Edit({ k, now, first, own, used, saved }: { k: string; now: unknown; first: unknown; own: Record<string, unknown>; used: number | null; saved: () => void }) {

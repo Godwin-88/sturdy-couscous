@@ -39,6 +39,9 @@ export default function PerformancePage() {
           <Block title="Does it hang on a few days?">{d.tails ? <dl>{([["Sum of daily returns", pct(d.tails.total)], ["Without the best days", pct(d.tails.without_best)], ["Without the worst days", pct(d.tails.without_worst)], ["Share of the largest day", share(d.tails.largest_day_share)],
             ["Tail index of losses", tail(d.tails.falls)], ["Bad days against the limit day", d.tails.es_over_var.toFixed(2)]] as [string, string][]).map(([k, v]) => <div key={k} className="flex justify-between gap-4 border-b border-slate-800 py-2"><dt className="text-slate-400"><W>{k}</W></dt><dd className="text-right tabular-nums text-slate-100">{v}</dd></div>)}</dl>
             : <p className="text-slate-300">This needs 60 days; {d.n} are here. What you hold now has longer histories: <Link className="text-brand-400 hover:underline" to={sectionUrl("risk", "tails")}>see its large days</Link>.</p>}</Block></div>
+        {d.kinds.length > 0 && <Block title="What each kind of order earned"><table className="w-full max-w-2xl"><thead className="text-xs text-slate-400"><tr className="border-b border-slate-600"><th scope="col" className="py-1.5 text-left font-normal">Kind</th><th scope="col" className="py-1.5 text-right font-normal">Orders</th><th scope="col" className="py-1.5 text-right font-normal">Result</th></tr></thead>
+          <tbody>{d.kinds.map(k => <tr key={k.thesis} className="border-b border-slate-800"><td className="py-2 text-slate-200">{KIND[k.thesis] ?? k.thesis}</td><td className="text-right tabular-nums">{k.orders}</td><td className={clsx("text-right tabular-nums", k.result < 0 ? "text-red-400" : "text-slate-100")}>{usd(k.result, 2)}</td></tr>)}</tbody></table>
+          <p className="mt-2 text-xs text-slate-400">Each fill from its price to the last one, after fees. A hedge is meant to cost a little; for a sale it is what leaving saved.</p></Block>}
         <p className="text-xs text-slate-400">{d.trades} fills, {usd(d.fees, 2)} in fees. Money put in or taken out is no gain and no loss. <Link className="text-brand-400 hover:underline" to={sectionUrl("live")}>Compare with the backtest</Link></p></>
         : <p className="text-sm text-slate-300">The first day's result comes after the next session. <Link className="text-brand-400 hover:underline" to={sectionUrl("holdings")}>See what is held</Link></p>}
     </div>);
@@ -52,6 +55,7 @@ export function BookCard() {
       <Curve d={d} small /></>}
   </Block>;
 }
+const KIND: Record<string, string> = { bet: "Bets", hedge: "Hedges", exit: "Sales of what was held", arbitrage: "Locked-in gains", "not said": "Before this was asked" };
 const W = ({ children }: { children: string }) => <Term>{children}</Term>;
 export const tail = (t: { alpha: number; error: number | null; fitted: boolean }) => (t.fitted ? `${t.alpha.toFixed(1)} ± ${(t.error ?? 0).toFixed(1)}` : "3, assumed");
 

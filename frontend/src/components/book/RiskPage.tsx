@@ -11,6 +11,7 @@ import { usePolling } from "@/hooks/usePolling";
 import { tradingApi, type Book, type BookRisk, type GridCell, type RiskRecord } from "@/lib/api";
 import { sectionUrl } from "@/lib/nav";
 import BookPage, { label, pct } from "./BookPage";
+import { PlanView } from "./PlanView";
 import { RiskHead } from "./RiskHead";
 import { tail } from "@/components/results/PerformancePage";
 
@@ -29,6 +30,7 @@ export default function RiskPage() {
   if (levels[0] === "moves") return <Moves />;
   if (levels[0] === "options") return <Options />;
   if (levels[0] === "tails") return <Large />;
+  if (levels[0] === "plan") return <PlanView />;
   if (levels[0] === "record") return <Record />;
   return <BookPage section="risk" />;
 }

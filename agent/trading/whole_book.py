@@ -28,6 +28,7 @@ from quant_engine import portfolio as engine
 from common import clock
 
 from . import market
+from ._compat import agent_module
 from .db import dict_cursor, jsonb
 
 DAYS = 250                  # shared daily returns that a correlation needs
@@ -163,6 +164,34 @@ def latest(conn) -> Optional[Dict[str, Any]]:
     return dict(row) if row else None
 
 
+def view(conn) -> Dict[str, Any]:
+    """The last plan for the eye: what each limit costs, what is held by it beside what each name alone would have got (the rule
+    until step 9), and what each source brings. Nothing here changes a limit."""
+    p = latest(conn)
+    if p is None:
+        return {"plan": None, "limits": [], "rows": [], "sources": [], "shared": None}
+    horizon = agent_module("agency.config").HORIZON_DAYS
+    w = weights(p["request"], p["answer"]) if p["answer"] else {}
+    rows = [{"symbol": a["name"], "before": a["holding"], "weight": w.get(a["name"]), "alone": p["alone"].get(a["name"]), "expected": a.get("mean") or None} for a in p["request"]["assets"]]
+    return {"plan": {"id": p["id"], "at": p["at"], "nav": p["nav"], "status": p["status"], "why": p["why"], "volatility": p["volatility"], "proof": p["answer"]["proof"] if p["answer"] else None, "fraction": p["request"]["kelly"]},
+            "limits": limit_prices(p["request"], p["answer"], p["nav"], horizon) if p["answer"] else [],
+            "rows": sorted(rows, key=lambda r: -max(abs(r["weight"] or 0.0), abs(r["alone"] or 0.0), abs(r["before"]))), **contributions(conn)}
+
+
+def dearest(conn, sessions: int = 20) -> Optional[Dict[str, Any]]:
+    """The limit that was the dearest in each of the last `sessions` sessions, since a person last looked; None when there is none."""
+    from . import cases
+
+    closed = cases.last_closed(conn, "limit_price")
+    plans = [p for p in _by_session(conn) if closed is None or p["session"] > market.today(closed.timestamp())][-sessions:]
+    if len(plans) < sessions or any(not p["answer"] for p in plans):
+        return None
+    top = [limit_prices(p["request"], p["answer"], p["nav"], agent_module("agency.config").HORIZON_DAYS)[:1] for p in plans]
+    if any(not t or t[0]["a_year"] <= 0 for t in top) or len({t[0]["limit"] for t in top}) > 1:
+        return None
+    return {**top[-1][0], "sessions": sessions, "mean_a_year": math.fsum(t[0]["a_year"] for t in top) / sessions}
+
+
 def replay(conn, plan_id: int) -> Dict[str, Any]:
     with dict_cursor(conn) as cur:
         cur.execute("SELECT request, answer FROM book_plans WHERE id = %s", (plan_id,))
@@ -252,4 +281,4 @@ def contributions(conn) -> Dict[str, Any]:
     return {"sources": rows, "expected": value, "risk": vol, "shared": value - math.fsum(r["expected"] for r in rows) if rows else None, "session": last["session"]}
 
 
-__all__ = ["DAYS", "contributions", "covariance", "followed", "joined", "latest", "limit_prices", "measured", "multiplier", "replay", "request", "solve", "store", "weights", "worth"]
+__all__ = ["DAYS", "contributions", "covariance", "dearest", "followed", "joined", "latest", "limit_prices", "measured", "multiplier", "replay", "request", "solve", "store", "view", "weights", "worth"]

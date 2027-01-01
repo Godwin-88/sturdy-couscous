@@ -86,6 +86,8 @@ def strategies(conn, who: str = "breaker") -> Dict[str, Any]:
     trading = [s for s in sources if statuses.get(s, default) in ("paper", "live")]
     m = max(1, len(trading))
     brings = {r["source"]: r for r in whole_book.contributions(conn)["sources"]}
+    if dear := whole_book.dearest(conn):
+        cases.note(conn, "limit_price", f"One limit cost the most in each of the last {dear['sessions']} sessions: look whether it is set as you mean it", "/protect/risk/plan", clock.now(), evidence=dear)
     out: Dict[str, Any] = {"monitored": len(trading), "tripped": []}
     for s in trading:
         returns = store.track_record(conn, s)

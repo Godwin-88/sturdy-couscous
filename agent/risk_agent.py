@@ -8,6 +8,7 @@ from common import clock
 from common.db import connect
 from common.schema_validator import get_order_schema, validate_order
 
+import math
 import os
 from typing import Any
 
@@ -138,6 +139,7 @@ class RiskAgent:
         wb, name = _trading("whole_book"), _register().prices.canonical         # BTC-USD in a signal, BTC/USD in the book
         portfolio = await self.get_portfolio_state()
         nav, positions, self.plan = portfolio["nav"], portfolio["positions"], None
+        self.kelly = min(_agency_config().KELLY_MULTIPLIER, portfolio.get("kelly_cap") or math.inf)         # the owner's largest loss, when it is to cut sizes
         allowed, sectors = self._names(signals, positions)
         held_names = {p["ticker"] for p in positions.values() if self._own_price(p["ticker"])}
         prices = self._fetch_recent_prices(sorted({*allowed, *sectors, *held_names, *CORR_UNIVERSE}))
@@ -211,7 +213,7 @@ class RiskAgent:
 
         def problem(chosen: dict[str, dict]) -> dict:
             vols = {t: chosen[t]["vol"] if t in chosen else self._daily_vol(t, cfg.HORIZON_DAYS) if t in shared else None for t in {*chosen, *own, *others}}
-            return wb.request(chosen, own, others, waiting, shared, vols, sectors, limits, kelly=cfg.KELLY_MULTIPLIER, horizon=cfg.HORIZON_DAYS, b=b, drift=REBALANCE_BAND)
+            return wb.request(chosen, own, others, waiting, shared, vols, sectors, limits, kelly=self.kelly, horizon=cfg.HORIZON_DAYS, b=b, drift=REBALANCE_BAND)
 
         request, answer, why = problem(bets), None, None
         try:
@@ -286,7 +288,7 @@ class RiskAgent:
         # Raises when it cannot be read: an assumed net worth would size real orders.
         with connect() as conn:
             return {**_marks().portfolio(conn), **_marks().opened_by(conn, AGENT_NAME), "limits": _trading("controls").load_limits(conn).to_dict(),
-                    "multiplier": _trading("whole_book").multiplier(conn)}
+                    "multiplier": _trading("whole_book").multiplier(conn), "kelly_cap": _trading("controls").goals(conn, _agency_config().KELLY_MULTIPLIER)["cap"]}
 
     # ── Confidence and size ───────────────────────────────────────────────────
     def _edge(self, signal: dict, nav: float, price: float, position_cap: float, cost=None):
@@ -309,7 +311,7 @@ class RiskAgent:
         rw = signal.get("risk_weight")
         edge = q.alpha.edge(ev.get("n", 0.0), ev.get("z_bar", 0.0), vol * horizon ** 0.5 if vol else None,
                             cost.round_trip if cost is not None else None, cfg.EDGE_SPREAD,
-                            cfg.KELLY_MULTIPLIER, rw if isinstance(rw, (int, float)) else None)
+                            getattr(self, "kelly", cfg.KELLY_MULTIPLIER), rw if isinstance(rw, (int, float)) else None)
         return edge, cost
 
     def _daily_vol(self, ticker, horizon: int) -> float | None:

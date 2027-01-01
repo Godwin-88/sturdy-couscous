@@ -207,3 +207,53 @@ def test_a_plan_is_kept_replays_and_shows_what_each_source_brings(sizer, db):
     with db.cursor() as cur:
         cur.execute("SELECT count(*) FROM book_plans")
         assert cur.fetchone()[0] == 2
+
+
+def plan_of(sizer):
+    run(sizer, [bet("SPY", 0.4), bet("XLF", 0.4)])
+    return sizer.plan
+
+
+def test_the_dearest_limit_is_raised_after_twenty_sessions_and_again_only_twenty_after_it_was_closed(sizer, db):
+    """GOR5: shown beside the old rule, raised with the owner, and nothing loosens it."""
+    from agent.trading import cases
+
+    plan = plan_of(sizer)
+    days = pd.bdate_range(end="2026-12-30", periods=45, tz="UTC")
+    for i, d in enumerate(days[:20]):
+        assert wb.dearest(db) is None
+        wb.store(db, f"d{i}", plan, d.timestamp() + 15.5 * 3600)
+    dear, v = wb.dearest(db), wb.view(db)
+    assert dear["limit"] == v["limits"][0]["limit"] and dear["mean_a_year"] == pytest.approx(v["limits"][0]["a_year"]) and dear["a_year"] > 0
+    assert {r["symbol"] for r in v["rows"]} == {"SPY", "XLF"} and all(abs(r["alone"]) >= abs(r["weight"]) - 1e-9 for r in v["rows"])
+    n = cases.note(db, "limit_price", "x", "/", days[19].timestamp() + 16 * 3600)
+    cases.close(db, n, "me", "it is meant so", days[19].timestamp() + 17 * 3600)
+    assert wb.dearest(db) is None
+    for i, d in enumerate(days[20:40]):
+        wb.store(db, f"e{i}", plan, d.timestamp() + 15.5 * 3600)
+    assert wb.dearest(db)["limit"] == dear["limit"]
+
+
+def test_a_name_without_a_forecast_stands_in_the_view_of_the_plan(sizer, db):
+    holds(sizer, "GLD", 50.0)
+    run(sizer, [bet("SPY")])
+    wb.store(db, "c1", sizer.plan, NOW)
+    by = {r["symbol"]: r for r in wb.view(db)["rows"]}
+    assert by["GLD"]["expected"] is None and by["GLD"]["before"] > 0 and by["GLD"]["weight"] == pytest.approx(0, abs=1e-9) and by["SPY"]["expected"] > 0
+
+
+def test_the_owners_largest_loss_cuts_the_size_only_when_switched_on(sizer, db):
+    """SR8: a 20% limit allows 7% of Kelly with the edge halved; the whole book then follows that fraction."""
+    from agent.trading import controls
+
+    g = controls.goals(db, 0.5)
+    assert g["cap"] is None and g["careful_fraction"] == pytest.approx(0.07, abs=0.005) and g["target_in_time"] is None
+    assert g["ever_to_floor"] == pytest.approx(0.8 ** 3) and g["half_edge"]["ever_to_floor"] == pytest.approx(0.8)
+    assert controls.goals(db, 0.5, 1.0)["target_in_time"] > 0.5
+    assert controls.set_setting(db, "enforce_drawdown_size_cap", True, "admin:me", "my limit is meant") is None
+    cap = controls.goals(db, 0.5)["cap"]
+    assert cap == pytest.approx(g["careful_fraction"])
+    a = run(sizer, [bet("SPY")])[0]["quantity"]
+    sizer.book["kelly_cap"] = cap
+    b = run(sizer, [bet("SPY")])[0]["quantity"]
+    assert sizer.plan["request"]["kelly"] == cap and b < a

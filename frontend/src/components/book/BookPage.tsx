@@ -30,7 +30,9 @@ const LIMITS: Record<Book["limits"][number]["id"], { name: string; says: (b: Boo
   gross: { name: "Size of all holdings", says: b => `${usd(b.gross)} in all; ${usd(b.net)} after setting sold against bought.` },
 };
 
+const PRICED: Partial<Record<Book["limits"][number]["id"], string>> = { var: "var", gross: "gross" };
 function Limits({ b }: { b: Book }) {
+  const plan = usePolling(tradingApi.plan, 300_000).data;
   return (
     <ul className="grid gap-x-10 gap-y-5 sm:grid-cols-2">{b.limits.map(l => {
       const used = l.used == null ? null : l.used / l.limit, near = used != null && used >= 0.8;
@@ -40,7 +42,7 @@ function Limits({ b }: { b: Book }) {
             <span className="tabular-nums text-slate-100">{share(l.used)} <span className="text-slate-400">of {pct(l.limit, l.limit < 0.01 ? 1 : 0)}</span></span></div>
           <div className="mt-1.5 h-1.5 rounded bg-slate-700" role="img" aria-label={used == null ? "Not known" : `${Math.round(100 * used)}% of the limit is used`}>
             {used != null && <div className={clsx("h-1.5 rounded", used >= 1 ? "bg-red-500" : near ? "bg-amber-400" : "bg-brand-500")} style={{ width: `${100 * Math.min(used, 1)}%` }} />}</div>
-          <p className="mt-1 text-xs text-slate-400">{near && <span className="text-amber-300">{used! >= 1 ? "Over the limit. " : "Close to the limit. "}</span>}{LIMITS[l.id].says(b)}</p>
+          <p className="mt-1 text-xs text-slate-400">{near && <span className="text-amber-300">{used! >= 1 ? "Over the limit. " : "Close to the limit. "}</span>}{LIMITS[l.id].says(b)}{(() => { const x = plan?.limits.find(y => y.limit === PRICED[l.id]); return x && x.a_year > 0 ? <> One tenth looser, the agents expect {usd(x.a_year)} more a year; information only.</> : null; })()}</p>
         </li>);
     })}</ul>
   );

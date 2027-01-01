@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from agent.trading import controls, gate, oms
 from agent.trading.db import connect, dict_cursor
+from common.db import reports
 from agent.trading import comparison
 from agent.trading.executor import Executor, list_pending
 from agent.trading.quant import engine_version, gateway
@@ -368,6 +369,30 @@ def promote(strategy: str, req: PromotionReq, who: str = Depends(require_admin))
         raise HTTPException(400, "the ensemble is not a strategy")
     with connect() as conn:
         return promotion.decide_and_apply(conn, strategy, req.requested, who, req.thresholds)
+
+
+@router.get("/plan")
+def plan_of_the_book() -> Dict[str, Any]:
+    """The agents' last whole-book decision: what each limit costs, old rule against new, and what each source brings (GOR5, MAR2)."""
+    from agent.trading import whole_book
+
+    with reports() as conn:
+        v = whole_book.view(conn)
+    return {**v, "plan": v["plan"] and _jsonable(v["plan"]), **({"session": v["session"].isoformat()} if v.get("session") else {})}
+
+
+@router.get("/goals")
+def goals(fraction: Optional[float] = Query(None, gt=0, lt=2)) -> Dict[str, Any]:
+    """What the size in force, or another one, means for the owner's goal (SR8). The time needs a proven Sharpe ratio of our own."""
+    from agent.trading import performance
+    from agent.trading._compat import agent_module
+
+    with reports() as conn:
+        now = agent_module("agency.config").KELLY_MULTIPLIER
+        r = performance.report(conn, time.time())["record"]
+        sharpe = (r or {}).get("sharpe")
+        in_force = controls.goals(conn, now, sharpe)
+        return {"in_force": min(now, in_force["cap"] or now), **controls.goals(conn, fraction or min(now, in_force["cap"] or now), sharpe)}
 
 
 @router.get("/performance")

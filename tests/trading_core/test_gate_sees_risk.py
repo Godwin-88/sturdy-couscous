@@ -483,7 +483,7 @@ def test_settings_api_records_an_attempt_without_a_key(db, monkeypatch):
         assert cur.fetchall() == [("no admin key", "only the owner can change this")]
     assert c.put("/trading/settings/uncovered_calls", json=body, headers={"X-Admin-Key": "k1"}).status_code == 200
     got = {s["name"]: s for s in c.get("/trading/settings").json()}
-    assert got["uncovered_calls"]["value"] is True and got["worst_scenario_pct"]["in_use"] is False
+    assert got["uncovered_calls"]["value"] is True and got["worst_scenario_pct"]["in_use"] is True and got["stock_book_orders"]["in_use"] is False
     assert c.get("/trading/controls").json()["risk_limits"]["allow_uncovered_calls"] is True
 
 

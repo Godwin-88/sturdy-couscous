@@ -7,7 +7,6 @@ import { AdminKeyBox } from "@/components/AdminKeyBox";
 import { Failed, Loading } from "@/components/OperatePages";
 import { AssetDetail } from "@/components/assets/AssetDetail";
 import { Compare } from "@/components/assets/Compare";
-import { PortfolioView } from "@/components/assets/PortfolioView";
 import { COLUMN_SETS, FIG, FIGURES, KIND, RANGE, money, pct, scale, show, useAssetQuery, type ColumnSet } from "@/components/assets/query";
 import { useCrumbLabel, useDrillDown, useSpot } from "@/hooks/useDrillDown";
 import { usePolling } from "@/hooks/usePolling";
@@ -24,9 +23,9 @@ export function AssetsPage() {
   const { levels } = useDrillDown("assets");
   const q = useAssetQuery();
   const universes = usePolling(assetsApi.universes, 60_000);
-  const view = levels[0] === "compare" || levels[0] === "portfolio" ? levels[0] : undefined, symbol = !view && levels.length ? levels.join("/").replace("-USD", "/USD") : undefined;
+  const view = levels[0] === "compare" ? levels[0] : undefined, symbol = !view && levels.length ? levels.join("/").replace("-USD", "/USD") : undefined;
   useCrumbLabel(symbol ? sectionUrl("assets", ...levels) : null, symbol);
-  const title = view === "compare" ? "Compare" : "Portfolio";
+  const title = "Compare";
   useCrumbLabel(view ? sectionUrl("assets", view) : null, title);
   const open = !!view || !!symbol;
   const [found, setFound] = useState(0);   // a name was looked up: the list is read again
@@ -48,7 +47,7 @@ export function AssetsPage() {
             <button onClick={() => q.go()} aria-label="Close" className="rounded p-1 text-slate-300 hover:bg-slate-700"><X size={18} /></button>
           </div>
           {symbol ? <AssetDetail key={symbol} symbol={symbol} universes={universes.data ?? []} changed={universes.refresh} loaded={() => setFound(n => n + 1)} />
-            : view === "compare" ? <Compare symbols={q.picked} /> : <PortfolioView symbols={q.picked} />}
+            : <Compare symbols={q.picked} />}
         </section>
       )}
     </div>
@@ -244,7 +243,7 @@ function Picked({ q, universes, changed }: { q: Query; universes: Universe[]; ch
     <div role="region" aria-label="Chosen names" className="flex flex-wrap items-center gap-2 border-t border-slate-600 bg-slate-900 px-4 py-2 pr-48 text-sm text-slate-200">
       <span className="tabular-nums">{n} chosen</span>
       <button className={button} disabled={n < 2 || n > 6} title={n > 6 ? "Six at most" : n < 2 ? "Choose at least two" : undefined} onClick={() => q.go("compare")}>Compare</button>
-      <button className={button} disabled={n < 2 || n > 30} onClick={() => q.go("portfolio")}>Portfolio</button>
+      {n > 1 && <Link className={clsx(button, "flex items-center")} to={`${sectionUrl("portfolios", "new")}?names=${encodeURIComponent(q.picked.join(","))}`}>Portfolio</Link>}
       <Link className={clsx(button, "flex items-center")} to={`/workspace?add=${encodeURIComponent(q.picked.slice(0, 6).join(","))}`}>Charts</Link>
       <select aria-label="Add to a list" value="" onChange={e => { if (e.target.value) void add(e.target.value); }} className={field}><option value="">Add to a list</option>{hand.map(u => <option key={u.name} value={u.name}>{u.agent ? "Agent may trade" : u.name}</option>)}</select>
       <AdminKeyBox />
