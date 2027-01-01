@@ -64,20 +64,20 @@ class OptionsDataProvider:
     @property
     def trading_client(self):
         if self.is_configured() and self._trading_client is None:
-            self._trading_client = TradingClient(
+            self._trading_client = alpaca_keys.bounded(TradingClient(
                 api_key=self.key_id,
                 secret_key=self.secret_key,
                 paper=True,
-            )
+            ))
         return self._trading_client
 
     @property
     def data_client(self):
         if self.is_configured() and self._data_client is None:
-            self._data_client = OptionHistoricalDataClient(
+            self._data_client = alpaca_keys.bounded(OptionHistoricalDataClient(
                 api_key=self.key_id,
                 secret_key=self.secret_key,
-            )
+            ))
         return self._data_client
 
     def _cache_get(self, key):

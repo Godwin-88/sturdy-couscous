@@ -106,15 +106,15 @@ class AlpacaDataProvider:
     @property
     def stock_client(self):
         if self.is_configured() and self._stock_client is None:
-            self._stock_client = StockHistoricalDataClient(
-                api_key=self.key_id, secret_key=self.secret_key)
+            self._stock_client = alpaca_keys.bounded(StockHistoricalDataClient(
+                api_key=self.key_id, secret_key=self.secret_key))
         return self._stock_client
 
     @property
     def crypto_client(self):
         if self.is_configured() and self._crypto_client is None:
-            self._crypto_client = CryptoHistoricalDataClient(
-                api_key=self.key_id, secret_key=self.secret_key)
+            self._crypto_client = alpaca_keys.bounded(CryptoHistoricalDataClient(
+                api_key=self.key_id, secret_key=self.secret_key))
         return self._crypto_client
 
     def resolve_symbol(self, symbol):

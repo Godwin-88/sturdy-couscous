@@ -21,3 +21,20 @@ def refresh(obj, *cached: str) -> None:
         setattr(obj, name, None)
     if hasattr(obj, "_cache"):
         obj._cache = {}
+
+
+# Seconds to reach Alpaca, and to wait for its answer.
+LIMITS = (5.0, 25.0)
+
+
+def bounded(client):
+    """The same client with a time limit on every request. The library sets none, so a connection that is dropped
+    without a word would stop the agent for good. An order that runs into the limit is `unknown`, not refused."""
+    session = client._session
+    send = session.request
+
+    def request(method, url, **opts):
+        opts.setdefault("timeout", LIMITS)
+        return send(method, url, **opts)
+    session.request = request
+    return client

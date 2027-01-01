@@ -14,6 +14,8 @@ from typing import Dict, Iterable, Mapping, Optional
 
 from loguru import logger
 
+from common.connectors import alpaca_keys
+
 from ._compat import agent_module
 from .quant import gateway
 
@@ -38,13 +40,13 @@ def alpaca_quotes(symbols: Mapping[str, str]) -> Dict[str, "gateway.Quote"]:
         from alpaca.data.requests import CryptoLatestQuoteRequest, StockLatestQuoteRequest
 
         if by_class.get("equity"):
-            cli = StockHistoricalDataClient(alpaca.key_id, alpaca.secret_key)
+            cli = alpaca_keys.bounded(StockHistoricalDataClient(alpaca.key_id, alpaca.secret_key))
             res = cli.get_stock_latest_quote(StockLatestQuoteRequest(symbol_or_symbols=by_class["equity"]))
             for s, q in res.items():
                 out[s] = gateway.Quote(float(q.bid_price or 0), float(q.ask_price or 0), ts=_ts(q.timestamp),
                                        source="alpaca")
         if by_class.get("crypto"):
-            cli = CryptoHistoricalDataClient(alpaca.key_id, alpaca.secret_key)
+            cli = alpaca_keys.bounded(CryptoHistoricalDataClient(alpaca.key_id, alpaca.secret_key))
             pairs = {s: s.replace("-", "/") for s in by_class["crypto"]}
             res = cli.get_crypto_latest_quote(CryptoLatestQuoteRequest(symbol_or_symbols=list(pairs.values())))
             for s, pair in pairs.items():
@@ -56,7 +58,7 @@ def alpaca_quotes(symbols: Mapping[str, str]) -> Dict[str, "gateway.Quote"]:
             from alpaca.data.historical.option import OptionHistoricalDataClient
             from alpaca.data.requests import OptionSnapshotRequest
 
-            cli = OptionHistoricalDataClient(alpaca.key_id, alpaca.secret_key)
+            cli = alpaca_keys.bounded(OptionHistoricalDataClient(alpaca.key_id, alpaca.secret_key))
             res = cli.get_option_snapshot(OptionSnapshotRequest(symbol_or_symbols=by_class["option"]))
             for s, snap in res.items():
                 q = snap.latest_quote
