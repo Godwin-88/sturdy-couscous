@@ -26,7 +26,7 @@ export default function BacktestsPage() {
   useCrumbLabel(id === "new" ? sectionUrl("backtest", "new") : null, "New test");
   if (error && !data) return <Failed what="The tests could not be read" error={error} />;
   if (!data) return <Loading />;
-  const open = id === "new" ? <ErrorBoundary name="The new test"><NewRun key={search} from={data.runs.find(r => r.run_id === new URLSearchParams(search).get("from"))} closed={new URLSearchParams(search).has("closed")} made={x => { refresh(); go(x); }} /></ErrorBoundary>
+  const open = id === "new" ? <ErrorBoundary name="The new test"><NewRun key={search} from={data.runs.find(r => r.run_id === new URLSearchParams(search).get("from"))} closed={new URLSearchParams(search).has("closed")} idea={new URLSearchParams(search).get("idea") ?? undefined} names={new URLSearchParams(search).get("names")?.split(",")} made={x => { refresh(); go(x); }} /></ErrorBoundary>
     : id ? <ErrorBoundary name="This test"><RunView key={id} id={id} view={levels[1]} line={data.runs.find(r => r.run_id === id)} go={go} changed={refresh} /></ErrorBoundary> : null;
   const one = data.runs.find(r => r.run_id === id);
   const head = (

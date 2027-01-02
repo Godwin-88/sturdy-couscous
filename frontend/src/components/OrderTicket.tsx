@@ -8,7 +8,7 @@ import { Reason, enough } from "@/components/orders/Reason";
 import { button, field, primary, usd } from "@/components/options/query";
 import { sectionUrl } from "@/lib/nav";
 
-export interface Ticket { symbol: string; side?: "buy" | "sell"; quantity?: number; signalId?: string | null; note?: string | null }
+export interface Ticket { symbol: string; side?: "buy" | "sell"; quantity?: number; signalId?: string | null; note?: string | null; reason?: string }
 type Preview = NonNullable<Awaited<ReturnType<typeof signalsApi.placeOrder>>["risk_preview"]>;
 type Sent = Awaited<ReturnType<typeof signalsApi.placeOrder>>;
 
@@ -16,9 +16,9 @@ const SAID: Record<string, string> = { accepted: "The broker has it. It is not f
   unknown: "The broker did not confirm it. The platform asks again by itself; do not send it twice." };
 
 /** One share or coin order: fill in, check, send. Options are built on the Options page. The risk check decides at sending. */
-export default function OrderTicket({ of, onClose, onSent }: { of: Ticket; onClose: () => void; onSent?: () => void }) {
+export default function OrderTicket({ of, onClose, onSent }: { of: Ticket; onClose: () => void; onSent?: (r: Sent) => void }) {
   const [symbol, setSymbol] = useState(of.symbol), [side, setSide] = useState(of.side ?? "buy"), [amount, setAmount] = useState(String(of.quantity ?? "")), [limit, setLimit] = useState("");
-  const [kind, setKind] = useState<"market" | "limit">("market"), [seen, setSeen] = useState<{ token: string; p: Preview }>(), [sent, setSent] = useState<Sent>(), [busy, setBusy] = useState(false), [error, setError] = useState<string>(), [why, setWhy] = useState("");
+  const [kind, setKind] = useState<"market" | "limit">("market"), [seen, setSeen] = useState<{ token: string; p: Preview }>(), [sent, setSent] = useState<Sent>(), [busy, setBusy] = useState(false), [error, setError] = useState<string>(), [why, setWhy] = useState(of.reason ?? "");
   const box = useRef<HTMLDialogElement>(null), nav = useNavigate(), qty = Number(amount), price = Number(limit);
   useEffect(() => { box.current?.showModal(); }, []);
   const ready = symbol.trim() !== "" && qty > 0 && (kind === "market" || price > 0) && enough(why);
@@ -26,7 +26,7 @@ export default function OrderTicket({ of, onClose, onSent }: { of: Ticket; onClo
   const order = { ticker: symbol.trim().toUpperCase(), direction: side, quantity: qty, order_type: kind, limit_price: kind === "limit" ? price : null, venue: "alpaca", signal_id: of.signalId ?? null };
   const run = async (f: () => Promise<void>) => { setBusy(true); setError(undefined); try { await f(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   const check = () => run(async () => { const r = await signalsApi.placeOrder({ ...order, preview: true }); if (!r.proposal_token || !r.risk_preview) throw new Error("The order could not be checked."); setSeen({ token: r.proposal_token, p: r.risk_preview }); });
-  const send = () => run(async () => { const token = seen!.token; setSeen(undefined); setSent(await signalsApi.placeOrder({ ...order, reason: why, proposal_token: token })); onSent?.(); });
+  const send = () => run(async () => { const token = seen!.token; setSeen(undefined); const r = await signalsApi.placeOrder({ ...order, reason: why, proposal_token: token }); setSent(r); onSent?.(r); });
   const pick = (on: boolean) => clsx("flex-1 rounded-md py-1.5 text-sm", on ? "bg-brand-600 font-medium text-white" : "text-slate-300 hover:bg-slate-800");
 
   return (

@@ -40,6 +40,7 @@ from routes.charts         import router as charts_router
 from routes.operate        import router as operate_router
 from routes.assets         import router as assets_router
 from routes.portfolio      import router as portfolio_router
+from routes.ideas          import router as ideas_router
 from agent                 import theory
 from agent.trading         import alarms
 from common                import events
@@ -155,6 +156,7 @@ app.include_router(charts_router)
 app.include_router(operate_router)
 app.include_router(assets_router)
 app.include_router(portfolio_router)
+app.include_router(ideas_router)
 app.include_router(agent_router)
 app.include_router(signals_router)
 app.include_router(positions_router)

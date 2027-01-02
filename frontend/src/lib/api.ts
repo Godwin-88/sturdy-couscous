@@ -1403,60 +1403,6 @@ export const analyticsApi = {
   },
 };
 
-// ── Hypothesis Board Types ──────────────────────────────────────────────────────
-
-export interface Hypothesis {
-  hypothesis_id:       string;
-  title:               string;
-  description?:        string;
-  primary_series:      string;
-  benchmark_series?:   string;
-  regime_filter?:      string;
-  test_window_start?:  string;
-  test_window_end?:    string;
-  status:              string;  // IDEA | TESTING | VALIDATED | REJECTED | DEPLOYED | MONITORING
-  status_path:         string[];
-  evidence?:           any;
-  ic_comparison?:      any;
-  jobson_korkie?:      any;
-  regime_conditional?: any;
-  ai_synthesis?:       string;
-  backtest_run_id?:    string;
-  paper_signal_weights?: any;
-  created_at:          string;
-  updated_at:          string;
-  evidence_list?:      HypothesisEvidence[];
-  test_log?:           HypothesisTestLog[];
-}
-
-export interface HypothesisEvidence {
-  evidence_type: string;  // 'chart' | 'test_result' | 'interpretation' | 'csv_export'
-  tier:           string;  // 'descriptive' | 'diagnostic' | 'predictive' | 'prescriptive' | 'cognitive'
-  series_id?:     string;
-  label?:         string;
-  data:           any;
-  attached_at?:   string;
-}
-
-export interface HypothesisTestLog {
-  test_type:        string;  // 'ic_t_test' | 'jobson_korkie' | 'granger_causality'
-  raw_p_value:      number;
-  bonferroni_p:     number;
-  bh_corrected_p:   number;
-  tests_in_family:  number;
-  significant_raw:  boolean;
-  significant_bonf: boolean;
-  significant_bh:   boolean;
-  test_detail?:     any;
-  created_at?:      string;
-}
-
-export interface MultipleTestingContext {
-  total_tests_logged:    number;
-  active_hypotheses:     number;
-  suggested_correction:  string;
-}
-
 // ── WebMCP agent-surface API (Part B) ──────────────────────────────────────────
 
 export interface GraphQueryResult {
@@ -1505,29 +1451,30 @@ export const webmcpApi = {
     apiFetch<{ strategies: string[] }>(`/graph/eligible-strategies?regime=${encodeURIComponent(regime)}`),
 };
 
-// ── Hypothesis Board API ────────────────────────────────────────────────────────
+// ── Ideas (Research, Ideas) ─────────────────────────────────────────────────────
 
-export const hypothesisApi = {
-  list:              (statusFilter?: string) => {
-    const p = statusFilter ? `?status_filter=${statusFilter}` : "";
-    return apiFetch<Hypothesis[]>(`/hypothesis${p}`);
-  },
-  get:               (id: string) => apiFetch<Hypothesis>(`/hypothesis/${id}`),
-  create:            (body: { title: string; description?: string; primary_series: string; benchmark_series?: string; regime_filter?: string; test_window_start?: string; test_window_end?: string }) =>
-    apiFetch<{ hypothesis_id: string; created_at: string }>("/hypothesis", { method: "POST", body: JSON.stringify(body) }),
-  update:            (id: string, body: { title?: string; description?: string; status?: string; regime_filter?: string; test_window_start?: string; test_window_end?: string }) =>
-    apiFetch<{ status: string; hypothesis_id: string }>(`/hypothesis/${id}`, { method: "PUT", body: JSON.stringify(body) }),
-  delete:            (id: string) => apiFetch<{ status: string; hypothesis_id: string }>(`/hypothesis/${id}`, { method: "DELETE" }),
-  attachEvidence:    (id: string, body: { evidence_type: string; tier: string; series_id?: string; label?: string; data: any }) =>
-    apiFetch<{ evidence_id: number }>(`/hypothesis/${id}/evidence`, { method: "POST", body: JSON.stringify(body) }),
-  detachEvidence:    (id: string, evidenceId: number) =>
-    apiFetch<{ status: string; evidence_id: number }>(`/hypothesis/${id}/evidence/${evidenceId}`, { method: "DELETE" }),
-  logTest:           (id: string, body: { test_type: string; raw_p_value: number; tests_in_family?: number; test_detail?: any }) =>
-    apiFetch<{ test_log_id: number; raw_p_value: number; bonferroni_p: number; bh_corrected_p: number; significant_raw: boolean; significant_bonf: boolean; significant_bh: boolean; tests_in_family: number }>(`/hypothesis/${id}/test-log`, { method: "POST", body: JSON.stringify(body) }),
-  deployToPaper:     (id: string) =>
-    apiFetch<{ status: string; hypothesis_id: string; channel: string }>(`/hypothesis/${id}/deploy-to-paper`, { method: "POST" }),
-  multipleTestingContext: () =>
-    apiFetch<MultipleTestingContext>("/hypothesis/multiple-testing-correction"),
+export type IdeaEnd = "right" | "wrong" | "unclear" | "dropped";
+export interface IdeaText { symbol: string; view: "up" | "down" | "other"; claim: string; why: string; refute: string; sessions: number; stop: number | null; target: number | null }
+export interface IdeaNext { rank: number; do: "none" | "approve" | "order" | "link" | "sell" | "hold" | "close" | "refused" | "test" | "see_test" | "decide"; what: string; why: string; ref: string | null; wait: boolean }
+export interface IdeaTest { id: string; name: string; state: string; progress: number | null; error: string | null; created_at: string; start_date: string; end_date: string; before: boolean; verdict: { word: string; tone: "good" | "warn" | "bad" | "plain"; says: string } | null }
+export interface IdeaOrder { id: string; symbol: string; side: "buy" | "sell"; quantity: number; state: string; reason: string | null; filled: number; price: number | null; created_at: string }
+export interface Idea extends IdeaText {
+  id: string; made_at: string; written_at: string; fixed: boolean; tests: IdeaTest[]; orders: IdeaOrder[]; price: number | null; days: number | null; next: IdeaNext;
+  book: { traded: boolean; held: { symbol: string; quantity: number }[]; apart: boolean; result: number | null; final: boolean; why: string | null };
+  notes: { id: number; text: string; at: string }[]; closed: { end: IdeaEnd; lesson: string; result: number | null; at: string } | null;
+}
+export interface IdeaOne extends Idea { candidates: { orders: Pick<IdeaOrder, "id" | "symbol" | "side" | "quantity" | "state" | "created_at">[]; tests: Pick<IdeaTest, "id" | "name" | "state" | "created_at" | "before">[] } }
+export type IdeaCount = { open: number } & Record<IdeaEnd, number>;
+const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
+export const ideasApi = {
+  list: () => apiFetch<{ ideas: Idea[]; count: IdeaCount }>("/ideas"),
+  next: () => apiFetch<{ idea: Idea | null; count: IdeaCount }>("/ideas/next"),
+  one: (id: string) => apiFetch<IdeaOne>(`/ideas/${id}`),
+  write: (t: IdeaText) => apiFetch<{ id: string }>("/ideas", post(t)),
+  rewrite: (id: string, t: IdeaText) => apiFetch<{ id: string }>(`/ideas/${id}`, { ...post(t), method: "PUT" }),
+  link: (id: string, kind: "test" | "order", ref: string) => apiFetch<{ id: string }>(`/ideas/${id}/steps`, post({ kind, ref })),
+  note: (id: string, text: string) => apiFetch<{ id: string }>(`/ideas/${id}/steps`, post({ kind: "note", text })),
+  close: (id: string, end: IdeaEnd, lesson: string) => apiFetch<{ id: string }>(`/ideas/${id}/close`, post({ end, lesson })),
 };
 
 // ── Crypto (Alpaca universe, spot-only) ───────────────────────────────────────

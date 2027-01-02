@@ -8,7 +8,7 @@ import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
 import {
   BarChart2, TrendingUp, Activity, ShieldAlert, Brain,
-  ExternalLink, Copy, Download, Pin,
+  ExternalLink, Copy, Download,
 } from "lucide-react";
 
 interface ContextMenuProps {
@@ -18,10 +18,8 @@ interface ContextMenuProps {
   onAnalyze?: (series: ContextMenuSeries) => void;
   /** Callback when a series should be compared */
   onCompare?: (series: ContextMenuSeries) => void;
-  /** Callback to create a hypothesis from the series */
+  /** Callback to write an idea about the name of the series */
   onCreateHypothesis?: (series: ContextMenuSeries) => void;
-  /** Callback to pin evidence to an existing hypothesis */
-  onPinToHypothesis?: (series: ContextMenuSeries) => void;
 }
 
 export interface ContextMenuSeries {
@@ -47,7 +45,6 @@ export default function ContextMenu({
   onAnalyze,
   onCompare,
   onCreateHypothesis,
-  onPinToHypothesis,
 }: ContextMenuProps) {
   const [menu, setMenu] = useState<MenuState>({ visible: false, x: 0, y: 0, series: null });
   const menuRef = useRef<HTMLDivElement>(null);
@@ -144,20 +141,11 @@ export default function ContextMenu({
       },
     },
     {
-      label: "Create Hypothesis",
+      label: "Write an idea",
       icon: <Brain size={13} />,
-      sub: [`"${menu.series.ticker} signal predicts return"`],
-      onClick: () => {
-        onCreateHypothesis?.(menu.series!);
-        setMenu(s => ({ ...s, visible: false }));
-      },
-    },
-    {
-      label: "Pin to Hypothesis Board",
-      icon: <Pin size={13} />,
       sub: [],
       onClick: () => {
-        onPinToHypothesis?.(menu.series!);
+        onCreateHypothesis?.(menu.series!);
         setMenu(s => ({ ...s, visible: false }));
       },
     },

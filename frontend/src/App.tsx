@@ -30,7 +30,7 @@ import OptionsPage        from "@/components/options/OptionsPage";
 import OptionPnlPanel     from "@/components/OptionPnlPanel";
 import AnalyticsPanel     from "@/components/AnalyticsPanel";
 import ContextMenu, { type ContextMenuSeries } from "@/components/ContextMenu";
-import HypothesisBoard     from "@/components/HypothesisBoard";
+import IdeasPage           from "@/components/ideas/IdeasPage";
 import CypherConsole       from "@/components/CypherConsole";
 import KGEditModal         from "@/components/KGEditModal";
 import ContradictionManager from "@/components/ContradictionManager";
@@ -50,7 +50,7 @@ import { AssetsFrame, AssetsPage } from "@/components/AssetsPage";
 import { AlarmsPage, CyclesPage, PricesPage, HealthPage } from "@/components/OperatePages";
 import Workspace from "@/components/workspace/Workspace";
 import { locate, redirectFor, sectionUrl } from "@/lib/nav";
-import { researchApi, hypothesisApi } from "@/lib/api";
+import { researchApi } from "@/lib/api";
 import { getScreenContext } from "@/lib/screenContext";
 import { registerWebMCPTools, unregisterWebMCPTools } from "@/webmcp/tools";
 
@@ -83,19 +83,7 @@ export default function App() {
   const currentScreen = SCREEN_ID[section] ?? section;
 
   const handleCreateHypothesis = (series: ContextMenuSeries) => {
-    navigate(`/research/experiments/new?series=${encodeURIComponent(series.id)}&ticker=${encodeURIComponent(series.ticker)}`);
-  };
-
-  const handlePinToHypothesis = (series: ContextMenuSeries) => {
-    const hypId = prompt("Enter hypothesis ID to pin this evidence to:");
-    if (!hypId) return;
-    hypothesisApi.attachEvidence(hypId, {
-      evidence_type: "chart",
-      tier: "diagnostic",
-      series_id: series.id,
-      label: `Pinned: ${series.name}`,
-      data: { series },
-    }).then(() => alert("Evidence pinned!")).catch(() => alert("Failed to pin evidence"));
+    navigate(`${sectionUrl("hypotheses", "new")}?ticker=${encodeURIComponent(series.ticker)}`);
   };
 
   // Components drill across sections with onNavigate("risk"), onNavigate("signals"), ...
@@ -125,7 +113,6 @@ export default function App() {
       <ContextMenu
         containerRef={appRef}
         onCreateHypothesis={handleCreateHypothesis}
-        onPinToHypothesis={handlePinToHypothesis}
         onAnalyze={(series) => {
           navigate(`/research/market?series=${encodeURIComponent(series.id)}&start=${series.startDate || ""}&end=${series.endDate || ""}`);
         }}
@@ -183,7 +170,7 @@ function Page({ onNavigate }: { onNavigate: (tab: string) => void }) {
     case "learning":     return <LearningPage />;
     case "marketstate":  return scroll(<MarketState />);
     case "analytics":    return scroll(<div className="p-3"><AnalyticsPanel /></div>);
-    case "hypotheses":   return scroll(<div className="p-3"><HypothesisBoard key={spot.rest[0] === "new" ? "new" : "board"} initialMode={spot.rest[0] === "new" ? "create" : undefined} /></div>);
+    case "hypotheses":   return <IdeasPage />;
     case "intelligence": return scroll(<NewsPage />);
     case "graph":        return <GraphTab />;
     case "dreamdex":     return <AssetsFrame><DreamDEXPanel /></AssetsFrame>;

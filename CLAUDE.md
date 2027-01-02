@@ -81,6 +81,7 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 | `agent/trading/whole_book.py`, `infra/postgres/migrations/025_whole_book.sql` | All names sized in one problem with its proof; `book_plans` replay; price of each limit, what each source brings |
 | `agent/trading/breadth.py`, `proof.py`, `infra/postgres/migrations/026_breadth.sql` | 200 stocks forecast against market and sector without orders; what each source's record proves, what it needs and when |
 | `agent/trading/thesis.py` | What an order is: `bet`, `exit`, `hedge`, `arbitrage`; a claim that does not hold is refused; results by kind |
+| `agent/trading/ideas.py`, `api/routes/ideas.py`, `frontend/src/components/ideas/`, `infra/postgres/migrations/034_ideas.sql` | Research → Ideas: one idea from the sentence over test and orders to the lesson, and its next step by fixed rules (also on Today) |
 | `agent/trading/days.py`, `infra/postgres/migrations/030_option_book.sql` | The book at the end of each session; its result by cause, adding up to the ledger to the cent (Results → Days) |
 | `agent/trading/journal.py` | Each order with what it promised and what came, refused ones too; option positions whose edge is gone |
 | `agent/trading/premium.py`, `skew.py`, `far.py`, `protection.py` | Proof for selling volatility; delta with the smile; careful value of far puts; index puts for a floor under the book |
@@ -186,6 +187,7 @@ hedge agent confirm, /dreamdex/order ─┘         │  autonomy L0–L3, appro
 - Anything that contacts or profiles a person asks `others.consent` at the moment of use.
 - A limit's price is information only: no code loosens a limit from it.
 - Every `OrderIntent` names its thesis. A new order source passes the true one; `exit` and `hedge` are checked, not believed.
+- An idea has no weight anywhere: `ideas.py` sends, sizes and changes nothing. Its text stands once a test or an order rests on it, an order older than the idea is refused, and `ideas`/`idea_steps` only take new rows.
 - `builder.py` never sends by itself: `propose` needs the admin key, goes through `Executor.submit`, and never sells what the agent opened.
 - Targets, not trades: the sizer says what should be held, and the order is the difference from what is held and on its way.
 - The last days of a signal family are closed (`judge.locked`) and can be opened once. A result of fitting is never called an expectation.
@@ -315,6 +317,9 @@ Env: `TRADING_ADMIN_KEYS` (admin API), `CREDENTIALS_MASTER_KEY` (encrypts saved 
 migration must be idempotent (`IF NOT EXISTS`, guarded `ALTER`s). Graph files must be
 too: `MERGE` a constrained node on its key only and set the rest with `ON CREATE SET`
 (a `MERGE` with extra properties fails on the uniqueness constraint when the node exists).
+
+Browser tests are in `frontend/e2e/` (`npm run e2e` with `E2E_URL` and a throwaway `E2E_DATABASE_URL`); CI runs them on a fresh database. A new way through several pages gets one.
+An information mark is a button: never inside a `<label>`.
 
 CI runs every file under `tests/` (`tests/conftest.py` sets the `api/` and `agent/`
 import roots as the Dockerfiles do). Do not add `--ignore`s; fix the test.

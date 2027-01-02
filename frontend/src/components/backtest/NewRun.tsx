@@ -4,7 +4,7 @@ import { Block, Term } from "@/components/info/Info";
 import { Failed, Loading } from "@/components/OperatePages";
 import { button, field, primary, usd } from "@/components/options/query";
 import { usePolling } from "@/hooks/usePolling";
-import { backtestApi, type Run, type RunCheck, type RunOptions, type RunOrder } from "@/lib/api";
+import { backtestApi, ideasApi, type Run, type RunCheck, type RunOptions, type RunOrder } from "@/lib/api";
 import { date } from "./BacktestsPage";
 
 const GOOD_IC = 0.05;
@@ -12,19 +12,19 @@ const tidy = (v: number) => String(+v.toFixed(4));
 const numbers = (s: string) => s.split(/[,;\s]+/).filter(Boolean).map(Number);
 
 /** A new test, empty or filled from an old one. What it will use, and why it would be refused, is asked while it is written. */
-export function NewRun({ from, closed, made }: { from?: Run; closed: boolean; made: (id: string) => void }) {
+export function NewRun({ from, closed, made, idea, names }: { from?: Run; closed: boolean; made: (id: string) => void; idea?: string; names?: string[] }) {
   const { data, error } = usePolling(backtestApi.options, 600_000);
   if (error && !data) return <Failed what="The choices could not be read" error={error} />;
   if (!data) return <Loading />;
   if (!data.first) return <p className="text-sm text-slate-300">The state of the market on past days has not been worked out yet. The agent does it in its next cycle; a test can be made after that.</p>;
-  return <Form key={from?.run_id ?? "empty"} o={data} from={from} closed={closed} made={made} />;
+  return <Form key={from?.run_id ?? "empty"} o={data} from={from} closed={closed} made={made} idea={idea} asked={names} />;
 }
 
-function Form({ o, from, closed, made }: { o: RunOptions; from?: Run; closed: boolean; made: (id: string) => void }) {
+function Form({ o, from, closed, made, idea, asked }: { o: RunOptions; from?: Run; closed: boolean; made: (id: string) => void; idea?: string; asked?: string[] }) {
   const old = from?.spec, yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
   const [name, setName] = useState(from ? `${from.name}${closed ? ", closed days" : " again"}`.slice(0, 80) : "");
   const [start, setStart] = useState(old?.start ?? o.first!), [end, setEnd] = useState(closed ? yesterday : old?.end ?? yesterday);
-  const [capital, setCapital] = useState(String(old?.capital ?? 10_000)), [names, setNames] = useState<string[]>(old?.names ?? o.names), [add, setAdd] = useState("");
+  const [capital, setCapital] = useState(String(old?.capital ?? 10_000)), [names, setNames] = useState<string[]>(old?.names ?? asked ?? o.names), [add, setAdd] = useState("");
   const [only, setOnly] = useState<string[]>(old?.only ?? []), [trusted, setTrusted] = useState(!!old && Object.keys(old.trust).length > 0);
   const [ic, setIc] = useState(tidy(old ? Object.values(old.trust)[0] ?? GOOD_IC : GOOD_IC));
   const [tries, setTries] = useState<Record<string, string>>(() => {
@@ -54,7 +54,7 @@ function Form({ o, from, closed, made }: { o: RunOptions; from?: Run; closed: bo
     return () => { on = false; clearTimeout(t); };
   }, [key]);  // eslint-disable-line react-hooks/exhaustive-deps
 
-  const send = async (e: React.FormEvent) => { e.preventDefault(); setBusy(true); setError(undefined); try { made((await backtestApi.start(order)).run_id); } catch (x) { setError((x as Error).message); setBusy(false); } };
+  const send = async (e: React.FormEvent) => { e.preventDefault(); setBusy(true); setError(undefined); try { const id = (await backtestApi.start(order)).run_id; if (idea) await ideasApi.link(idea, "test", id).catch(() => undefined); made(id); } catch (x) { setError((x as Error).message); setBusy(false); } };
   const addNames = () => { const more = add.toUpperCase().split(/[,;\s]+/).filter(Boolean); setNames([...new Set([...names, ...more])]); setAdd(""); };
   const pick = (s: string) => setOnly(only.includes(s) ? only.filter(x => x !== s) : [...only, s]);
   const ok = !!found?.ok && !found.refused.length, label = "mb-1 block text-slate-300";
@@ -62,6 +62,7 @@ function Form({ o, from, closed, made }: { o: RunOptions; from?: Run; closed: bo
   return (
     <form onSubmit={send} className="grid items-start gap-5 text-sm xl:grid-cols-[minmax(0,1fr)_20rem]">
       <div className="space-y-5">
+        {idea && <p className="text-slate-300">This test will be linked to your idea.</p>}
         {closed && <p className="rounded-lg border border-amber-500/40 p-3 text-amber-300">This uses the one look at the closed days. Everything except the name should stay as it was in the test before.</p>}
         <Block title="What and when">
           <div className="grid gap-4 sm:grid-cols-2">
