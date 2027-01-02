@@ -41,6 +41,7 @@ export function AssetDetail({ symbol, universes, changed, loaded }: { symbol: st
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <button className="h-9 rounded-lg bg-brand-600 px-4 text-sm font-medium text-white hover:bg-brand-500 disabled:opacity-50" disabled={!!a.status.trade} onClick={() => setTicket(true)}>Trade</button>
           <OpenInWorkspace symbol={a.symbol} text="Open in workspace" className={button} />
+          <Link className={`${button} flex items-center`} to={`${sectionUrl("hypotheses", "new")}?ticker=${encodeURIComponent(a.symbol)}`}>Write an idea</Link>
           {a.class !== "crypto" && <Link className={`${button} flex items-center`} to={sectionUrl("options", a.symbol)}>Options</Link>}
         </div>
         {a.status.trade && <p className="mt-2 text-slate-300">It cannot be traded here: {a.status.trade}.</p>}

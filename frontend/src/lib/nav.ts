@@ -78,7 +78,7 @@ export const SECTIONS: Section[] = [
   { id: "learning", label: "Learning" },
   { id: "marketstate", label: "Market state", subviews: [{ id: "history", label: "History" }, { id: "model", label: "Model" }] },
   { id: "analytics", label: "Analytics" },
-  { id: "hypotheses", label: "Hypotheses", entityNoun: "Hypothesis" },
+  { id: "hypotheses", label: "Ideas", entityNoun: "Idea" },
   {
     id: "intelligence", label: "News", entityNoun: "Item",
     subviews: [
@@ -194,7 +194,7 @@ export const PLACES: Place[] = [
   { menu: "research", path: "research/state", label: "Market state", section: "marketstate" },
   { menu: "research", path: "research/market", label: "Market", section: "analytics" },
   { menu: "research", path: "research/news", label: "News", section: "intelligence" },
-  { menu: "research", path: "research/experiments", label: "Experiments", section: "hypotheses" },
+  { menu: "research", path: "research/ideas", label: "Ideas", section: "hypotheses" },
   { menu: "research", path: "research/learning", label: "Learning", section: "learning" },
   { menu: "research", path: "research/graph", label: "Knowledge graph", section: "graph" },
 
@@ -277,6 +277,7 @@ const MOVED: Record<string, string> = { "protect/exposure": "/protect/risk/moves
 export function redirectFor(pathname: string): string | undefined {
   const [first, ...rest] = segments(pathname);
   if (!first) return "/today";
+  if (first === "research" && rest[0] === "experiments") return sectionUrl("hypotheses", ...rest.slice(1));
   if (MOVED[`${first}/${rest[0]}`]) return MOVED[`${first}/${rest[0]}`];
   if (rest.length === 0 && MENUS.some(m => m.id === first)) return menuUrl(first);
   return OLD.has(first) ? sectionUrl(first, ...rest) : undefined;

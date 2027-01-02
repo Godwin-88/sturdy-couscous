@@ -1,7 +1,11 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, ChevronRight, CircleHelp } from "lucide-react";
-import { tradingApi } from "@/lib/api";
+import { Term } from "@/components/info/Info";
+import { placeOf } from "@/components/ideas/next";
+import { button, primary } from "@/components/options/query";
+import { ideasApi, tradingApi } from "@/lib/api";
+import { sectionUrl } from "@/lib/nav";
 import { usePolling } from "@/hooks/usePolling";
 
 interface Need { text: string; why: string; to: string; bad?: boolean }
@@ -54,8 +58,28 @@ export default function Today({ overview }: { overview: ReactNode }) {
             </ul>
           )}
         </section>
+        <YourIdea />
         {overview}
       </div>
     </div>
+  );
+}
+
+/** The one next step of the person's own ideas. It asks for a first idea when there is none. */
+function YourIdea() {
+  const { data, error } = usePolling(ideasApi.next, 60_000);
+  if (error && !data) return <p role="alert" className="text-sm text-red-400">Your ideas could not be read: {error}</p>;
+  if (!data) return null;
+  const i = data.idea, more = data.count.open - 1, place = i && placeOf(i), here = i && sectionUrl("hypotheses", i.id);
+  return (
+    <section data-testid="your-idea" className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-600 p-4 text-sm">
+      <div className="min-w-0 max-w-prose">
+        <p className="text-xs text-slate-400"><Term>Next step</Term>{i && <> for <Link className="text-brand-400 hover:underline" to={here!}>your idea about {i.symbol}</Link></>}</p>
+        <p className="mt-1 text-base font-medium text-slate-100">{i ? i.next.what : "Write down what you expect"}</p>
+        <p className="mt-0.5 text-slate-300">{i ? i.next.why : "Choose one name, say what should happen and what would prove you wrong. From there the platform leads you to a test, a paper trade and a lesson."}</p>
+        {more > 0 && <Link className="mt-1 inline-block text-brand-400 hover:underline" to={sectionUrl("hypotheses")}>{more === 1 ? "One more open idea" : `${more} more open ideas`}</Link>}
+      </div>
+      <Link className={`${i?.next.wait ? button : primary} inline-flex shrink-0 items-center`} to={i ? place!.to ?? here! : sectionUrl("hypotheses", "new")}>{i ? place!.label : "Write an idea"}</Link>
+    </section>
   );
 }
